@@ -366,12 +366,12 @@ function DesktopHandoffNotice({ handoff, onRefresh, onHandoffReady, refreshing, 
         const expiresAt = Date.parse(result.expires_at_utc);
         if (!pairUrl || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) throw new Error('Invalid enrollment response.');
         setEnrollment({ clientDeviceUuid, expiresAt, launchUrl: pairUrl });
-        setPairingMessage('Choose Pair this desktop below. Windows may ask permission to open EEV Workforce.');
+        setPairingMessage('Now choose Open EEV Workforce below and allow the Windows prompt to finish pairing.');
       } catch {
         setPairingError('A secure pairing request could not be created. Check account eligibility and try again.');
       } finally { setCreatingEnrollment(false); }
-    }}>{creatingEnrollment ? 'Preparing pairing…' : 'Pair this desktop'}</button>}
-    {enrollment && <div className="desktop-actions"><a className="desktop-launch" href={enrollment.launchUrl}>Pair this desktop</a><small>The one-time pairing link expires shortly. No code is shown or saved in browser storage.</small></div>}
+    }}>{creatingEnrollment ? 'Creating pairing link…' : 'Create pairing link'}</button>}
+    {enrollment && <div className="desktop-actions"><a className="desktop-launch" href={enrollment.launchUrl}>Open EEV Workforce to finish pairing</a><small>Allow the browser and Windows prompts to open EEV Workforce. This one-time link expires shortly.</small></div>}
     {pairingMessage && <p role="status">{pairingMessage}</p>}
     {pairingError && <p className="inline-error" role="alert">{pairingError}</p>}
     {handoff.status === 'not_paired' && desktopDownloadUrl && <a className="desktop-launch" href={desktopDownloadUrl} target="_blank" rel="noopener noreferrer">Download EEV Workforce Windows installer</a>}
