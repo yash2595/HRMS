@@ -311,6 +311,12 @@ function DesktopHandoffNotice({ handoff, onRefresh, onHandoffReady, refreshing, 
   const [pairingMessage, setPairingMessage] = useState('');
   const [pairingError, setPairingError] = useState('');
   const [creatingEnrollment, setCreatingEnrollment] = useState(false);
+  const [handoffClock, setHandoffClock] = useState(Date.now);
+  useEffect(() => {
+    if (handoff?.status !== 'launch_ready') return;
+    const timer = window.setInterval(() => setHandoffClock(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [handoff]);
   const desktopDownloadUrl = safeDesktopDownloadUrl(import.meta.env.VITE_EEV_DESKTOP_DOWNLOAD_URL
     || (import.meta.env.DEV ? '/downloads/EEV-Workforce-Setup-LOCAL-REVIEW-UNSIGNED.exe' : '/downloads/EEV-Workforce-Setup.exe'));
 
@@ -349,12 +355,14 @@ function DesktopHandoffNotice({ handoff, onRefresh, onHandoffReady, refreshing, 
   }, [enrollment, onHandoffReady]);
 
   if (!handoff) return null;
-  const launchUrl = safeDesktopLaunchUrl(handoff.launch_url);
+  const handoffExpiry = Date.parse(handoff.expires_at_utc ?? '');
+  const handoffExpired = handoff.status === 'launch_ready' && (!Number.isFinite(handoffExpiry) || handoffExpiry <= handoffClock);
+  const launchUrl = handoffExpired ? null : safeDesktopLaunchUrl(handoff.launch_url);
   let message = 'Desktop status could not be confirmed. You can continue in the browser.';
   if (handoff.status === 'checking') message = 'Checking your paired desktop devices…';
   if (handoff.status === 'not_paired') message = 'No active desktop device is paired. Pair this Windows desktop from your signed-in account.';
   if (handoff.status === 'device_selection_required') message = 'Choose one of your paired devices to prepare a one-time desktop handoff.';
-  if (handoff.status === 'launch_ready') message = launchUrl ? 'A short-lived desktop handoff is ready. It is not a connection confirmation.' : 'The server returned an invalid desktop handoff. Request a fresh one or continue in the browser.';
+  if (handoff.status === 'launch_ready') message = handoffExpired ? 'The session link expired. Choose Check desktop availability below to create a fresh link.' : launchUrl ? 'Your desktop is paired. Choose Open desktop companion below and allow Windows to link this signed-in session. No new sign-in is needed.' : 'The server returned an invalid desktop handoff. Request a fresh one or continue in the browser.';
   if (handoff.status === 'unavailable') message = 'Desktop handoff is unavailable. Browser access remains active.';
   return <section className="desktop-handoff" aria-label="Desktop companion status">
     <div><strong>Desktop companion</strong><p role="status">{message}</p></div>
