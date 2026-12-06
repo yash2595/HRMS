@@ -4,7 +4,7 @@ const { DesktopPairingLifecycle } = require('../src/pairing-lifecycle.cjs');
 
 const pairingCode = 'a'.repeat(64);
 const deviceUuid = '2f01ed5d-83b0-4d97-9ecf-60afcc6be6da';
-const accessToken = `27|${'b'.repeat(64)}`;
+const accessToken = `27|${'Az9b'.repeat(10) + '1234abcd'}`;
 const now = Date.parse('2026-12-04T12:00:00.000Z');
 
 function fixture({ response, encryptionAvailable = true, saveError = null, consume } = {}) {
