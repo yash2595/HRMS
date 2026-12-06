@@ -351,6 +351,7 @@ function DesktopHandoffNotice({ handoff, onRefresh, onHandoffReady, refreshing, 
   if (!handoff) return null;
   const launchUrl = safeDesktopLaunchUrl(handoff.launch_url);
   let message = 'Desktop status could not be confirmed. You can continue in the browser.';
+  if (handoff.status === 'checking') message = 'Checking your paired desktop devices…';
   if (handoff.status === 'not_paired') message = 'No active desktop device is paired. Pair this Windows desktop from your signed-in account.';
   if (handoff.status === 'device_selection_required') message = 'Choose one of your paired devices to prepare a one-time desktop handoff.';
   if (handoff.status === 'launch_ready') message = launchUrl ? 'A short-lived desktop handoff is ready. It is not a connection confirmation.' : 'The server returned an invalid desktop handoff. Request a fresh one or continue in the browser.';
@@ -406,6 +407,19 @@ export function App() {
     enabled: Boolean(user && !user.initial_setup_required && role && onboardingAllowed), staleTime: 0,
   });
   const style = useMemo(() => themeStyles(theme), [theme]);
+  const desktopDevicesQuery = useQuery({
+    queryKey: ['desktop-devices', user?.id, workspace?.id],
+    queryFn: ownDesktopDevices,
+    enabled: Boolean(accessQuery.isSuccess && workspace?.permissions.includes('desktop.devices.manage-own')),
+    staleTime: 0,
+  });
+  const activeDesktopDevices = desktopDevicesQuery.data?.filter((device) => device.status === 'active') ?? [];
+  const restoredDesktopHandoff: DesktopHandoff = desktopDevicesQuery.isSuccess
+    ? activeDesktopDevices.length === 0 ? { status: 'not_paired' } : {
+      status: 'device_selection_required',
+      devices: activeDesktopDevices.map((device) => ({ id: device.id, name: device.device_name })),
+    }
+    : { status: desktopDevicesQuery.isFetching ? 'checking' : 'unavailable' };
   useEffect(() => { saveTheme(theme); }, [theme]);
   useEffect(() => {
     const expired = () => {
@@ -535,7 +549,7 @@ export function App() {
         <button className="signout-button" type="button" onClick={() => void signOut()}>Sign out</button></div></header>
       {(switchError || logoutError) && <p className="inline-error" role="alert">{switchError || logoutError}</p>}
       <main className="content-panel">
-        {desktopHandoff && <DesktopHandoffNotice handoff={desktopHandoff} refreshing={refreshDesktop.isPending} onRefresh={(id) => refreshDesktop.mutate(id)} onHandoffReady={setDesktopHandoff} canPair={workspace!.permissions.includes('desktop.devices.manage-own')} />}
+        <DesktopHandoffNotice handoff={desktopHandoff ?? restoredDesktopHandoff} refreshing={refreshDesktop.isPending || desktopDevicesQuery.isFetching} onRefresh={(id) => refreshDesktop.mutate(id)} onHandoffReady={setDesktopHandoff} canPair={workspace!.permissions.includes('desktop.devices.manage-own')} />
         <Suspense fallback={<p role="status" className="status">Loading workspace page…</p>}>
           <Routes><Route path="/onboarding" element={role === 'HR' ? <RoleWorkspacePage role={role} item={{ label: 'Onboarding review', path: '/onboarding' }} /> : <OnboardingWorkflow role={role} employeeId={user.employee?.id ?? null} />} />
             <Route path="/" element={role === 'Employee' ? <EmployeeWorkspaceDashboard /> : <Dashboard user={user} role={role} unread={accessQuery.data?.data.unread} />} />
