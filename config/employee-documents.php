@@ -80,5 +80,5 @@ return [
     // Fail closed until an operator installs ClamAV and keeps its signatures current.
     'scanner_binary' => env('EMPLOYEE_DOCUMENT_SCANNER_BINARY'),
     'scanner_database' => env('EMPLOYEE_DOCUMENT_SCANNER_DATABASE'),
-    'scanner_timeout' => 30,
+    'scanner_timeout' => (float) env('EMPLOYEE_DOCUMENT_SCANNER_TIMEOUT', 60),
 ];
