@@ -91,3 +91,24 @@ test('logout link only stops its matching session, preserves device pairing and 
   assert.equal(f.calls.ended, 1);
   assert.ok(f.calls.engine.some(([event, reason]) => event === 'checkpoint' && reason === 'browser_logout'));
 });
+
+test('failed secure storage does not leave a new browser session bound in memory', async () => {
+  const f = fixture({ saveCredentials: () => { throw new Error('Storage unavailable'); } });
+  await assert.rejects(f.lifecycle.handle(startUrl), /Storage unavailable/);
+  assert.equal(f.credentials.systemAccessSessionId, null);
+  assert.equal(f.credentials.sessionRef, null);
+  assert.equal(f.credentials.accessToken, 'device-token');
+  assert.equal(f.calls.started, 0);
+});
+
+test('handoff rejects missing identifiers and an invalid server timestamp', async () => {
+  for (const invalid of [{ employee_id: null }, { system_access_session_id: 0 }, { server_now_utc: 'invalid' }]) {
+    const f = fixture({ api: { async consumeSessionHandoff() {
+      return { device_id: 8, employee_id: 21, system_access_session_id: 34,
+        session_ref: sessionRef, server_now_utc: '2026-12-03T06:00:00Z', ...invalid };
+    } } });
+    assert.deepEqual(await f.lifecycle.handle(startUrl), { status: 'invalid_response' });
+    assert.equal(f.calls.save, 0);
+    assert.equal(f.calls.started, 0);
+  }
+});
