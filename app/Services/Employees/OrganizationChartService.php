@@ -43,7 +43,8 @@ class OrganizationChartService
         $visibleEmployees = (clone $employees)
             ->join('users', 'users.id', '=', 'employees.user_id')
             ->join('designations', 'designations.id', '=', 'employees.designation_id')
-            ->get(['employees.id', 'users.name', 'designations.name as designation_name'])
+            ->select(['employees.id', 'users.name', 'designations.name as designation_name'])
+            ->get()
             ->keyBy(static fn (Employee $employee): int => (int) $employee->getKey());
         $visibleIds = $visibleEmployees->keys()->map(static fn ($id): int => (int) $id)->all();
         $now = CarbonImmutable::now('UTC');
