@@ -45,8 +45,11 @@ let heartbeatRetryCapMs = INITIAL_HEARTBEAT_RETRY_MS;
 let collectionPaused = false;
 let networkState = 'offline';
 let lastMessage = '';
-let idleThresholdSeconds = 300;
-let sampleIntervalSeconds = 5;
+let idleThresholdSeconds = 120;
+let sampleIntervalSeconds = 2;
+let configuredApiBaseUrl = '';
+let lastIdleSeconds = 0;
+let lastServerWorkState = 'unknown';
 let settingsPath;
 let shutdownPromise;
 let allowQuit = false;
@@ -88,22 +91,36 @@ function utcMicros(value) {
   return new Date(value).toISOString().replace(/\.(\d{3})Z$/, (_match, millis) => `.${millis}000Z`);
 }
 
+function resolveApiBaseUrl() {
+  let baseUrl = process.env.EEV_API_BASE_URL;
+  if (app.isPackaged) {
+    try {
+      const packageMetadata = JSON.parse(fs.readFileSync(path.join(app.getAppPath(), 'package.json'), 'utf8'));
+      baseUrl = baseUrl || packageMetadata.eevApiBaseUrl;
+    } catch { baseUrl = undefined; }
+  } else {
+    baseUrl = baseUrl || configuredApiBaseUrl || 'http://127.0.0.1:8000';
+  }
+  return baseUrl;
+}
+
 function api() {
   if (!apiClient) {
-    let baseUrl = process.env.EEV_API_BASE_URL;
-    if (app.isPackaged) {
-      try {
-        const packageMetadata = JSON.parse(fs.readFileSync(path.join(app.getAppPath(), 'package.json'), 'utf8'));
-        baseUrl = packageMetadata.eevApiBaseUrl;
-      } catch { baseUrl = undefined; }
-    }
-    apiClient = new DesktopApiClient(baseUrl);
+    const allowLoopbackHttp = !app.isPackaged || process.env.EEV_ALLOW_LOOPBACK_HTTP === '1';
+    apiClient = new DesktopApiClient(resolveApiBaseUrl(), { allowLoopbackHttp });
   }
   return apiClient;
 }
 
+function utcDayStartIso() {
+  const now = new Date();
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 0, 0, 0, 0)).toISOString();
+}
+
 function snapshot() {
   const status = engine?.status() ?? { tracking: false, eligible: false, suspended: false, screenLocked: false, state: null };
+  let resolvedUrl = '';
+  try { resolvedUrl = resolveApiBaseUrl() || ''; } catch { resolvedUrl = ''; }
   return {
     ...status,
     paired: Boolean(credentials?.accessToken),
@@ -115,6 +132,17 @@ function snapshot() {
     collectionPaused,
     idleThresholdSeconds,
     sampleIntervalSeconds,
+    currentIdleSeconds: lastIdleSeconds,
+    serverWorkState: lastServerWorkState,
+    apiBaseUrl: resolvedUrl,
+    isPackaged: app.isPackaged,
+    stats: store?.todaySummary(utcDayStartIso()) ?? {
+      activeSeconds: 0,
+      idleSeconds: 0,
+      pendingCount: 0,
+      syncedCount: 0,
+      productivityPercent: null,
+    },
     lastMessage,
     update: { ...updateState },
     recentIntervals: store?.recent(20) ?? [],
@@ -142,7 +170,7 @@ function validLease(lease, deviceId) {
   const expires = Date.parse(lease.expires_at_utc);
   const now = Date.now();
   return Number.isFinite(issued) && Number.isFinite(expires)
-    && issued <= now
+    && issued <= now + 30_000
     && expires > now
     && expires > issued
     && expires - issued <= OFFLINE_WINDOW_MS;
@@ -188,22 +216,31 @@ function applyStoredLease() {
 
 function sample() {
   if (!engine) return;
+  let state = 'unknown';
+  try {
+    const idleTimeSeconds = powerMonitor.getSystemIdleTime();
+    lastIdleSeconds = Number.isFinite(idleTimeSeconds) ? Math.max(0, Math.floor(idleTimeSeconds)) : 0;
+    const lockCheck = powerMonitor.getSystemIdleState(idleThresholdSeconds);
+    if (lockCheck === 'locked') {
+      state = 'locked';
+    } else {
+      state = classifyInactivity(lastIdleSeconds, idleThresholdSeconds, {
+        screenLocked: engine.screenLocked,
+        suspended: engine.suspended,
+      });
+    }
+  } catch {
+    state = 'unknown';
+  }
   if (collectionPaused || !engine.eligibility) {
     publish();
     return;
   }
-  let state = 'unknown';
-  try {
-    const reportedState = powerMonitor.getSystemIdleState(idleThresholdSeconds);
-    const measured = classifyInactivity(powerMonitor.getSystemIdleTime(), idleThresholdSeconds, {
-      screenLocked: engine.screenLocked,
-      suspended: engine.suspended,
-    });
-    state = reportedState === measured ? measured : 'unknown';
-  } catch {
-    state = 'unknown';
+  const previousState = engine.activeInterval?.state ?? null;
+  const nextStatus = engine.sample(state, new Date(), Number(process.hrtime.bigint() / 1_000_000n));
+  if (previousState && previousState !== nextStatus.state && credentials?.accessToken) {
+    setTimeout(() => { void flushPending().then(publish).catch(() => {}); }, 250);
   }
-  engine.sample(state, new Date(), Number(process.hrtime.bigint() / 1_000_000n));
   publish();
 }
 
@@ -485,6 +522,7 @@ async function heartbeatNow() {
       credentials.systemAccessSessionId,
     );
     networkState = response?.connection_state === 'online' ? 'online' : 'unknown';
+    lastServerWorkState = response?.work_state ?? 'unknown';
     if (response?.browser_session_active === false) {
       clearBoundSession();
       lastMessage = 'The browser session ended or expired. Collection stopped; local records are preserved.';
@@ -632,17 +670,49 @@ function registerIpc() {
     publish();
     return snapshot();
   });
+  ipcMain.handle('desktop:apply-link', async (event, rawLink) => {
+    if (!isTrustedRenderer(event)) throw new Error('Untrusted renderer.');
+    const trimmed = typeof rawLink === 'string' ? rawLink.trim() : '';
+    const intent = parseDeepLink(trimmed);
+    if (!intent) throw new Error('Enter a valid eevworkforce:// pairing or session link from the web portal.');
+    await handleDeepLink(trimmed);
+    return snapshot();
+  });
+  ipcMain.handle('desktop:sync-now', async (event) => {
+    if (!isTrustedRenderer(event)) throw new Error('Untrusted renderer.');
+    if (!credentials?.accessToken) throw new Error('Pair this desktop with the web portal before syncing.');
+    if (Number.isInteger(credentials.systemAccessSessionId)) {
+      await heartbeatNow();
+    } else {
+      await flushPending();
+      lastMessage = 'Device credential verified. Sign in on the web portal or link a session to start activity tracking.';
+    }
+    publish();
+    return snapshot();
+  });
   ipcMain.handle('desktop:set-settings', (event, settings) => {
     if (!isTrustedRenderer(event)) throw new Error('Untrusted renderer.');
     const threshold = Number(settings?.idleThresholdSeconds);
     const sampleInterval = Number(settings?.sampleIntervalSeconds);
-    if (!Number.isInteger(threshold) || threshold < 60 || threshold > 7200
+    if (!Number.isInteger(threshold) || threshold < 15 || threshold > 7200
       || !Number.isInteger(sampleInterval) || sampleInterval < 2 || sampleInterval > 60) {
-      throw new Error('Choose an idle threshold from 60 to 7200 seconds and a sample interval from 2 to 60 seconds.');
+      throw new Error('Choose an idle threshold from 15 to 7200 seconds and a sample interval from 2 to 60 seconds.');
+    }
+    if (!app.isPackaged && typeof settings?.apiBaseUrl === 'string' && settings.apiBaseUrl.trim()) {
+      const nextUrl = settings.apiBaseUrl.trim();
+      new DesktopApiClient(nextUrl, { allowLoopbackHttp: true });
+      if (nextUrl !== configuredApiBaseUrl) {
+        configuredApiBaseUrl = nextUrl;
+        apiClient = undefined;
+      }
     }
     idleThresholdSeconds = threshold;
     sampleIntervalSeconds = sampleInterval;
-    fs.writeFileSync(settingsPath, JSON.stringify({ idleThresholdSeconds, sampleIntervalSeconds }), { mode: 0o600 });
+    fs.writeFileSync(settingsPath, JSON.stringify({
+      idleThresholdSeconds,
+      sampleIntervalSeconds,
+      ...(configuredApiBaseUrl ? { apiBaseUrl: configuredApiBaseUrl } : {}),
+    }), { mode: 0o600 });
     resetSampler();
     return snapshot();
   });
@@ -662,8 +732,9 @@ if (protocolRegistration.primary) {
     settingsPath = path.join(userData, 'desktop-settings.json');
     try {
       const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
-      if (Number.isInteger(settings.idleThresholdSeconds) && settings.idleThresholdSeconds >= 60 && settings.idleThresholdSeconds <= 7200) idleThresholdSeconds = settings.idleThresholdSeconds;
+      if (Number.isInteger(settings.idleThresholdSeconds) && settings.idleThresholdSeconds >= 15 && settings.idleThresholdSeconds <= 7200) idleThresholdSeconds = settings.idleThresholdSeconds;
       if (Number.isInteger(settings.sampleIntervalSeconds) && settings.sampleIntervalSeconds >= 2 && settings.sampleIntervalSeconds <= 60) sampleIntervalSeconds = settings.sampleIntervalSeconds;
+      if (typeof settings.apiBaseUrl === 'string' && settings.apiBaseUrl.trim()) configuredApiBaseUrl = settings.apiBaseUrl.trim();
     } catch {}
     engine = new ActivityEngine({
       store,

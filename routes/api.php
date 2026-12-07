@@ -173,6 +173,7 @@ Route::prefix('v1')
         Route::delete('/onboarding/employment-history/{record}', [OnboardingEmploymentHistoryController::class, 'destroy'])->whereNumber('record')->middleware('throttle:20,1')->name('api.v1.onboarding.employment-history.destroy');
         Route::get('/me', MeController::class)->name('api.v1.me');
         Route::get('/onboarding', [EmployeeOnboardingController::class, 'show'])->name('api.v1.onboarding.show');
+        Route::post('/onboarding/password', [EmployeeOnboardingController::class, 'password'])->middleware('throttle:10,1')->name('api.v1.onboarding.password.update');
         Route::post('/onboarding/profile-submit', [EmployeeOnboardingController::class, 'profile'])->middleware('throttle:10,1')->name('api.v1.onboarding.profile');
         Route::post('/onboarding/submit', [EmployeeOnboardingController::class, 'submit'])->middleware('throttle:10,1')->name('api.v1.onboarding.submit');
         Route::get('/employees/{employee}/onboarding/review-details', [EmployeeOnboardingController::class, 'reviewDetails'])
@@ -181,6 +182,9 @@ Route::prefix('v1')
         Route::get('/onboarding/review-queue', [EmployeeOnboardingController::class, 'reviewQueue'])
             ->middleware('throttle:30,1')->name('api.v1.onboarding.review-queue');
 
+        Route::get('/onboarding/policies/manage', [OnboardingPolicyController::class, 'manage'])->name('api.v1.onboarding.policies.manage');
+        Route::get('/onboarding/policies/manage/{policy}/content', [OnboardingPolicyController::class, 'manageContent'])
+            ->whereNumber('policy')->middleware('throttle:20,1')->name('api.v1.onboarding.policies.manage.content');
         Route::get('/onboarding/policies', [OnboardingPolicyController::class, 'index'])->name('api.v1.onboarding.policies.index');
         Route::get('/onboarding/policies/{policy}/content', [OnboardingPolicyController::class, 'content'])
             ->whereNumber('policy')->middleware('throttle:20,1')->name('api.v1.onboarding.policies.content');
@@ -190,9 +194,20 @@ Route::prefix('v1')
             ->whereNumber('policy')->middleware('throttle:10,1')->name('api.v1.onboarding.policies.accept');
         Route::post('/onboarding/policies', [OnboardingPolicyController::class, 'upload'])
             ->middleware('throttle:10,1')->name('api.v1.onboarding.policies.upload');
+        Route::patch('/onboarding/policies/{policy}', [OnboardingPolicyController::class, 'update'])
+            ->whereNumber('policy')->middleware('throttle:10,1')->name('api.v1.onboarding.policies.update');
+        Route::post('/onboarding/policies/{policy}/update', [OnboardingPolicyController::class, 'update'])
+            ->whereNumber('policy')->middleware('throttle:10,1')->name('api.v1.onboarding.policies.update.post');
         Route::post('/onboarding/policies/{policy}/publish', [OnboardingPolicyController::class, 'publish'])
             ->whereNumber('policy')->middleware('throttle:10,1')->name('api.v1.onboarding.policies.publish');
 
+        Route::get('/onboarding/orientation/manage', [OnboardingOrientationController::class, 'manage'])->name('api.v1.onboarding.orientation.manage');
+        Route::post('/onboarding/orientation/manage', [OnboardingOrientationController::class, 'upload'])
+            ->middleware('throttle:10,1')->name('api.v1.onboarding.orientation.manage.upload');
+        Route::post('/onboarding/orientation/manage/{config}/update', [OnboardingOrientationController::class, 'update'])
+            ->whereNumber('config')->middleware('throttle:10,1')->name('api.v1.onboarding.orientation.manage.update');
+        Route::get('/onboarding/orientation/manage/{config}/content', [OnboardingOrientationController::class, 'manageContent'])
+            ->whereNumber('config')->middleware('throttle:20,1')->name('api.v1.onboarding.orientation.manage.content');
         Route::get('/onboarding/orientation', [OnboardingOrientationController::class, 'show'])->name('api.v1.onboarding.orientation.show');
         Route::get('/onboarding/orientation/content', [OnboardingOrientationController::class, 'content'])
             ->middleware('throttle:10,1')->name('api.v1.onboarding.orientation.content');
@@ -435,6 +450,8 @@ Route::prefix('v1')
             Route::delete('/', [MfaController::class, 'disable'])->name('disable');
         });
 
+        Route::get('/employee-invitations', [EmployeeInvitationController::class, 'index'])
+            ->name('api.v1.employee-invitations.index');
         Route::post('/employee-invitations', [EmployeeInvitationController::class, 'store'])
             ->middleware('throttle:10,1')->name('api.v1.employee-invitations.store');
         Route::post('/employee-invitations/{invitation}/cancel', [EmployeeInvitationController::class, 'cancel'])

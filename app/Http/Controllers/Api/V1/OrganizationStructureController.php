@@ -303,6 +303,7 @@ class OrganizationStructureController extends Controller
     {
         return DB::table('team_members as memberships')
             ->join('employees', 'employees.id', '=', 'memberships.employee_id')
+            ->join('users', 'users.id', '=', 'employees.user_id')
             ->where('memberships.team_id', $teamId)
             ->whereIn('memberships.status', ['active', 'scheduled'])
             ->where('memberships.effective_from', '<=', $at)
@@ -311,7 +312,8 @@ class OrganizationStructureController extends Controller
             ->whereNull('employees.archived_at')
             ->whereNull('employees.employment_ended_at')
             ->select([
-                'memberships.id', 'memberships.employee_id', 'memberships.team_id', 'memberships.membership_type',
+                'memberships.id', 'memberships.employee_id', 'users.name as employee_name',
+                'employees.employee_number', 'memberships.team_id', 'memberships.membership_type',
                 'memberships.status', 'memberships.effective_from', 'memberships.effective_to',
             ]);
     }
@@ -331,11 +333,16 @@ class OrganizationStructureController extends Controller
     /** @return array<string, mixed> */
     private function leadershipData(TeamLeadAssignment $record): array
     {
+        $record->loadMissing('employee.user');
+
         return $record->only([
             'id', 'team_id', 'employee_id', 'assigned_by_user_id', 'status', 'effective_from', 'effective_to',
             'terminated_by_user_id', 'termination_recorded_at', 'termination_reason',
             'cancelled_by_user_id', 'cancelled_at', 'cancellation_reason',
-        ]);
+        ]) + [
+            'employee_name' => $record->employee?->user?->name,
+            'employee_number' => $record->employee?->employee_number,
+        ];
     }
 
     private function actor(Request $request): User

@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Services\Employees\EmployeeOnboardingService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Validation\Rule;
 
 class EmployeeOnboardingController extends Controller
@@ -18,6 +19,27 @@ class EmployeeOnboardingController extends Controller
             'stage' => $onboarding->stage($request->user()),
             'review_notes' => $record?->review_notes,
         ]])->header('Cache-Control', 'no-store');
+    }
+
+    public function password(Request $request, EmployeeOnboardingService $onboarding): JsonResponse
+    {
+        $data = $request->validate([
+            'current_password' => ['required', 'string', 'max:255'],
+            'password' => ['required', 'string', 'max:255', 'confirmed'],
+        ]);
+        $onboarding->resetPassword($request->user(), $data['current_password'], $data['password']);
+        $updatedUser = $request->user()->fresh();
+        Auth::guard('web')->setUser($updatedUser);
+        Auth::setUser($updatedUser);
+        $request->setUserResolver(static fn (?string $guard = null) => $updatedUser);
+        if ($request->hasSession()) {
+            $request->session()->put([
+                'password_hash_web' => $updatedUser->getAuthPassword(),
+                'password_hash_sanctum' => $updatedUser->getAuthPassword(),
+            ]);
+        }
+
+        return response()->json(['message' => 'Password updated.'])->header('Cache-Control', 'no-store');
     }
 
     public function profile(Request $request, EmployeeOnboardingService $onboarding): JsonResponse

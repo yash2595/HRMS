@@ -3,8 +3,26 @@ import { useMemo, useRef, useState, type FormEvent } from 'react';
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { ApiError, api, apiBlob } from './api';
+import { CandidateReviewSummary } from './OnboardingWorkflow';
+import { loadReviewDetails } from './onboarding';
 import { activeProvisioningRows, buildEmployeeProvisioningPayload, changeProvisioningDepartment, changeProvisioningOffice, employeeEmploymentTypeOptions, provisioningDesignations, provisioningTeams } from './employeeProvisioning';
+import {
+  extractRowTitle,
+  formatCurrencyAmount,
+  formatDateOnly,
+  formatDurationSeconds,
+  formatEnumText,
+  formatFieldLabel,
+  formatReadableValue,
+  formatTimestamp,
+  isHiddenTechnicalKey,
+  isSectionAvailable,
+  isSectionLinkOnly,
+  isSensitiveKey,
+  notificationSelectOption,
+} from './format';
 import type { Role } from './workspace';
+import { RoleDashboardRouter } from './RoleDashboards';
 
 type Item = { label: string; path: string };
 type Panel = { title: string; endpoint: string; description?: string };
@@ -55,7 +73,7 @@ export function roleWorkspacePanels(role: Role, path: string): Panel[] {
   if (path === '/approvals') return [{ title: 'Scoped approval queue', endpoint: '/api/v1/approvals?per_page=50' }, { title: 'Approval counts', endpoint: '/api/v1/approvals/counts' }];
   if (path === '/notifications') return [{ title: 'Notifications', endpoint: '/api/v1/notifications?per_page=50' }, { title: 'Counts', endpoint: '/api/v1/notifications/counts' }];
   if (path === '/team') return [
-    { title: 'Employee directory', endpoint: '/api/v1/employee-directory?per_page=50' },
+    { title: 'Team reporting structure', endpoint: '/api/v1/organization/chart?per_page=50' },
     { title: 'Reporting scope', endpoint: '/api/v1/project-dashboard/team' },
   ];
   if (path === '/directory') return [{ title: 'Employee directory', endpoint: '/api/v1/employee-directory?per_page=50' }];
@@ -86,7 +104,7 @@ export function roleWorkspacePanels(role: Role, path: string): Panel[] {
     { title: 'Assigned projects and tasks', endpoint: '/api/v1/projects?per_page=50' },
     { title: 'Task workload', endpoint: '/api/v1/project-dashboard/team' },
   ];
-  if (path === '/meetings') return [{ title: 'Meetings', endpoint: `/api/v1/meetings?from=${dateOffset(-30)}&to=${dateOffset(60)}&timezone=Asia%2FKolkata` }, { title: 'Calendar', endpoint: `/api/v1/calendar?from=${dateOffset(-30)}&to=${dateOffset(60)}&timezone=Asia%2FKolkata&visibility=${role === 'HR' || role === 'Admin' ? 'organization' : 'team'}` }];
+  if (path === '/meetings') return [{ title: 'Meetings', endpoint: `/api/v1/meetings?from=${dateOffset(-30)}&to=${dateOffset(60)}&timezone=Asia%2FKolkata` }, { title: 'Calendar', endpoint: `/api/v1/calendar?from=${dateOffset(-30)}&to=${dateOffset(60)}&timezone=Asia%2FKolkata&visibility=${role === 'HR' || role === 'Admin' ? 'organization' : role === 'Manager' ? 'personal' : 'team'}` }];
   if (path === '/performance') return [
     { title: 'Performance records', endpoint: '/api/v1/performance/records?per_page=50' },
     { title: 'KPI cycles', endpoint: '/api/v1/performance/cycles?per_page=50' },
@@ -97,7 +115,7 @@ export function roleWorkspacePanels(role: Role, path: string): Panel[] {
   if (path === '/assets') return [];
   if (path === '/exit') return [];
   if (path === '/import') return [];
-  if (path === '/policies') return [{ title: 'Policies', endpoint: '/api/v1/onboarding/policies?per_page=50' }, { title: 'Notices', endpoint: '/api/v1/hr/notices?per_page=50' }];
+  if (path === '/policies') return role === 'Admin' ? [] : [{ title: 'Notices', endpoint: '/api/v1/hr/notices?per_page=50' }];
   if (path === '/notices') return [{ title: 'Notices', endpoint: '/api/v1/hr/notices?per_page=50' }];
   if (path === '/reports') return role === 'Admin'
     ? [{ title: 'Finance report', endpoint: '/api/v1/finance/reports' }, { title: 'Attendance discrepancy report', endpoint: `/api/v1/attendance/discrepancies?${period}&per_page=50` }]
@@ -195,18 +213,32 @@ function rows(payload: unknown): Row[] {
 }
 
 export function safeFields(row: Row): [string, string][] {
-  return Object.entries(row).filter(([key]) => !/password|token|secret|credential|private|raw_payload|content_path|storage_key/i.test(key))
-    .filter(([key]) => !(key === 'id' && [row.name, row.employee_name].some((name) => typeof name === 'string' && name.length > 0)))
+  return Object.entries(row).filter(([key, value]) => !isSensitiveKey(key) && !isHiddenTechnicalKey(key) && !(typeof value === 'string' && /^\/api\/v\d+\//.test(value.trim())))
+    .filter(([key]) => !(key === 'id' && [row.name, row.employee_name, row.full_name, row.title, row.subject].some((name) => typeof name === 'string' && name.length > 0)))
     .filter(([key]) => !(key.endsWith('_id') && Object.hasOwn(row, `${key.slice(0, -3)}_name`)))
-    .map(([key, value]) => [key.replaceAll('_', ' '), typeof value === 'object' && value !== null ? JSON.stringify(sanitize(value)) : String(value ?? '—')]);
+    .filter(([key]) => !(key === 'employee_id' && (Object.hasOwn(row, 'employee_name') || Object.hasOwn(row, 'name'))))
+    .filter(([key]) => !(key === 'project_id' && Object.hasOwn(row, 'project_name')))
+    .filter(([key]) => !(key === 'team_id' && Object.hasOwn(row, 'team_name')))
+    .filter(([key]) => !(key === 'department_id' && Object.hasOwn(row, 'department_name')))
+    .map(([key, value]) => [key.replaceAll('_', ' '), formatFieldValueForRow(key, value, row)]);
 }
 
-function sanitize(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(sanitize);
-  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value as Record<string, unknown>)
-    .filter(([key]) => !/password|token|secret|credential|private|raw_payload|content_path|storage_key/i.test(key))
-    .map(([key, item]) => [key, sanitize(item)]));
-  return value;
+function formatFieldValueForRow(key: string, value: unknown, row: Row): string {
+  if (value === null || value === undefined) return '—';
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
+      return formatReadableValue(key, trimmed, 0, row);
+    }
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return formatDateOnly(trimmed);
+    if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/.test(trimmed)) {
+      const tz = typeof row.work_timezone === 'string' && row.work_timezone ? row.work_timezone : 'Asia/Kolkata';
+      return formatTimestamp(trimmed, tz);
+    }
+    return value;
+  }
+  if (typeof value === 'object') return formatReadableValue(key, value, 0, row);
+  return formatReadableValue(key, value, 0, row);
 }
 
 type DashboardMetric = { label: string; value: string };
@@ -265,8 +297,10 @@ function dashboardValue(key: string, value: unknown): string {
       const date = new Date(`${value}T00:00:00Z`);
       return new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeZone: 'UTC' }).format(date);
     }
+    if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/.test(value)) return formatTimestamp(value);
     return value.replaceAll('_', ' ');
   }
+  if (value !== null && typeof value === 'object') return formatReadableValue(key, value);
   return String(value ?? '—');
 }
 
@@ -336,9 +370,13 @@ export function dashboardPresentation(sectionKey: string, data: unknown): Dashbo
   return { metrics, groups };
 }
 
-function DashboardSectionCard({ sectionKey, section }: { sectionKey: string; section: Record<string, unknown> }) {
+export function DashboardSectionCard({ sectionKey, section }: { sectionKey: string; section: Record<string, unknown> }) {
   const title = dashboardTitle(sectionKey);
-  if (section.status !== undefined && section.status !== 'ready') {
+  if (isSectionLinkOnly(section)) {
+    const linkTarget = sectionKey === 'activity_reports' ? '/attendance' : sectionKey === 'project_finance' ? '/finance' : '/';
+    return <section className="glass-card employee-data-card role-dashboard-card"><h2>{title}</h2><div className="dashboard-empty"><p>Open the dedicated module to view and manage {title.toLowerCase()}.</p><Link to={linkTarget}>Open {title.toLowerCase()} →</Link></div></section>;
+  }
+  if (!isSectionAvailable(section)) {
     return <section className="glass-card employee-data-card role-dashboard-card"><h2>{title}</h2><p className="dashboard-empty">This information is not available in the active workspace.</p></section>;
   }
   const presentation = dashboardPresentation(sectionKey, section.data);
@@ -358,19 +396,81 @@ function DashboardSectionCard({ sectionKey, section }: { sectionKey: string; sec
   </section>;
 }
 
-function DataPanel({ panel, data, error, pending, retry }: { panel: Panel; data?: PagePayload; error: boolean; pending: boolean; retry: () => void }) {
-  const values = rows(data?.data);
+function expandPanelRows(payload: unknown): Array<{ id: string; title: string; fields: Array<[string, string]> }> {
+  const raw = payload && typeof payload === 'object' && 'data' in (payload as Record<string, unknown>)
+    ? (payload as Record<string, unknown>).data
+    : payload;
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const obj = raw as Record<string, unknown>;
+    const arrayEntries = Object.entries(obj).filter(([, value]) => Array.isArray(value));
+    if (arrayEntries.length > 0 && Object.keys(obj).every((key) => Array.isArray(obj[key]) || typeof obj[key] !== 'object' || obj[key] === null)) {
+      const expanded: Array<{ id: string; title: string; fields: Array<[string, string]> }> = [];
+      for (const [groupKey, list] of arrayEntries) {
+        const groupLabel = formatFieldLabel(groupKey);
+        (list as unknown[]).forEach((entry, idx) => {
+          if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+            const record = entry as Row;
+            expanded.push({
+              id: `${groupKey}-${String(record.id ?? idx)}`,
+              title: `${groupLabel} · ${extractRowTitle(record, idx)}`,
+              fields: safeFields(record).map(([k, v]) => [formatFieldLabel(k), v]),
+            });
+          }
+        });
+      }
+      if (expanded.length > 0) return expanded;
+    }
+  }
+  return rows(payload).map((row, index) => ({
+    id: String(row.id ?? row.employee_id ?? index),
+    title: extractRowTitle(row, index),
+    fields: safeFields(row).map(([k, v]) => [formatFieldLabel(k), v]),
+  }));
+}
+
+function DataPanel({ panel, data, error, errorStatus, pending, retry }: { panel: Panel; data?: PagePayload; error: boolean; errorStatus?: number; pending: boolean; retry: () => void }) {
+  const values = expandPanelRows(data);
+  const errorText = errorStatus === 426
+    ? 'Desktop device endpoints require a verified HTTPS connection.'
+    : 'This resource is unavailable to the active workspace or could not be loaded.';
   return <section className="glass-card employee-data-card role-data-panel"><h2>{panel.title}</h2>
     {panel.description && <p>{panel.description}</p>}
-    {pending ? <p role="status">Loading authorized records…</p> : error ? <><p role="alert" className="status error">{error ? 'This resource is unavailable to the active workspace or could not be loaded.' : ''}</p><button className="secondary-button" onClick={retry}>Retry</button></>
+    {pending ? <p role="status">Loading authorized records…</p> : error ? <><p role="alert" className="status error">{errorText}</p><button className="secondary-button" onClick={retry}>Retry</button></>
       : values.length === 0 ? <p className="status">No records returned for this workspace.</p>
-        : <div className="employee-table-wrap"><table><thead><tr><th>Record</th><th>Details</th></tr></thead><tbody>{values.map((row, index) => <tr key={String(row.id ?? row.employee_id ?? index)}><td>{String(row.name ?? row.employee_name ?? row.title ?? row.employee_number ?? row.id ?? `Record ${index + 1}`)}</td><td>{safeFields(row).map(([key, value]) => <span className="role-field" key={key}><b>{key}:</b> {value}</span>)}</td></tr>)}</tbody></table></div>}
+        : <div className="employee-table-wrap"><table><thead><tr><th>Record</th><th>Details</th></tr></thead><tbody>{values.map((row) => <tr key={row.id}><td>{row.title}</td><td>{row.fields.map(([key, value]) => <span className="role-field" key={key}><b>{key}:</b> {value}</span>)}</td></tr>)}</tbody></table></div>}
+  </section>;
+}
+
+function RoleNotificationActions({ notifications }: { notifications?: PagePayload }) {
+  const client = useQueryClient();
+  const [selectedId, setSelectedId] = useState('');
+  const [notice, setNotice] = useState('');
+  const options = rows(notifications?.data)
+    .map((row) => notificationSelectOption(row))
+    .filter((entry): entry is { id: string; label: string } => entry !== null);
+  const markRead = useMutation({
+    mutationFn: (id: string) => api(`/api/v1/notifications/${encodeURIComponent(id)}/read`, { method: 'POST', body: '{}' }),
+    onSuccess: () => {
+      setNotice('Notification marked as read.');
+      setSelectedId('');
+      void client.invalidateQueries({ queryKey: ['role-panels'] });
+      void client.invalidateQueries({ queryKey: ['portal-access'] });
+    },
+    onError: (err) => setNotice(err instanceof ApiError ? err.message : 'Could not mark notification as read.'),
+  });
+  return <section className="glass-card employee-action-form">
+    <h2>Mark notification read</h2>
+    {options.length === 0 ? <p className="status">No notifications available to update.</p> : <div className="role-form">
+      <label>Notification<select value={selectedId} onChange={(e) => setSelectedId(e.target.value)}><option value="">Choose a notification</option>{options.map((opt) => <option key={opt.id} value={opt.id}>{opt.label}</option>)}</select></label>
+      <button className="primary-button" type="button" disabled={!selectedId || markRead.isPending} onClick={() => markRead.mutate(selectedId)}>{markRead.isPending ? 'Saving…' : 'Mark read'}</button>
+    </div>}
+    {notice && <p role={markRead.isError ? 'alert' : 'status'} className={markRead.isError ? 'status error' : 'status'}>{notice}</p>}
   </section>;
 }
 
 function ApprovalQueue() {
   const queryClient = useQueryClient();
-  const query = useQuery({ queryKey: ['role-approval-queue'], queryFn: () => api<PagePayload>('/api/v1/approvals?per_page=50') });
+  const query = useQuery({ queryKey: ['role-approval-queue'], queryFn: () => api<PagePayload>('/api/v1/approvals?per_page=50'), refetchInterval: 30_000 });
   const [reasons, setReasons] = useState<Record<string, string>>({}); const [choices, setChoices] = useState<Record<string, string>>({}); const [minutes, setMinutes] = useState<Record<string, string>>({});
   const [selectedTcr, setSelectedTcr] = useState<{ category: string; id: string } | null>(null);
   const [entryDurations, setEntryDurations] = useState<Record<string, { hours: string; minutes: string }>>({});
@@ -387,7 +487,7 @@ function ApprovalQueue() {
   const decision = useMutation({ mutationFn: ({ category, id, value, approvedMinutes, entryAdjustments }: { category: string; id: string; value: string; approvedMinutes?: number; entryAdjustments?: Array<{ entry_id: number; hours: number; minutes: number }> }) => api(`/api/v1/approvals/${encodeURIComponent(category)}/${encodeURIComponent(id)}/decision`, { method: 'POST', body: JSON.stringify({ decision: value, reason: reasons[`${category}:${id}`]?.trim(), ...(approvedMinutes ? { approved_minutes: approvedMinutes } : {}), ...(entryAdjustments ? { entry_adjustments: entryAdjustments } : {}) }) }), onSuccess: () => { void queryClient.invalidateQueries({ queryKey: ['role-approval-queue'] }); if (selectedTcr) void queryClient.invalidateQueries({ queryKey: ['role-approval-detail', selectedTcr.category, selectedTcr.id] }); setSelectedTcr(null); } });
   const items = rows(query.data?.data).filter((row) => typeof row.category === 'string' && (row.request_id !== undefined || row.id !== undefined));
   return <section className="glass-card employee-data-card"><h2>Approval actions</h2>{query.isError && <p role="alert" className="status error">Approval queue unavailable for this workspace.</p>}{query.isPending && <p role="status">Loading approval queue…</p>}
-    {items.map((row, index) => { const category = String(row.category); const id = String(row.request_id ?? row.id); const key = `${category}:${id}`; const selected = choices[key] ?? 'approved'; const options = category === 'tcr' ? ['approved', 'modified', 'rejected', 'clarification_requested'] : category === 'leave' ? ['approved', 'rejected', 'clarification_requested'] : ['approved', 'rejected']; const isSelectedTcr = selectedTcr?.category === category && selectedTcr.id === id; const hasReduction = detailEntries.some((entry) => { const duration = Number(entry.duration_minutes ?? 0); const value = entryDurations[String(entry.id)] ?? { hours: String(Math.floor(duration / 60)), minutes: String(duration % 60) }; return Number(value.hours) * 60 + Number(value.minutes) < duration; }); return <form className="role-approval-row" key={key || index} onSubmit={(event) => event.preventDefault()}><p><strong>{category}</strong> · {safeFields(row).slice(0, 5).map(([k, v]) => `${k}: ${v}`).join(' · ')}</p>{category === 'tcr' && <button type="button" className="secondary-button" onClick={() => setSelectedTcr(isSelectedTcr ? null : { category, id })}>{isSelectedTcr ? 'Hide TCR details' : 'Review TCR entries'}</button>}{isSelectedTcr && <div className="role-tcr-review"><h3>Submitted TCR details</h3>{detail.isPending ? <p role="status">Loading authorized TCR entries…</p> : detail.isError ? <p role="alert" className="status error">TCR details could not be loaded; no review decision can be submitted.</p> : <>{detailEntries.length === 0 ? <p className="status">This report has no reviewable entries.</p> : <div className="employee-table-wrap"><table><thead><tr><th>Work</th><th>Claimed duration</th>{selected === 'modified' && <th>Approved duration</th>}</tr></thead><tbody>{detailEntries.map((entry) => { const entryId = String(entry.id); const claimed = Number(entry.duration_minutes ?? 0); const value = entryDurations[entryId] ?? { hours: String(Math.floor(claimed / 60)), minutes: String(claimed % 60) }; return <tr key={entryId}><td>{String(entry.work_description ?? 'Work entry')}<br /><small>{String(entry.project_name ?? 'Unallocated')} · {String(entry.task_title ?? 'No task')}</small></td><td>{Math.floor(claimed / 60)} h {claimed % 60} min</td>{selected === 'modified' && <td><div className="role-form"><label>Hours<input type="number" min="0" max="24" value={value.hours} onChange={(event) => setEntryDurations((current) => ({ ...current, [entryId]: { ...value, hours: event.target.value } }))} /></label><label>Minutes<input type="number" min="0" max="59" value={value.minutes} onChange={(event) => setEntryDurations((current) => ({ ...current, [entryId]: { ...value, minutes: event.target.value } }))} /></label></div></td>}</tr>; })}</tbody></table></div>}{selected === 'modified' && <p className="status">Modified approval creates an approved successor version; the submitted source stays locked in history. Reduce at least one entry. Entries cannot be increased or removed.</p>}</>}</div>}<label>Decision<select value={selected} onChange={(event) => setChoices((current) => ({ ...current, [key]: event.target.value }))}>{options.map((option) => <option key={option} value={option}>{option.replaceAll('_', ' ')}</option>)}</select></label>{category === 'overtime' && selected === 'approved' && <label>Approved minutes<input required type="number" min="1" max="65535" value={minutes[key] ?? ''} onChange={(event) => setMinutes((current) => ({ ...current, [key]: event.target.value }))} /></label>}<label>Decision reason<textarea required minLength={3} maxLength={2000} value={reasons[key] ?? ''} onChange={(event) => setReasons((current) => ({ ...current, [key]: event.target.value }))} /></label><div className="role-action-row"><button className="primary-button" disabled={!reasons[key]?.trim() || (category === 'overtime' && selected === 'approved' && !minutes[key]) || (category === 'tcr' && (detail.isError || (selected === 'modified' && (!isSelectedTcr || detail.isPending || !hasReduction)))) || decision.isPending} onClick={() => decision.mutate({ category, id, value: selected, ...(category === 'overtime' && selected === 'approved' ? { approvedMinutes: Number(minutes[key]) } : {}), ...(category === 'tcr' && selected === 'modified' ? { entryAdjustments: detailEntries.map((entry) => { const duration = Number(entry.duration_minutes ?? 0); const value = entryDurations[String(entry.id)] ?? { hours: String(Math.floor(duration / 60)), minutes: String(duration % 60) }; return { entry_id: Number(entry.id), hours: Number(value.hours), minutes: Number(value.minutes) }; }) } : {}) })}>Submit decision</button></div></form>; })}
+    {items.map((row, index) => { const category = String(row.category); const id = String(row.request_id ?? row.id); const key = `${category}:${id}`; const selected = choices[key] ?? 'approved'; const options = category === 'tcr' ? ['approved', 'modified', 'rejected', 'clarification_requested'] : category === 'leave' ? ['approved', 'rejected', 'clarification_requested'] : ['approved', 'rejected']; const isSelectedTcr = selectedTcr?.category === category && selectedTcr.id === id; const hasReduction = detailEntries.some((entry) => { const duration = Number(entry.duration_minutes ?? 0); const value = entryDurations[String(entry.id)] ?? { hours: String(Math.floor(duration / 60)), minutes: String(duration % 60) }; return Number(value.hours) * 60 + Number(value.minutes) < duration; }); return <form className="role-approval-row" key={key || index} onSubmit={(event) => event.preventDefault()}><p><strong>{formatEnumText(category)}</strong> · {safeFields(row).filter(([k]) => !/^(category|request id|id)$/.test(k)).slice(0, 5).map(([k, v]) => `${formatFieldLabel(k)}: ${formatReadableValue(k.replaceAll(' ', '_'), v)}`).join(' · ')}</p>{category === 'tcr' && <button type="button" className="secondary-button" onClick={() => setSelectedTcr(isSelectedTcr ? null : { category, id })}>{isSelectedTcr ? 'Hide TCR details' : 'Review TCR entries'}</button>}{isSelectedTcr && <div className="role-tcr-review"><h3>Submitted TCR details</h3>{detail.isPending ? <p role="status">Loading authorized TCR entries…</p> : detail.isError ? <p role="alert" className="status error">TCR details could not be loaded; no review decision can be submitted.</p> : <>{detailEntries.length === 0 ? <p className="status">This report has no reviewable entries.</p> : <div className="employee-table-wrap"><table><thead><tr><th>Work</th><th>Claimed duration</th>{selected === 'modified' && <th>Approved duration</th>}</tr></thead><tbody>{detailEntries.map((entry) => { const entryId = String(entry.id); const claimed = Number(entry.duration_minutes ?? 0); const value = entryDurations[entryId] ?? { hours: String(Math.floor(claimed / 60)), minutes: String(claimed % 60) }; return <tr key={entryId}><td>{String(entry.work_description ?? 'Work entry')}<br /><small>{String(entry.project_name ?? 'Unallocated')} · {String(entry.task_title ?? 'No task')}</small></td><td>{Math.floor(claimed / 60)} h {claimed % 60} min</td>{selected === 'modified' && <td><div className="role-form"><label>Hours<input type="number" min="0" max="24" value={value.hours} onChange={(event) => setEntryDurations((current) => ({ ...current, [entryId]: { ...value, hours: event.target.value } }))} /></label><label>Minutes<input type="number" min="0" max="59" value={value.minutes} onChange={(event) => setEntryDurations((current) => ({ ...current, [entryId]: { ...value, minutes: event.target.value } }))} /></label></div></td>}</tr>; })}</tbody></table></div>}{selected === 'modified' && <p className="status">Modified approval creates an approved successor version; the submitted source stays locked in history. Reduce at least one entry. Entries cannot be increased or removed.</p>}</>}</div>}<label>Decision<select value={selected} onChange={(event) => setChoices((current) => ({ ...current, [key]: event.target.value }))}>{options.map((option) => <option key={option} value={option}>{option.replaceAll('_', ' ')}</option>)}</select></label>{category === 'overtime' && selected === 'approved' && <label>Approved minutes<input required type="number" min="1" max="65535" value={minutes[key] ?? ''} onChange={(event) => setMinutes((current) => ({ ...current, [key]: event.target.value }))} /></label>}<label>Decision reason<textarea required minLength={3} maxLength={2000} value={reasons[key] ?? ''} onChange={(event) => setReasons((current) => ({ ...current, [key]: event.target.value }))} /></label><div className="role-action-row"><button className="primary-button" disabled={!reasons[key]?.trim() || (category === 'overtime' && selected === 'approved' && !minutes[key]) || (category === 'tcr' && (detail.isError || (selected === 'modified' && (!isSelectedTcr || detail.isPending || !hasReduction)))) || decision.isPending} onClick={() => decision.mutate({ category, id, value: selected, ...(category === 'overtime' && selected === 'approved' ? { approvedMinutes: Number(minutes[key]) } : {}), ...(category === 'tcr' && selected === 'modified' ? { entryAdjustments: detailEntries.map((entry) => { const duration = Number(entry.duration_minutes ?? 0); const value = entryDurations[String(entry.id)] ?? { hours: String(Math.floor(duration / 60)), minutes: String(duration % 60) }; return { entry_id: Number(entry.id), hours: Number(value.hours), minutes: Number(value.minutes) }; }) } : {}) })}>Submit decision</button></div></form>; })}
     {decision.isError && <p role="alert" className="status error">{decision.error instanceof ApiError ? decision.error.message : 'Decision was not saved.'}</p>}{decision.isSuccess && <p role="status">Decision saved and history refreshed.</p>}</section>;
 }
 
@@ -429,10 +529,25 @@ function LeavePolicyDrafts() {
 
 function ImportPreview() {
   const client = useQueryClient(); const [file, setFile] = useState<File | null>(null); const [batchId, setBatchId] = useState('');
-  const preview = useMutation({ mutationFn: (upload: File) => { const form = new FormData(); form.set('file', upload); return api<PagePayload>('/api/v1/employee-imports/preview', { method: 'POST', body: form }); }, onSuccess: (data) => { const record = rows(data.data)[0]; if (record?.id) setBatchId(String(record.id)); } });
-  const confirm = useMutation({ mutationFn: () => api(`/api/v1/employee-imports/${encodeURIComponent(batchId)}/confirm`, { method: 'POST', body: JSON.stringify({}) }), onSuccess: () => { void client.invalidateQueries({ queryKey: ['role-panels'] }); } });
+  const preview = useMutation({ mutationFn: (upload: File) => { const form = new FormData(); form.set('file', upload); return api<PagePayload & { rows?: Row[] }>('/api/v1/employee-imports/preview', { method: 'POST', body: form }); }, onSuccess: (data) => { const record = rows(data.data)[0]; if (record?.id) setBatchId(String(record.id)); } });
+  const confirm = useMutation({ mutationFn: () => api<PagePayload & { rows?: Row[] }>(`/api/v1/employee-imports/${encodeURIComponent(batchId)}/confirm`, { method: 'POST', body: JSON.stringify({}) }), onSuccess: () => { void client.invalidateQueries({ queryKey: ['role-panels'] }); } });
+  const summary = preview.data?.data && typeof preview.data.data === 'object' ? preview.data.data as Row : null;
+  const previewRows = Array.isArray(preview.data?.rows) ? preview.data.rows : [];
+  const confirmSummary = confirm.data && typeof confirm.data === 'object' ? ((confirm.data as Row).data as Row | undefined) : undefined;
   return <section className="glass-card"><h2>Employee import validation</h2><p>Preview validates the file before the backend can confirm its batch.</p><form onSubmit={(event: FormEvent) => { event.preventDefault(); if (file) preview.mutate(file); }} className="role-form"><label>Import file<input required type="file" onChange={(event) => setFile(event.target.files?.[0] ?? null)} /></label><button className="primary-button" disabled={!file || preview.isPending}>Validate preview</button></form>
-    {preview.isError && <p role="alert" className="status error">{preview.error instanceof ApiError ? preview.error.message : 'Preview failed.'}</p>}{preview.data && <div className="role-preview"><p role="status">Preview returned by the server. Review errors and warnings before confirming.</p><pre>{JSON.stringify(preview.data.data, null, 2)}</pre>{batchId && <button className="secondary-button" disabled={confirm.isPending} onClick={() => confirm.mutate()}>Confirm validated batch</button>}</div>}{confirm.isError && <p role="alert" className="status error">{confirm.error instanceof ApiError ? confirm.error.message : 'Import confirmation failed.'}</p>}</section>;
+    {preview.isError && <p role="alert" className="status error">{preview.error instanceof ApiError ? preview.error.message : 'Preview failed.'}</p>}
+    {summary && <div className="role-preview"><p role="status">Preview returned by the server. Review any row errors before confirming.</p>
+      <dl className="dashboard-metrics">
+        <div className="dashboard-metric"><dt>Status</dt><dd>{formatEnumText(String(summary.status ?? 'queued'))}</dd></div>
+        <div className="dashboard-metric"><dt>Total rows</dt><dd>{String(summary.total_rows ?? 0)}</dd></div>
+        <div className="dashboard-metric"><dt>Valid rows</dt><dd>{String(summary.valid_rows ?? 0)}</dd></div>
+        <div className="dashboard-metric"><dt>Rejected rows</dt><dd>{String(summary.rejected_rows ?? 0)}</dd></div>
+      </dl>
+      {previewRows.length > 0 && <div className="employee-table-wrap"><table><thead><tr><th>Row</th><th>Status</th><th>Validation issues</th></tr></thead><tbody>{previewRows.map((row, idx) => { const errs = row.errors && typeof row.errors === 'object' ? Object.entries(row.errors as Record<string, unknown>).map(([f, m]) => `${formatFieldLabel(f)}: ${formatReadableValue(f, m)}`).join(' · ') : '—'; return <tr key={String(row.row_number ?? idx)}><td>Row {String(row.row_number ?? idx + 1)}</td><td>{formatEnumText(String(row.status ?? 'pending'))}</td><td>{errs || 'Ready'}</td></tr>; })}</tbody></table></div>}
+      {batchId && <button className="secondary-button" disabled={confirm.isPending} onClick={() => confirm.mutate()}>{confirm.isPending ? 'Confirming…' : 'Confirm validated batch'}</button>}
+    </div>}
+    {confirmSummary && <p role="status">Import finished ({formatEnumText(String(confirmSummary.status ?? 'completed'))}): {String(confirmSummary.created_rows ?? 0)} created, {String(confirmSummary.rejected_rows ?? 0)} rejected.</p>}
+    {confirm.isError && <p role="alert" className="status error">{confirm.error instanceof ApiError ? confirm.error.message : 'Import confirmation failed.'}</p>}</section>;
 }
 
 function EmployeeLifecycle() {
@@ -1070,7 +1185,7 @@ function TeamLeadershipManager() {
     <div className="role-form">
       <label>Active team<select value={teamId} onChange={(event) => { setTeamId(event.target.value); setEmployeeId(''); setNotice(''); }}><option value="">Select team</option>{teams.map((team) => <option key={String(team.id)} value={String(team.id)}>{String(team.name ?? team.code ?? team.id)}</option>)}</select></label>
       {teamId && <>
-        <label>Eligible active team member<select value={employeeId} onChange={(event) => setEmployeeId(event.target.value)}><option value="">Select employee</option>{members.map((member) => <option key={String(member.employee_id)} value={String(member.employee_id)}>Employee #{String(member.employee_id)}</option>)}</select></label>
+        <label>Eligible active team member<select value={employeeId} onChange={(event) => setEmployeeId(event.target.value)}><option value="">Select employee</option>{members.map((member) => <option key={String(member.employee_id)} value={String(member.employee_id)}>{String(member.employee_name ?? `Employee #${String(member.employee_id)}`)}{member.employee_number ? ` · ${String(member.employee_number)}` : ''}</option>)}</select></label>
         <label>Effective from (optional; browser local time)<input type="datetime-local" value={effectiveFrom} onChange={(event) => setEffectiveFrom(event.target.value)} /></label>
         <label>Effective to (optional; browser local time)<input type="datetime-local" min={effectiveFrom || undefined} value={effectiveTo} onChange={(event) => setEffectiveTo(event.target.value)} /></label>
         <button className="secondary-button" type="button" disabled={!employeeId || assign.isPending} onClick={() => assign.mutate()}>{assign.isPending ? 'Saving…' : 'Assign team leader'}</button>
@@ -1083,9 +1198,9 @@ function TeamLeadershipManager() {
     {teamId && !membersQuery.isPending && !membersQuery.isError && members.length === 0 && <p className="status">No active team members are available.</p>}
     {teamId && currentQuery.isPending && <p role="status">Loading current team leader…</p>}
     {teamId && currentQuery.isError && <p role="alert" className="status error">Current leadership cannot be viewed in this scope.</p>}
-    {current && <div className="role-lifecycle-row"><p>Current leader: Employee #{String(current.employee_id)} · effective {String(current.effective_from)} – {String(current.effective_to ?? 'open')}</p><button className="text-button" type="button" disabled={remove.isPending} onClick={() => remove.mutate(String(current.id))}>End assignment</button></div>}
+    {current && <div className="role-lifecycle-row"><p>Current leader: {String(current.employee_name ?? `Employee #${String(current.employee_id)}`)}{current.employee_number ? ` (${String(current.employee_number)})` : ''} · effective {formatTimestamp(String(current.effective_from))} – {current.effective_to ? formatTimestamp(String(current.effective_to)) : 'open'}</p><button className="text-button" type="button" disabled={remove.isPending} onClick={() => remove.mutate(String(current.id))}>End assignment</button></div>}
     {teamId && historyQuery.isError && <p role="alert" className="status error">Leadership history unavailable.</p>}
-    {history.length > 0 && <div className="employee-table-wrap"><table><thead><tr><th>Employee</th><th>Status</th><th>Effective period</th><th>Ended</th></tr></thead><tbody>{history.map((entry) => <tr key={String(entry.id)}><td>#{String(entry.employee_id)}</td><td>{String(entry.status ?? '—')}</td><td>{String(entry.effective_from)} – {String(entry.effective_to ?? 'open')}</td><td>{String(entry.termination_reason ?? entry.cancellation_reason ?? '—')}</td></tr>)}</tbody></table></div>}
+    {history.length > 0 && <div className="employee-table-wrap"><table><thead><tr><th>Employee</th><th>Status</th><th>Effective period</th><th>Ended</th></tr></thead><tbody>{history.map((entry) => <tr key={String(entry.id)}><td>{String(entry.employee_name ?? `#${String(entry.employee_id)}`)}{entry.employee_number ? ` · ${String(entry.employee_number)}` : ''}</td><td>{formatEnumText(String(entry.status ?? '—'))}</td><td>{formatTimestamp(String(entry.effective_from))} – {entry.effective_to ? formatTimestamp(String(entry.effective_to)) : 'open'}</td><td>{entry.termination_reason || entry.cancellation_reason ? formatEnumText(String(entry.termination_reason ?? entry.cancellation_reason)) : '—'}</td></tr>)}</tbody></table></div>}
     {notice && <p role={assign.isError || remove.isError ? 'alert' : 'status'} className={assign.isError || remove.isError ? 'status error' : 'status'}>{notice}</p>}
   </section>;
 }
@@ -1136,7 +1251,7 @@ function TeamMembershipManager() {
     {employeesQuery.isError && <p role="alert" className="status error">Employee directory is unavailable in this workspace.</p>}
     {employeeId && historyQuery.isPending && <p role="status">Loading employee team history…</p>}
     {employeeId && historyQuery.isError && <p role="alert" className="status error">Team history is unavailable.</p>}
-    {history.length > 0 && <div className="employee-table-wrap"><table><thead><tr><th>Team</th><th>Type</th><th>Status</th><th>Effective period</th></tr></thead><tbody>{history.map((entry) => <tr key={String(entry.id)}><td>#{String(entry.team_id)}</td><td>{String(entry.membership_type)}</td><td>{String(entry.status)}</td><td>{String(entry.effective_from)} – {String(entry.effective_to ?? 'open')}</td></tr>)}</tbody></table></div>}
+    {history.length > 0 && <div className="employee-table-wrap"><table><thead><tr><th>Team</th><th>Type</th><th>Status</th><th>Effective period</th></tr></thead><tbody>{history.map((entry) => <tr key={String(entry.id)}><td>{String(entry.team_name ?? teams.find((t) => String(t.id) === String(entry.team_id))?.name ?? `Team #${String(entry.team_id)}`)}</td><td>{formatEnumText(String(entry.membership_type ?? '—'))}</td><td>{formatEnumText(String(entry.status ?? '—'))}</td><td>{formatTimestamp(String(entry.effective_from))} – {entry.effective_to ? formatTimestamp(String(entry.effective_to)) : 'open'}</td></tr>)}</tbody></table></div>}
     {notice && <p role={assign.isError ? 'alert' : 'status'} className={assign.isError ? 'status error' : 'status'}>{notice}</p>}
   </section>;
 }
@@ -1219,7 +1334,7 @@ function ShiftScheduleManager() {
           <button type="submit" disabled={createSchedule.isPending}>{createSchedule.isPending ? 'Creating…' : 'Create schedule draft'}</button>
         </div>
       </form>
-      {schedulesQuery.isPending ? <p role="status">Loading work schedules…</p> : schedulesQuery.isError ? <p role="alert" className="status error">Work schedules unavailable.</p> : schedules.length === 0 ? <p className="status">No schedules returned.</p> : <div className="employee-table-wrap"><table><thead><tr><th>Schedule</th><th>Scope</th><th>Week plan</th><th>Status</th><th>Actions</th></tr></thead><tbody>{schedules.map((item) => <tr key={String(item.id)}><td>{String(item.code ?? item.name ?? item.id)} · v{String(item.version ?? '—')} · {String(item.timezone ?? '—')}</td><td>{String(item.team_id ? `Team ${item.team_id}` : item.department_id ? `Department ${item.department_id}` : 'Global')}</td><td>{Array.isArray(item.days) ? item.days.map((entry) => { const weekday = entry && typeof entry === 'object' ? entry as Row : {}; const work = weekday.shift && typeof weekday.shift === 'object' ? weekday.shift as Row : {}; return `${String(weekday.weekday_name ?? weekday.day_of_week)}: ${weekday.is_weekly_off ? 'Off' : String(work.name ?? 'Shift missing')}`; }).join(' · ') || 'Not configured' : 'Not configured'}</td><td>{String(item.status ?? '—')}</td><td><div className="employee-actions">{item.status === 'draft' && <><button type="button" onClick={() => setSelectedScheduleId(String(item.id))}>Edit weekdays</button><button type="button" onClick={() => publishSchedule.mutate(String(item.id))} disabled={publishSchedule.isPending}>Publish</button></>}</div></td></tr>)}</tbody></table></div>}
+      {schedulesQuery.isPending ? <p role="status">Loading work schedules…</p> : schedulesQuery.isError ? <p role="alert" className="status error">Work schedules unavailable.</p> : schedules.length === 0 ? <p className="status">No schedules returned.</p> : <div className="employee-table-wrap"><table><thead><tr><th>Schedule</th><th>Scope</th><th>Week plan</th><th>Status</th><th>Actions</th></tr></thead><tbody>{schedules.map((item) => { const teamMatch = item.team_id ? teams.find((t) => String(t.id) === String(item.team_id)) : null; const deptMatch = item.department_id ? departments.find((d) => String(d.id) === String(item.department_id)) : null; const scopeText = item.team_id ? String(teamMatch?.name ?? `Team ${item.team_id}`) : item.department_id ? String(deptMatch?.name ?? `Department ${item.department_id}`) : 'Global'; return <tr key={String(item.id)}><td>{String(item.name ?? item.code ?? item.id)} · v{String(item.version ?? '—')} · {String(item.timezone ?? '—')}</td><td>{scopeText}</td><td>{Array.isArray(item.days) ? item.days.map((entry) => { const weekday = entry && typeof entry === 'object' ? entry as Row : {}; const work = weekday.shift && typeof weekday.shift === 'object' ? weekday.shift as Row : {}; return `${String(weekday.weekday_name ?? weekday.day_of_week)}: ${weekday.is_weekly_off ? 'Off' : String(work.name ?? 'Shift missing')}`; }).join(' · ') || 'Not configured' : 'Not configured'}</td><td>{formatEnumText(String(item.status ?? '—'))}</td><td><div className="employee-actions">{item.status === 'draft' && <><button type="button" onClick={() => setSelectedScheduleId(String(item.id))}>Edit weekdays</button><button type="button" onClick={() => publishSchedule.mutate(String(item.id))} disabled={publishSchedule.isPending}>Publish</button></>}</div></td></tr>; })}</tbody></table></div>}
       {selectedScheduleId && selectedSchedule?.status === 'draft' && <form className="employee-action-form" onSubmit={(event) => { event.preventDefault(); setScheduleDay.mutate(); }}>
         <h3>Set weekly day for schedule {selectedScheduleId}</h3>
         <div className="employee-action-form"><label>Weekday<select value={day.day_of_week} onChange={(event) => setDay({ ...day, day_of_week: event.target.value })}>{['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'].map((name, index) => <option key={name} value={String(index)}>{name}</option>)}</select></label>
@@ -1249,7 +1364,8 @@ function ShiftScheduleManager() {
 export function RoleWorkspacePage({ role, item }: { role: Role; item: Item }) {
   const panels = useMemo(() => roleWorkspacePanels(role, item.path), [role, item.path]);
   const visiblePanels = (role === 'Admin' && ['/automations', '/settings', '/offices', '/shifts'].includes(item.path)) || item.path === '/meetings' || item.path === '/performance' || (role === 'HR' && item.path === '/leave') ? [] : panels;
-  const queries = useQueries({ queries: visiblePanels.map((panel) => ({ queryKey: ['role-panels', panel.endpoint], queryFn: () => api<PagePayload>(panel.endpoint) })) });
+  const panelInterval = item.path === '/notifications' ? 15_000 : ['/approvals', '/tcr', '/leave', '/wfh', '/overtime', '/on-duty', '/automations'].includes(item.path) ? 30_000 : false;
+  const queries = useQueries({ queries: visiblePanels.map((panel) => ({ queryKey: ['role-panels', panel.endpoint], queryFn: () => api<PagePayload>(panel.endpoint), refetchInterval: panelInterval })) });
   return <div className="resource-page role-workspace-page"><div className="hero compact"><div><div className="hero-kicker">{role} workspace</div><h1>{item.label}</h1></div></div>
     {(role === 'HR' || role === 'Admin') && item.path === '/import' && <ImportPreview />}
     {(role === 'HR' || role === 'Admin') && item.path === '/employees' && <EmployeeProvisioning workspace={role} />}
@@ -1266,85 +1382,25 @@ export function RoleWorkspacePage({ role, item }: { role: Role; item: Item }) {
     {role === 'Admin' && item.path === '/organization' && <TeamLeadershipManager />}
     {role === 'Admin' && item.path === '/organization' && <TeamMembershipManager />}
     {role === 'Admin' && item.path === '/devices' && <BiometricSyncPanel />}
+    {role === 'Admin' && item.path === '/devices' && <LiveDesktopPresencePanel />}
     {(role === 'HR' || role === 'Admin') && item.path === '/attendance' && <BiometricSyncPanel compact />}
     {item.path === '/meetings' && <MeetingManagement role={role} />}
     {role === 'HR' && item.path === '/leave' && <LeavePolicyDrafts />}
-    {item.path === '/performance' && <PerformanceManagementWorkspace />}
+    {(role === 'HR' || role === 'Admin') && item.path === '/policies' && <OnboardingContentManager />}
+    {item.path === '/performance' && <PerformanceManagementWorkspace role={role} />}
     {role === 'Manager' && item.path === '/finance' && <ManagerProjectFinance />}
     {(role === 'Manager' || role === 'Team Leader') && (item.path === '/tasks' || item.path === '/assignments') && <TaskManagement />}
-    {role === 'Manager' && item.path === '/projects' && <ProjectManagement />}
+    {role === 'Manager' && item.path === '/projects' && <ProjectManagement role={role} />}
     {role === 'Admin' && item.path === '/employees' && <EmployeeLifecycle />}
+    {item.path === '/notifications' && <RoleNotificationActions notifications={queries[0]?.data} />}
     {item.path === '/approvals' || item.path === '/tcr' || item.path === '/leave' || item.path === '/wfh' || item.path === '/overtime' || item.path === '/on-duty' ? <ApprovalQueue /> : null}
-    {panels.length === 0 && item.path !== '/import' && item.path !== '/exit' && !(role === 'Manager' && item.path === '/finance') && !((role === 'HR' || role === 'Admin') && item.path === '/assets') && <section className="glass-card"><h2>{item.label}</h2><p className="status">No API contract is registered for this module in the current backend.</p></section>}
-    <div className="role-panel-grid">{visiblePanels.map((panel, index) => <DataPanel key={panel.endpoint} panel={panel} data={queries[index]?.data} pending={queries[index]?.isPending ?? false} error={queries[index]?.isError ?? false} retry={() => void queries[index]?.refetch()} />)}</div>
+    {panels.length === 0 && item.path !== '/import' && item.path !== '/exit' && item.path !== '/policies' && !(role === 'Manager' && item.path === '/finance') && !((role === 'HR' || role === 'Admin') && item.path === '/assets') && <section className="glass-card"><h2>{item.label}</h2><p className="status">No API contract is registered for this module in the current backend.</p></section>}
+    <div className="role-panel-grid">{visiblePanels.map((panel, index) => <DataPanel key={panel.endpoint} panel={panel} data={queries[index]?.data} pending={queries[index]?.isPending ?? false} error={queries[index]?.isError ?? false} errorStatus={queries[index]?.error instanceof ApiError ? queries[index].error.status : undefined} retry={() => void queries[index]?.refetch()} />)}</div>
   </div>;
 }
 
 export function RoleWorkspaceDashboard({ role, name, unread }: { role: Role; name: string; unread?: number }) {
-  const query = useQuery({ queryKey: ['role-dashboard', role], queryFn: () => api<PagePayload>('/api/v1/dashboard') });
-  const payload = query.data?.data && typeof query.data.data === 'object' ? query.data.data as Record<string, unknown> : {};
-  const sections = payload.sections && typeof payload.sections === 'object' ? Object.entries(payload.sections as Record<string, unknown>) : [];
-  const sectionMap = Object.fromEntries(sections) as Record<string, unknown>;
-  const readyData = (key: string): Record<string, unknown> | null => {
-    const section = sectionMap[key];
-    if (!section || typeof section !== 'object' || Array.isArray(section)) return null;
-    const record = section as Record<string, unknown>;
-    return record.status === 'ready' && record.data && typeof record.data === 'object' && !Array.isArray(record.data)
-      ? record.data as Record<string, unknown> : null;
-  };
-  const countTotal = (value: unknown): number | null => {
-    if (!value || typeof value !== 'object') return null;
-    const entries = Array.isArray(value) ? value.map((entry) => typeof entry === 'object' && entry !== null ? (entry as Row).total : null) : Object.values(value);
-    return entries.reduce<number>((total, entry) => total + (typeof entry === 'number' && Number.isFinite(entry) ? entry : 0), 0);
-  };
-  const workforceCounts = readyData('workforce')?.status_counts;
-  const onboardingCounts = readyData('onboarding')?.status_counts;
-  const onboardingPending = onboardingCounts && typeof onboardingCounts === 'object' && !Array.isArray(onboardingCounts)
-    ? countTotal(Object.fromEntries(Object.entries(onboardingCounts).filter(([status]) => status !== 'approved')))
-    : countTotal(onboardingCounts);
-  const hrMetrics = [
-    ['Total Employees', countTotal(workforceCounts)],
-    ['Active Employees', workforceCounts && typeof workforceCounts === 'object' && !Array.isArray(workforceCounts) ? Number((workforceCounts as Row).active ?? 0) : null],
-    ['Onboarding', onboardingPending],
-    ['Leave Requests', countTotal(readyData('leave')?.status_counts)],
-    ['Pending Approvals', typeof readyData('approvals')?.total === 'number' ? readyData('approvals')?.total as number : null],
-  ] as const;
-  const dashboardCard = (key: string) => {
-    const value = sectionMap[key];
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-    return <DashboardSectionCard key={key} sectionKey={key} section={value as Record<string, unknown>} />;
-  };
-  if (role === 'HR') {
-    const featured = ['workforce', 'attendance_trend', 'approvals', 'onboarding', 'leave', 'tcr'];
-    return <div className="role-dashboard role-dashboard-hr">
-      <div className="hero hr-hero"><div><div className="hero-kicker">Human Resources</div><h1><span>HR</span> Dashboard</h1><p>Manage people, policies and workforce operations.</p></div>
-        <svg className="hr-hero-art" viewBox="0 0 240 110" aria-hidden="true"><path d="M0 105h240M48 105V51l54-9v63M102 105V20l55-14v99M157 105V37l47 12v56" fill="none" stroke="currentColor" strokeWidth="2"/><path d="M116 38h30M116 55h30M116 72h30M61 69h29M61 84h29M169 57h23M169 74h23" fill="none" stroke="currentColor" strokeWidth="2"/></svg>
-        {unread !== undefined && <div className="hero-date">{unread} unread notifications</div>}</div>
-      {query.isPending && <p role="status">Loading HR dashboard…</p>}
-      {query.isError && <div role="alert" className="glass-card status error">HR dashboard is unavailable. <button onClick={() => void query.refetch()}>Retry</button></div>}
-      {query.data && <><div className="metrics five hr-kpis">{hrMetrics.map(([label, value]) => <div className="metric" key={label}><span>{label}</span><strong>{value === null ? '—' : new Intl.NumberFormat('en-IN').format(value)}</strong><small>{value === null ? 'Not available for this workspace' : 'From authorized records'}</small></div>)}</div>
-        <div className="hr-dashboard-grid">{featured.map(dashboardCard)}<section className="glass-card hr-quick-actions"><h2>Quick Actions</h2><div>{[['Add Employee', '/employees'], ['Review Onboarding', '/onboarding'], ['Bulk Import', '/import'], ['Leave Management', '/leave'], ['Assign Assets', '/assets'], ['Performance', '/performance']].map(([label, path]) => <Link key={path} to={path}>{label}<span aria-hidden="true">→</span></Link>)}</div></section></div>
-        <section className="glass-card hr-onboarding-banner"><div><h2>Employee Onboarding</h2><p>Review pending new joiners and their required documents and policies.</p></div><Link to="/onboarding">View Onboarding →</Link></section>
-        <div className="role-panel-grid role-dashboard-grid">{sections.filter(([key]) => !featured.includes(key)).map(([key]) => dashboardCard(key))}</div>
-      </>}
-    </div>;
-  }
-  return <div className={`role-dashboard role-dashboard-${role.toLowerCase().replace(' ', '-')}`}>
-    <div className={`hero ${role === 'Admin' ? 'admin-hero' : role === 'Manager' ? 'manager-hero' : 'leader-hero'}`}>
-      <div><div className="hero-kicker">{role} workspace</div><h1>Welcome, <span>{name}</span></h1><p>Metrics and records are returned by your active workspace scope.</p></div>
-      {unread !== undefined && <div className="hero-date">{unread} unread notifications</div>}
-    </div>
-    {query.isPending && <p role="status">Loading workspace dashboard…</p>}
-    {query.isError && <div role="alert" className="glass-card status error">Dashboard data is unavailable. No metrics were inferred.</div>}
-    {query.isError && <button className="secondary-button" onClick={() => void query.refetch()}>Retry</button>}
-    {query.data && <>
-      <div className="role-panel-grid role-dashboard-grid">{sections.map(([key, value]) => {
-        const section = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : { status: 'ready', data: value };
-        return <DashboardSectionCard key={key} sectionKey={key} section={section} />;
-      })}</div>
-      {sections.length === 0 && <section className="glass-card"><p className="status">The server returned no dashboard sections for this account.</p></section>}
-    </>}
-  </div>;
+  return <RoleDashboardRouter role={role} name={name} unread={unread} />;
 }
 
 function OrganizationStaffCatalog({ preferredDepartmentId = '', onDepartmentCreated, onDesignationCreated }: {
@@ -1393,21 +1449,87 @@ export function EmployeeProvisioning({ workspace = 'HR' }: { workspace?: 'HR' | 
     { queryKey: ['provision-catalog', 'teams'], queryFn: () => api<PagePayload>('/api/v1/organization/teams?per_page=100') },
     { queryKey: ['provision-catalog', 'employees'], queryFn: () => api<PagePayload>('/api/v1/employee-directory?reporting_manager_eligible=1&per_page=100') },
   ] });
+  const invitations = useQuery({
+    queryKey: ['employee-invitations', 'pending'],
+    queryFn: () => api<PagePayload>('/api/v1/employee-invitations?status=pending&per_page=50'),
+    refetchInterval: 30_000,
+  });
   const emptyForm = { full_name: '', official_email: '', mobile_number: '', department_id: '', designation_id: '', office_id: '', reporting_manager_employee_id: '', team_id: '', joining_date: '', pre_onboarding_date: '', employment_type: '', role: 'Employee' };
   const [form, setForm] = useState(emptyForm);
+  const [pendingRecovery, setPendingRecovery] = useState<{ invitationId: number; employeeId: number; email: string } | null>(null);
+  const [invitationNotice, setInvitationNotice] = useState('');
+  const [invitationError, setInvitationError] = useState('');
   const submissionLock = useRef(false);
+  const refreshProvisioning = () => Promise.all([
+    client.invalidateQueries({ queryKey: ['role-panels'] }),
+    client.invalidateQueries({ queryKey: ['role-dashboard'] }),
+    client.invalidateQueries({ queryKey: ['provision-catalog'] }),
+    client.invalidateQueries({ queryKey: ['onboarding-provisioning-catalogs'] }),
+    client.invalidateQueries({ queryKey: ['employee-invitations'] }),
+  ]);
   const save = useMutation({
     mutationFn: () => api<PagePayload>('/api/v1/employees', { method: 'POST', body: JSON.stringify(buildEmployeeProvisioningPayload(form, workspace === 'Admin' ? form.role as 'Employee' | 'HR' : 'Employee')) }),
-    onSuccess: () => {
+    onSuccess: (response) => {
+      const created = response?.data && typeof response.data === 'object' ? response.data as Row : null;
+      const empNumber = typeof created?.employee_number === 'string' ? created.employee_number : '';
+      const empEmail = typeof created?.official_email === 'string' ? created.official_email : '';
       setForm(emptyForm);
-      void Promise.all([
-        client.invalidateQueries({ queryKey: ['role-panels'] }),
-        client.invalidateQueries({ queryKey: ['role-dashboard'] }),
-        client.invalidateQueries({ queryKey: ['provision-catalog'] }),
-        client.invalidateQueries({ queryKey: ['onboarding-provisioning-catalogs'] }),
-      ]);
+      setPendingRecovery(null);
+      setInvitationError('');
+      setInvitationNotice(empNumber
+        ? `Employee ${empNumber} (${empEmail}) provisioned and invitation email queued/sent.`
+        : 'Employee provisioned and invitation issued.');
+      void refreshProvisioning();
+    },
+    onError: (error) => {
+      setInvitationNotice('');
+      if (error instanceof ApiError && error.code === 'invitation_delivery_failed' && error.data?.invitation_id) {
+        setPendingRecovery({
+          invitationId: Number(error.data.invitation_id),
+          employeeId: Number(error.data.employee_id ?? 0),
+          email: form.official_email.trim(),
+        });
+        setForm(emptyForm);
+        void refreshProvisioning();
+      } else {
+        setPendingRecovery(null);
+      }
     },
   });
+  const reissueInvitation = useMutation({
+    mutationFn: (invitationId: number) => api<PagePayload>(`/api/v1/employee-invitations/${invitationId}/reissue`, { method: 'POST', body: '{}' }),
+    onSuccess: () => {
+      setPendingRecovery(null);
+      setInvitationError('');
+      setInvitationNotice('Invitation reissued and email delivery succeeded.');
+      void refreshProvisioning();
+    },
+    onError: (error, oldInvitationId) => {
+      setInvitationNotice('');
+      if (error instanceof ApiError && error.code === 'invitation_delivery_failed' && error.data?.invitation_id) {
+        const nextId = Number(error.data.invitation_id);
+        setPendingRecovery((current) => current && current.invitationId === oldInvitationId
+          ? { ...current, invitationId: nextId }
+          : { invitationId: nextId, employeeId: Number(error.data?.employee_id ?? 0), email: current?.email ?? '' });
+        void client.invalidateQueries({ queryKey: ['employee-invitations'] });
+      }
+      setInvitationError(error instanceof ApiError ? error.message : 'Invitation reissue failed.');
+    },
+  });
+  const cancelInvitation = useMutation({
+    mutationFn: (invitationId: number) => api<PagePayload>(`/api/v1/employee-invitations/${invitationId}/cancel`, { method: 'POST', body: '{}' }),
+    onSuccess: (_, invitationId) => {
+      setPendingRecovery((current) => (current?.invitationId === invitationId ? null : current));
+      setInvitationError('');
+      setInvitationNotice('Pending invitation cancelled.');
+      void refreshProvisioning();
+    },
+    onError: (error) => {
+      setInvitationNotice('');
+      setInvitationError(error instanceof ApiError ? error.message : 'Invitation could not be cancelled.');
+    },
+  });
+  const pendingInvitations = rows(invitations.data?.data);
   const lists = sources.map((query) => rows(query.data?.data));
   const departmentId = form.department_id;
   const matchingDesignations = provisioningDesignations(lists[1], departmentId);
@@ -1418,7 +1540,7 @@ export function EmployeeProvisioning({ workspace = 'HR' }: { workspace?: 'HR' | 
     {sources.some((query) => query.isError) && <p role="alert" className="status error">Required organization or reporting data could not be loaded; employee creation is unavailable.</p>}
     {workspace === 'Admin' && form.department_id && matchingDesignations.length === 0 && <details className="provision-catalog-help" open><summary>Add the missing staff designation here</summary><p>The review database contains only the bootstrap administrator title in this department. Create the correct department and job title below; your employee form stays filled.</p>
       <OrganizationStaffCatalog preferredDepartmentId={form.department_id} onDepartmentCreated={(id) => setForm((current) => ({ ...current, department_id: id, designation_id: '' }))} onDesignationCreated={(id) => setForm((current) => ({ ...current, designation_id: id }))} /></details>}
-    <form className="role-form role-provision-form" onSubmit={(event) => { event.preventDefault(); if (submissionLock.current || save.isPending) return; submissionLock.current = true; save.mutate(undefined, { onSettled: () => { submissionLock.current = false; } }); }}>
+    <form className="role-form role-provision-form" onSubmit={(event) => { event.preventDefault(); if (submissionLock.current || save.isPending) return; setPendingRecovery(null); setInvitationNotice(''); setInvitationError(''); submissionLock.current = true; save.mutate(undefined, { onSettled: () => { submissionLock.current = false; } }); }}>
       {workspace === 'Admin' && <label>Account workspace<select value={form.role} onChange={(event) => setForm((current) => ({ ...current, role: event.target.value, department_id: '', designation_id: '', team_id: '' }))}><option value="Employee">Employee</option><option value="HR">HR</option></select>{fieldError('role') && <span role="alert" className="field-error">{fieldError('role')}</span>}</label>}
       <label>Full name<input required maxLength={255} value={form.full_name} onChange={(e) => setForm((s) => ({ ...s, full_name: e.target.value }))} />{fieldError('full_name') && <span role="alert" className="field-error">{fieldError('full_name')}</span>}</label>
       <label>Official email<input required type="email" maxLength={254} value={form.official_email} onChange={(e) => setForm((s) => ({ ...s, official_email: e.target.value }))} />{fieldError('official_email') && <span role="alert" className="field-error">{fieldError('official_email')}</span>}</label>
@@ -1435,16 +1557,41 @@ export function EmployeeProvisioning({ workspace = 'HR' }: { workspace?: 'HR' | 
       <button className="primary-button" disabled={sources.some((query) => query.isPending || query.isError) || save.isPending}>Create and send invitation</button>
     </form>
     {save.isError && <p role="alert" className="status error">{save.error instanceof ApiError ? save.error.message : 'Employee could not be provisioned.'}</p>}
+    {pendingRecovery && <div className="role-lifecycle-row">
+      <p>Pending account created{pendingRecovery.email ? ` for ${pendingRecovery.email}` : ''}. Retry email delivery using Reissue invitation once your mail server is reachable, or cancel the pending invitation.</p>
+      <div className="role-action-row">
+        <button className="primary-button" type="button" disabled={reissueInvitation.isPending || cancelInvitation.isPending} onClick={() => reissueInvitation.mutate(pendingRecovery.invitationId)}>{reissueInvitation.isPending ? 'Reissuing…' : 'Reissue invitation'}</button>
+        <button className="secondary-button" type="button" disabled={reissueInvitation.isPending || cancelInvitation.isPending} onClick={() => cancelInvitation.mutate(pendingRecovery.invitationId)}>Cancel invitation</button>
+      </div>
+    </div>}
     {save.data && <p role="status">Employee provisioned. {((save.data.data as Row | undefined)?.invitation_delivery_status === 'sent') ? 'Invitation email delivery succeeded.' : 'The server did not confirm invitation delivery.'}</p>}
+    {invitationError && <p role="alert" className="status error">{invitationError}</p>}
+    {invitationNotice && <p role="status">{invitationNotice}</p>}
+    <div className="role-lifecycle-list">
+      <h3>Pending employee invitations</h3>
+      {invitations.isPending ? <p role="status">Loading pending invitations…</p> : invitations.isError ? <p role="alert" className="status error">Pending invitations are unavailable for this workspace.</p> : pendingInvitations.length === 0 ? <p className="status">No pending employee invitations.</p> : pendingInvitations.map((row, index) => {
+        const invitationId = Number(row.id ?? 0);
+        return <div className="role-lifecycle-row" key={invitationId || index}>
+          <p>{String(row.employee_name ?? 'Employee')}{row.employee_number ? ` · ${String(row.employee_number)}` : ''} · {String(row.recipient_email ?? '')} · Expires: {row.expires_at ? formatTimestamp(String(row.expires_at)) : '—'}</p>
+          <div className="role-action-row">
+            <button className="secondary-button" type="button" disabled={!invitationId || reissueInvitation.isPending || cancelInvitation.isPending} onClick={() => reissueInvitation.mutate(invitationId)}>Reissue invitation</button>
+            <button className="text-button" type="button" disabled={!invitationId || reissueInvitation.isPending || cancelInvitation.isPending} onClick={() => cancelInvitation.mutate(invitationId)}>Cancel</button>
+          </div>
+        </div>;
+      })}
+    </div>
   </section>;
 }
 
 export function OnboardingReviewQueue() {
   const client = useQueryClient(); const query = useQuery({ queryKey: ['hr-onboarding-review'], queryFn: () => api<PagePayload>('/api/v1/onboarding/review-queue?per_page=50') });
   const [decision, setDecision] = useState<Record<string, string>>({}); const [notes, setNotes] = useState<Record<string, string>>({});
-  const review = useMutation({ mutationFn: ({ id, value }: { id: string; value: string }) => api(`/api/v1/employees/${encodeURIComponent(id)}/onboarding/review`, { method: 'POST', body: JSON.stringify({ decision: value, notes: notes[id]?.trim() || undefined }) }), onSuccess: () => { void client.invalidateQueries({ queryKey: ['hr-onboarding-review'] }); } });
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const details = useQuery({ queryKey: ['onboarding-review-details', selectedId], queryFn: () => loadReviewDetails(selectedId!), enabled: selectedId !== null, staleTime: 0 });
+  const review = useMutation({ mutationFn: ({ id, value }: { id: string; value: string }) => api(`/api/v1/employees/${encodeURIComponent(id)}/onboarding/review`, { method: 'POST', body: JSON.stringify({ decision: value, notes: notes[id]?.trim() || undefined }) }), onSuccess: () => { void client.invalidateQueries({ queryKey: ['hr-onboarding-review'] }); void client.invalidateQueries({ queryKey: ['onboarding-review-details'] }); } });
   return <section className="glass-card employee-data-card"><h2>Candidate onboarding reviews</h2>{query.isPending && <p role="status">Loading review queue…</p>}{query.isError && <p role="alert" className="status error">Onboarding queue is unavailable for this workspace.</p>}
-    {rows(query.data?.data).map((row, index) => { const id = String(row.employee_id ?? row.id ?? ''); if (!id) return null; const selected = decision[id] ?? 'approved'; return <form key={id || index} className="role-approval-row" onSubmit={(event) => { event.preventDefault(); review.mutate({ id, value: selected }); }}><p>{safeFields(row).map(([k,v]) => `${k}: ${v}`).join(' · ')}</p><label>Review decision<select value={selected} onChange={(e) => setDecision((s) => ({ ...s, [id]: e.target.value }))}><option value="approved">Approve</option><option value="correction_required">Request corrections</option><option value="rejected">Reject</option></select></label>{selected !== 'approved' && <label>Required review notes<textarea required minLength={1} maxLength={2000} value={notes[id] ?? ''} onChange={(e) => setNotes((s) => ({ ...s, [id]: e.target.value }))} /></label>}<button className="primary-button" disabled={review.isPending || (selected !== 'approved' && !notes[id]?.trim())}>Save review</button></form>; })}
+    {rows(query.data?.data).map((row, index) => { const id = String(row.employee_id ?? row.id ?? ''); if (!id) return null; const selected = decision[id] ?? 'approved'; return <form key={id || index} className="role-approval-row" onSubmit={(event) => { event.preventDefault(); review.mutate({ id, value: selected }); }}><p>{safeFields(row).map(([k,v]) => `${k}: ${v}`).join(' · ')}</p><label>Review decision<select value={selected} onChange={(e) => setDecision((s) => ({ ...s, [id]: e.target.value }))}><option value="approved">Approve</option><option value="correction_required">Request corrections</option><option value="rejected">Reject</option></select></label>{selected !== 'approved' && <label>Required review notes<textarea required minLength={1} maxLength={2000} value={notes[id] ?? ''} onChange={(e) => setNotes((s) => ({ ...s, [id]: e.target.value }))} /></label>}<div className="role-action-row"><button className="secondary-button" type="button" onClick={() => setSelectedId((current) => current === Number(id) ? null : Number(id))}>{selectedId === Number(id) ? 'Hide details' : 'Review details'}</button><button className="primary-button" disabled={review.isPending || (selected !== 'approved' && !notes[id]?.trim())}>Save review</button></div></form>; })}
+    {selectedId !== null && <div className="role-lifecycle-row"><h3>Candidate review details</h3>{details.isPending ? <p role="status">Loading scoped candidate record…</p> : details.isError ? <p role="alert" className="status error">Details are unavailable or outside your review scope.</p> : details.data ? <CandidateReviewSummary details={details.data} /> : null}</div>}
     {review.isError && <p role="alert" className="status error">{review.error instanceof ApiError ? review.error.message : 'Review was not saved.'}</p>}{review.isSuccess && <p role="status">Review saved through the onboarding API.</p>}</section>;
 }
 
@@ -1457,17 +1604,19 @@ export function OnboardingDocumentReviewQueue() {
     {review.isError && <p role="alert" className="status error">{review.error instanceof ApiError ? review.error.message : 'Document review was not saved.'}</p>}{review.isSuccess && <p role="status">Document review saved.</p>}</section>;
 }
 
-function PerformanceManagementWorkspace() {
+function PerformanceManagementWorkspace({ role }: { role: Role }) {
   const client = useQueryClient();
   const templates = useQuery({ queryKey: ['performance-kpi-templates'], queryFn: () => api<PagePayload>('/api/v1/performance/kpi-templates?per_page=100') });
   const cycles = useQuery({ queryKey: ['performance-cycles'], queryFn: () => api<PagePayload>('/api/v1/performance/cycles?per_page=100') });
-  const employees = useQuery({ queryKey: ['performance-employees'], queryFn: () => api<PagePayload>('/api/v1/employee-directory?status=active&per_page=100') });
+  const employeeSource = role === 'HR' || role === 'Admin' ? '/api/v1/employee-directory?status=active&per_page=100' : '/api/v1/organization/chart?per_page=100';
+  const employees = useQuery({ queryKey: ['performance-employees', role], queryFn: () => api<PagePayload>(employeeSource) });
   const [templateForm, setTemplateForm] = useState({ code: '', name: '', description: '', measurement_type: '', unit: '', default_target: '' });
   const [cycleForm, setCycleForm] = useState({ code: '', name: '', starts_on: '', ends_on: '', appraisal_window_starts_on: '', appraisal_window_ends_on: '', score_component_weights: '' });
   const [selectedCycle, setSelectedCycle] = useState(''); const [assignment, setAssignment] = useState({ employee_id: '', kpi_template_id: '', target_value: '', weight_percent: '' });
   const [actualValues, setActualValues] = useState<Record<string, string>>({}); const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({});
   const [approvalReasons, setApprovalReasons] = useState<Record<string, string>>({}); const [notice, setNotice] = useState('');
-  const templateRows = rows(templates.data?.data); const cycleRows = rows(cycles.data?.data); const employeeRows = rows(employees.data?.data);
+  const templateRows = rows(templates.data?.data); const cycleRows = rows(cycles.data?.data);
+  const employeeRows = rows(employees.data?.data).map((e): Row => ({ ...e, id: e.id ?? e.employee_id, name: e.name ?? e.employee_name }));
   const kpis = useQuery({ queryKey: ['performance-cycle-kpis', selectedCycle], enabled: Boolean(selectedCycle), queryFn: () => api<PagePayload>(`/api/v1/performance/cycles/${encodeURIComponent(selectedCycle)}/kpis`) });
   const createTemplate = useMutation({ mutationFn: () => api('/api/v1/performance/kpi-templates', { method: 'POST', body: JSON.stringify({ code: templateForm.code.trim(), name: templateForm.name.trim(), description: templateForm.description.trim() || null, measurement_type: templateForm.measurement_type, unit: templateForm.unit.trim() || null, default_target: templateForm.default_target === '' ? null : Number(templateForm.default_target) }) }), onSuccess: () => { setNotice('KPI template saved as a draft configuration.'); void client.invalidateQueries({ queryKey: ['performance-kpi-templates'] }); }, onError: (error) => setNotice(error instanceof ApiError ? error.message : 'KPI template was not saved.') });
   const activateTemplate = useMutation({ mutationFn: ({ id, reason }: { id: string; reason: string }) => api(`/api/v1/performance/kpi-templates/${encodeURIComponent(id)}/activate`, { method: 'POST', body: JSON.stringify({ approval_reason: reason }) }), onSuccess: () => { setNotice('KPI template activated by the authorized backend workflow.'); void client.invalidateQueries({ queryKey: ['performance-kpi-templates'] }); }, onError: (error) => setNotice(error instanceof ApiError ? error.message : 'KPI template was not activated.') });
@@ -1506,12 +1655,13 @@ function PerformanceManagementWorkspace() {
 function MeetingManagement({ role }: { role: Role }) {
   const client = useQueryClient();
   const timezone = 'Asia/Kolkata';
-  const visibility = role === 'HR' || role === 'Admin' ? 'organization' : 'team';
+  const visibility = role === 'HR' || role === 'Admin' ? 'organization' : role === 'Manager' ? 'personal' : 'team';
   const meetingPath = `/api/v1/meetings?from=${dateOffset(-30)}&to=${dateOffset(60)}&timezone=${encodeURIComponent(timezone)}&per_page=100`;
   const calendarPath = `/api/v1/calendar?from=${dateOffset(-30)}&to=${dateOffset(60)}&timezone=${encodeURIComponent(timezone)}&visibility=${visibility}`;
   const meetings = useQuery({ queryKey: ['meeting-management-list', role], queryFn: () => api<PagePayload>(meetingPath) });
   const calendar = useQuery({ queryKey: ['meeting-management-calendar', role], queryFn: () => api<PagePayload>(calendarPath) });
-  const employees = useQuery({ queryKey: ['meeting-management-employees'], queryFn: () => api<PagePayload>('/api/v1/employee-directory?status=active&per_page=100') });
+  const employeeSource = role === 'HR' || role === 'Admin' ? '/api/v1/employee-directory?status=active&per_page=100' : '/api/v1/organization/chart?per_page=100';
+  const employees = useQuery({ queryKey: ['meeting-management-employees', role], queryFn: () => api<PagePayload>(employeeSource) });
   const teams = useQuery({ queryKey: ['meeting-management-teams'], queryFn: () => api<PagePayload>('/api/v1/organization/teams?status=active&per_page=100') });
   const [subject, setSubject] = useState('');
   const [description, setDescription] = useState('');
@@ -1527,7 +1677,7 @@ function MeetingManagement({ role }: { role: Role }) {
   const [cancelReason, setCancelReason] = useState('');
   const [notice, setNotice] = useState('');
   const [conflictWarnings, setConflictWarnings] = useState<Row[]>([]);
-  const activeEmployees = rows(employees.data?.data);
+  const activeEmployees = rows(employees.data?.data).map((e): Row => ({ ...e, id: e.id ?? e.employee_id, name: e.name ?? e.employee_name }));
   const activeTeams = rows(teams.data?.data);
   const meetingRows = rows(meetings.data?.data);
   const create = useMutation({
@@ -1574,11 +1724,11 @@ function MeetingManagement({ role }: { role: Role }) {
         <button className="primary-button" disabled={create.isPending || employees.isPending || employees.isError || participantIds.length === 0 || !validRange}>{create.isPending ? 'Saving meeting…' : 'Schedule meeting'}</button>
       </form>
       {notice && <p role={create.isError || cancel.isError ? 'alert' : 'status'} className={create.isError || cancel.isError ? 'status error' : 'status'}>{notice}</p>}
-      {conflictWarnings.length > 0 && <div role="status" className="status"><strong>Schedule conflict warnings:</strong><ul>{conflictWarnings.map((warning, index) => <li key={`${String(warning.employee_id)}:${index}`}>Employee {String(warning.employee_id)} has a conflicting meeting (record {String(warning.conflicting_event_id)}).</li>)}</ul></div>}
+      {conflictWarnings.length > 0 && <div role="status" className="status"><strong>Schedule conflict warnings:</strong><ul>{conflictWarnings.map((warning, index) => { const emp = activeEmployees.find((e) => String(e.id) === String(warning.employee_id)); return <li key={`${String(warning.employee_id)}:${index}`}>{String(emp?.name ?? `Employee ${warning.employee_id}`)} has a conflicting meeting.</li>; })}</ul></div>}
     </section>
     <section className="glass-card employee-action-form"><h2>Cancel an upcoming meeting</h2>
       {meetings.isError && <p role="alert" className="status error">Meeting list could not be loaded.</p>}
-      <label>Meeting<select value={cancelId} onChange={(event) => setCancelId(event.target.value)} disabled={meetings.isPending || meetings.isError}><option value="">Choose a meeting you can manage</option>{meetingRows.filter((meeting) => meeting.status === 'scheduled').map((meeting) => <option key={String(meeting.id)} value={String(meeting.id)}>{String(meeting.subject ?? 'Meeting')} · {String(meeting.start_at_utc ?? '')}</option>)}</select></label>
+      <label>Meeting<select value={cancelId} onChange={(event) => setCancelId(event.target.value)} disabled={meetings.isPending || meetings.isError}><option value="">Choose a meeting you can manage</option>{meetingRows.filter((meeting) => meeting.status === 'scheduled').map((meeting) => <option key={String(meeting.id)} value={String(meeting.id)}>{String(meeting.subject ?? 'Meeting')} · {meeting.start_at_utc ? formatTimestamp(String(meeting.start_at_utc)) : 'Time unavailable'}</option>)}</select></label>
       <label>Cancellation reason<textarea required minLength={3} maxLength={1000} value={cancelReason} onChange={(event) => setCancelReason(event.target.value)} /></label>
       <button className="secondary-button" disabled={!cancelId || cancelReason.trim().length < 3 || cancel.isPending || meetings.isError} onClick={() => cancel.mutate()}>{cancel.isPending ? 'Cancelling…' : 'Cancel meeting'}</button>
     </section>
@@ -1591,12 +1741,44 @@ export function ManagerProjectFinance() {
   const projects = useQuery({ queryKey: ['manager-finance-projects'], queryFn: () => api<PagePayload>('/api/v1/projects?per_page=100') });
   const available = rows(projects.data?.data); const [projectId, setProjectId] = useState('');
   const report = useQuery({ queryKey: ['manager-project-finance', projectId], enabled: Boolean(projectId), queryFn: () => api<PagePayload>(`/api/v1/projects/${encodeURIComponent(projectId)}/finance`) });
+  const finance = report.data?.data && typeof report.data.data === 'object' ? report.data.data as Row : null;
+  const currency = String(finance?.currency ?? 'INR');
+  const projectInfo = finance?.project && typeof finance.project === 'object' ? finance.project as Row : null;
+  const periodInfo = finance?.period && typeof finance.period === 'object' ? finance.period as Row : null;
+  const moneyKeys: Array<[string, string]> = [
+    ['contract_value', 'Contract value'],
+    ['approved_budget', 'Approved budget'],
+    ['earned_revenue', 'Earned revenue'],
+    ['invoiced_revenue', 'Invoiced revenue'],
+    ['cash_received', 'Cash received'],
+    ['outstanding_receivables', 'Outstanding receivables'],
+    ['employee_cost', 'Employee cost'],
+    ['fixed_expenses', 'Fixed expenses'],
+    ['vendor_expenses', 'Vendor expenses'],
+    ['other_expenses', 'Other expenses'],
+    ['total_project_cost', 'Total project cost'],
+    ['profit', 'Profit'],
+  ];
   return <section className="glass-card"><h2>Authorized project finance</h2><p>Financial details load only after selecting a project and remain subject to server-side finance permissions.</p>
     {projects.isError && <p role="alert" className="status error">Project list is unavailable.</p>}
     <label className="role-form">Project<select value={projectId} onChange={(event) => setProjectId(event.target.value)}><option value="">Select a project</option>{available.map((project) => <option key={String(project.id)} value={String(project.id)}>{String(project.name ?? project.code ?? project.id)}</option>)}</select></label>
     {report.isPending && projectId && <p role="status">Loading authorized project financial report…</p>}
     {report.isError && <p role="alert" className="status error">Financial report could not be loaded for this project or workspace.</p>}
-    {report.data && <pre className="role-dashboard-data">{JSON.stringify(sanitize(report.data.data), null, 2)}</pre>}
+    {finance && <div className="role-preview">
+      {projectInfo && <p className="status"><strong>{String(projectInfo.name ?? 'Project')}</strong> ({String(projectInfo.code ?? '')}){periodInfo?.from || periodInfo?.to ? ` · ${periodInfo.from ? formatDateOnly(String(periodInfo.from)) : 'Start'} to ${periodInfo.to ? formatDateOnly(String(periodInfo.to)) : 'Present'}` : ''}</p>}
+      <dl className="dashboard-metrics">
+        {moneyKeys.map(([key, label]) => {
+          const val = finance[key];
+          if (val === undefined) return null;
+          return <div className="dashboard-metric" key={key}><dt>{label}</dt><dd>{val === null ? 'Not configured' : formatCurrencyAmount(val as string | number, currency)}</dd></div>;
+        })}
+        <div className="dashboard-metric"><dt>Profit margin</dt><dd>{finance.profit_margin_percent != null ? `${String(finance.profit_margin_percent)}%` : formatEnumText(String(finance.profit_margin_status ?? 'Unavailable'))}</dd></div>
+        <div className="dashboard-metric"><dt>Budget utilization</dt><dd>{finance.budget_utilization_percent != null ? `${String(finance.budget_utilization_percent)}%` : formatEnumText(String(finance.budget_utilization_status ?? 'Unavailable'))}</dd></div>
+        <div className="dashboard-metric"><dt>Costing complete</dt><dd>{finance.costing_complete ? 'Yes' : `Pending (${String(finance.unallocated_approved_tcr_entries ?? 0)} unallocated TCR entries)`}</dd></div>
+        <div className="dashboard-metric"><dt>Expense allocations complete</dt><dd>{finance.expense_allocations_complete ? 'Yes' : `Pending (${String(finance.unreconciled_shared_expenses ?? 0)} shared expenses)`}</dd></div>
+        <div className="dashboard-metric"><dt>Revenue complete</dt><dd>{finance.revenue_complete ? 'Yes' : `${String(finance.unclassified_legacy_adjustments ?? 0)} unclassified adjustments`}</dd></div>
+      </dl>
+    </div>}
   </section>;
 }
 
@@ -1623,12 +1805,14 @@ export function TaskManagement() {
   </div>;
 }
 
-export function ProjectManagement() {
+export function ProjectManagement({ role = 'Manager' }: { role?: Role }) {
   const client = useQueryClient(); const projects = useQuery({ queryKey: ['workspace-project-list'], queryFn: () => api<PagePayload>('/api/v1/projects?per_page=50') });
-  const employees = useQuery({ queryKey: ['workspace-project-managers'], queryFn: () => api<PagePayload>('/api/v1/employee-directory?status=active&per_page=100') });
+  const employeeSource = role === 'HR' || role === 'Admin' ? '/api/v1/employee-directory?status=active&per_page=100' : '/api/v1/organization/chart?per_page=100';
+  const employees = useQuery({ queryKey: ['workspace-project-managers', role], queryFn: () => api<PagePayload>(employeeSource) });
+  const employeeList = rows(employees.data?.data).map((e): Row => ({ ...e, id: e.id ?? e.employee_id, name: e.name ?? e.employee_name }));
   const [form, setForm] = useState({ project_code: '', name: '', client_or_partner: '', description: '', project_manager_employee_id: '', starts_on: '', ends_on: '' });
   const create = useMutation({ mutationFn: () => api<PagePayload>('/api/v1/projects', { method: 'POST', body: JSON.stringify({ ...form, project_manager_employee_id: Number(form.project_manager_employee_id) }) }), onSuccess: () => { setForm({ project_code: '', name: '', client_or_partner: '', description: '', project_manager_employee_id: '', starts_on: '', ends_on: '' }); void client.invalidateQueries({ queryKey: ['workspace-project-list'] }); } });
-  return <div className="role-task-workspace"><section className="glass-card"><h2>Create project</h2><p>Budget, revenue and project status are controlled by separate authorized finance workflows.</p><form className="role-form" onSubmit={(event) => { event.preventDefault(); create.mutate(); }}><label>Project code<input required maxLength={48} pattern="[A-Za-z0-9_-]+" value={form.project_code} onChange={(e) => setForm((s) => ({ ...s, project_code: e.target.value }))} /></label><label>Name<input required maxLength={190} value={form.name} onChange={(e) => setForm((s) => ({ ...s, name: e.target.value }))} /></label><label>Client or partner<input required maxLength={190} value={form.client_or_partner} onChange={(e) => setForm((s) => ({ ...s, client_or_partner: e.target.value }))} /></label><label>Description<textarea required maxLength={10000} value={form.description} onChange={(e) => setForm((s) => ({ ...s, description: e.target.value }))} /></label><label>Project manager<select required value={form.project_manager_employee_id} onChange={(e) => setForm((s) => ({ ...s, project_manager_employee_id: e.target.value }))}><option value="">Select an employee</option>{rows(employees.data?.data).map((employee) => <option key={String(employee.id)} value={String(employee.id)}>{String(employee.name ?? employee.employee_number ?? employee.id)}</option>)}</select></label><label>Start date<input type="date" required value={form.starts_on} onChange={(e) => setForm((s) => ({ ...s, starts_on: e.target.value }))} /></label><label>End date<input type="date" required min={form.starts_on || undefined} value={form.ends_on} onChange={(e) => setForm((s) => ({ ...s, ends_on: e.target.value }))} /></label><button className="primary-button" disabled={create.isPending || employees.isError || employees.isPending}>Create project</button></form>{create.isError && <p role="alert" className="status error">{create.error instanceof ApiError ? create.error.message : 'Project was not created.'}</p>}{create.isSuccess && <p role="status">Project created by the server.</p>}</section>
+  return <div className="role-task-workspace"><section className="glass-card"><h2>Create project</h2><p>Budget, revenue and project status are controlled by separate authorized finance workflows.</p><form className="role-form" onSubmit={(event) => { event.preventDefault(); create.mutate(); }}><label>Project code<input required maxLength={48} pattern="[A-Za-z0-9_-]+" value={form.project_code} onChange={(e) => setForm((s) => ({ ...s, project_code: e.target.value }))} /></label><label>Name<input required maxLength={190} value={form.name} onChange={(e) => setForm((s) => ({ ...s, name: e.target.value }))} /></label><label>Client or partner<input required maxLength={190} value={form.client_or_partner} onChange={(e) => setForm((s) => ({ ...s, client_or_partner: e.target.value }))} /></label><label>Description<textarea required maxLength={10000} value={form.description} onChange={(e) => setForm((s) => ({ ...s, description: e.target.value }))} /></label><label>Project manager<select required value={form.project_manager_employee_id} onChange={(e) => setForm((s) => ({ ...s, project_manager_employee_id: e.target.value }))}><option value="">Select an employee</option>{employeeList.map((employee) => <option key={String(employee.id)} value={String(employee.id)}>{String(employee.name ?? employee.employee_number ?? employee.id)}</option>)}</select></label><label>Start date<input type="date" required value={form.starts_on} onChange={(e) => setForm((s) => ({ ...s, starts_on: e.target.value }))} /></label><label>End date<input type="date" required min={form.starts_on || undefined} value={form.ends_on} onChange={(e) => setForm((s) => ({ ...s, ends_on: e.target.value }))} /></label><button className="primary-button" disabled={create.isPending || employees.isError || employees.isPending}>Create project</button></form>{create.isError && <p role="alert" className="status error">{create.error instanceof ApiError ? create.error.message : 'Project was not created.'}</p>}{create.isSuccess && <p role="status">Project created by the server.</p>}</section>
     <DataPanel panel={{ title: 'Authorized projects', endpoint: '/api/v1/projects?per_page=50' }} data={projects.data} pending={projects.isPending} error={projects.isError} retry={() => void projects.refetch()} />
     <ProjectAllocationManager projects={rows(projects.data?.data)} onChanged={() => { void client.invalidateQueries({ queryKey: ['workspace-project-list'] }); }} />
   </div>;
@@ -1686,10 +1870,379 @@ export function BiometricSyncPanel({ compact = false }: { compact?: boolean }) {
     {deviceId && <>
       <div className="biometric-import"><h3>Authorized manual attendance import</h3><p>CSV/XLSX preview is validated by the server; only a reviewed preview can be confirmed.</p><form className="role-form" onSubmit={(event) => { event.preventDefault(); if (file) preview.mutate(file); }}><label>Attendance file<input type="file" accept=".csv,.xlsx,.xls" required onChange={(event) => { setFile(event.target.files?.[0] ?? null); preview.reset(); confirm.reset(); }} /></label><button className="secondary-button" disabled={!file || preview.isPending}>Preview import</button></form>
         {preview.isError && <p role="alert" className="status error">{preview.error instanceof ApiError ? preview.error.message : 'The file preview failed.'}</p>}
-        {preview.data && <div><p role="status">Review the server’s validation summary before confirming.</p><pre className="role-dashboard-data">{JSON.stringify(sanitize(preview.data.data), null, 2)}</pre><button className="primary-button" disabled={confirm.isPending} onClick={() => confirm.mutate()}>Confirm this preview</button></div>}
+        {preview.data && (() => {
+          const previewData = preview.data.data && typeof preview.data.data === 'object' ? preview.data.data as Row : null;
+          const previewRows = Array.isArray(previewData?.preview_rows) ? previewData.preview_rows as Row[] : [];
+          return <div className="role-preview"><p role="status">Review the server’s validation summary before confirming.</p>
+            {previewData && <dl className="dashboard-metrics">
+              <div className="dashboard-metric"><dt>Rows seen</dt><dd>{String(previewData.rows_seen ?? 0)}</dd></div>
+              <div className="dashboard-metric"><dt>Valid rows</dt><dd>{String(previewData.rows_valid ?? 0)}</dd></div>
+              <div className="dashboard-metric"><dt>Invalid rows</dt><dd>{String(previewData.rows_invalid ?? 0)}</dd></div>
+              {previewData.expires_at ? <div className="dashboard-metric"><dt>Expires at</dt><dd>{formatTimestamp(String(previewData.expires_at))}</dd></div> : null}
+            </dl>}
+            {previewRows.length > 0 && <div className="employee-table-wrap"><table><thead><tr><th>Row</th><th>Timestamp</th><th>Timezone</th><th>Event</th><th>Employee ID</th><th>Status</th></tr></thead><tbody>{previewRows.map((row, idx) => <tr key={String(row.row_number ?? idx)}><td>Row {String(row.row_number ?? idx + 1)}</td><td>{row.timestamp ? String(row.timestamp) : '—'}</td><td>{String(row.timezone ?? '—')}</td><td>{row.event_type ? formatEnumText(String(row.event_type)) : 'Auto'}</td><td>{row.employee_identifier_present ? 'Present' : 'Missing'}</td><td>{row.error_code ? formatEnumText(String(row.error_code)) : 'Valid'}</td></tr>)}</tbody></table></div>}
+            <button className="primary-button" disabled={confirm.isPending} onClick={() => confirm.mutate()}>Confirm this preview</button>
+          </div>;
+        })()}
         {confirm.isError && <p role="alert" className="status error">{confirm.error instanceof ApiError ? confirm.error.message : 'The import was not confirmed.'}</p>}{confirm.data && <p role="status">Import result returned by the server. Refreshing synchronization history…</p>}
       </div>
-      <div className="biometric-batches"><h3>Recent ingestion batches</h3>{batches.isPending && <p role="status">Loading ingestion history…</p>}{batches.isError && <p role="alert" className="status error">Ingestion history is unavailable.</p>}{batchRows.length === 0 && !batches.isPending && !batches.isError && <p className="status">No ingestion batches are recorded for this device.</p>}{batchRows.map((batch, index) => <div className="role-lifecycle-row" key={String(batch.id ?? index)}><strong>Batch {String(batch.id ?? index + 1)} · {String(batch.status ?? 'unknown')}</strong><p>{safeFields(batch).filter(([key]) => /source|records|retry|error|started|completed|created/.test(key)).map(([key,value]) => `${key}: ${value}`).join(' · ')}</p></div>)}</div>
+      <div className="biometric-batches"><h3>Recent ingestion batches</h3>{batches.isPending && <p role="status">Loading ingestion history…</p>}{batches.isError && <p role="alert" className="status error">Ingestion history is unavailable.</p>}{batchRows.length === 0 && !batches.isPending && !batches.isError && <p className="status">No ingestion batches are recorded for this device.</p>}{batchRows.map((batch, index) => <div className="role-lifecycle-row" key={String(batch.id ?? index)}><strong>Batch {String(batch.id ?? index + 1)} · {formatEnumText(String(batch.status ?? 'unknown'))}</strong><p>{safeFields(batch).filter(([key]) => /source|records|retry|error|started|completed|created/.test(key)).map(([key,value]) => `${formatFieldLabel(key)}: ${value}`).join(' · ')}</p></div>)}</div>
     </>}
+  </section>;
+}
+
+const policyTypeOptions: Array<[string, string]> = [
+  ['employee_handbook', 'Employee Handbook'],
+  ['code_of_conduct', 'Code of Conduct'],
+  ['nda', 'Non-Disclosure Agreement (NDA)'],
+  ['privacy_policy', 'Privacy Policy'],
+  ['leave_policy', 'Leave Policy'],
+  ['attendance_tcr_policy', 'Attendance & TCR Policy'],
+  ['it_asset_usage_policy', 'IT Asset Usage Policy'],
+  ['disciplinary_policy', 'Disciplinary Policy'],
+  ['offer_letter', 'Offer Letter Terms'],
+];
+
+function apiPathOnly(rawUrl: unknown): string {
+  if (typeof rawUrl !== 'string' || !rawUrl) return '';
+  try {
+    const parsed = new URL(rawUrl, window.location.origin);
+    return parsed.pathname.startsWith('/api/v1/') ? `${parsed.pathname}${parsed.search}` : '';
+  } catch {
+    return '';
+  }
+}
+
+function detectVideoDurationSeconds(file: File): Promise<number | null> {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const probe = document.createElement('video');
+    probe.preload = 'metadata';
+    const done = (value: number | null) => {
+      URL.revokeObjectURL(url);
+      resolve(value);
+    };
+    probe.onloadedmetadata = () => {
+      const secs = Number.isFinite(probe.duration) && probe.duration > 0 ? Math.max(1, Math.round(probe.duration)) : null;
+      done(secs);
+    };
+    probe.onerror = () => done(null);
+    probe.src = url;
+  });
+}
+
+function OnboardingContentManager() {
+  const client = useQueryClient();
+  const policiesQuery = useQuery({
+    queryKey: ['onboarding-policies-manage'],
+    queryFn: () => api<{ data?: { policies?: Row[] } }>('/api/v1/onboarding/policies/manage'),
+  });
+  const videosQuery = useQuery({
+    queryKey: ['onboarding-orientation-manage'],
+    queryFn: () => api<{ data?: { videos?: Row[]; fallback?: Row | null } }>('/api/v1/onboarding/orientation/manage'),
+  });
+
+  const [policyForm, setPolicyForm] = useState({ title: '', policy_type: 'employee_handbook', version: 'v1', mandatory: true, publishNow: true });
+  const [policyFile, setPolicyFile] = useState<File | null>(null);
+  const policyFileRef = useRef<HTMLInputElement>(null);
+  const [policyMessage, setPolicyMessage] = useState('');
+  const [editingPolicyId, setEditingPolicyId] = useState<number | null>(null);
+  const [editPolicyForm, setEditPolicyForm] = useState({ title: '', mandatory: true, version: '' });
+  const [editPolicyFile, setEditPolicyFile] = useState<File | null>(null);
+
+  const [videoForm, setVideoForm] = useState({ title: '', provider: 'private_file', duration_seconds: '60', max_playback_rate: '1', youtube_video_id: '' });
+  const [videoFile, setVideoFile] = useState<File | null>(null);
+  const videoFileRef = useRef<HTMLInputElement>(null);
+  const [videoMessage, setVideoMessage] = useState('');
+  const [editingVideoId, setEditingVideoId] = useState<number | null>(null);
+  const [editVideoForm, setEditVideoForm] = useState({ title: '', duration_seconds: '', max_playback_rate: '1' });
+  const [editVideoFile, setEditVideoFile] = useState<File | null>(null);
+  const [previewVideoUrl, setPreviewVideoUrl] = useState<string | null>(null);
+  const [previewYoutubeUrl, setPreviewYoutubeUrl] = useState<string | null>(null);
+
+  const invalidatePolicies = () => {
+    void client.invalidateQueries({ queryKey: ['onboarding-policies-manage'] });
+    void client.invalidateQueries({ queryKey: ['role-panels'] });
+  };
+  const invalidateVideos = () => {
+    void client.invalidateQueries({ queryKey: ['onboarding-orientation-manage'] });
+  };
+
+  const uploadPolicy = useMutation({
+    mutationFn: async () => {
+      if (!policyFile) throw new Error('Select a valid PDF file before uploading.');
+      const body = new FormData();
+      body.set('title', policyForm.title.trim());
+      body.set('policy_type', policyForm.policy_type);
+      body.set('version', policyForm.version.trim());
+      body.set('mandatory', policyForm.mandatory ? '1' : '0');
+      body.set('file', policyFile);
+      const created = await api<{ data?: { id?: number } }>('/api/v1/onboarding/policies', { method: 'POST', body });
+      if (policyForm.publishNow && created.data?.id) {
+        await api(`/api/v1/onboarding/policies/${created.data.id}/publish`, { method: 'POST', body: '{}' });
+      }
+      return created;
+    },
+    onSuccess: () => {
+      setPolicyMessage(policyForm.publishNow ? 'Policy PDF uploaded and published for onboarding.' : 'Policy PDF saved as a draft.');
+      setPolicyForm({ title: '', policy_type: 'employee_handbook', version: 'v1', mandatory: true, publishNow: true });
+      setPolicyFile(null);
+      if (policyFileRef.current) policyFileRef.current.value = '';
+      invalidatePolicies();
+    },
+    onError: (err) => setPolicyMessage(err instanceof ApiError || err instanceof Error ? err.message : 'Policy upload failed.'),
+  });
+
+  const publishDraftPolicy = useMutation({
+    mutationFn: (id: number) => api(`/api/v1/onboarding/policies/${id}/publish`, { method: 'POST', body: '{}' }),
+    onSuccess: () => { setPolicyMessage('Policy published. New employees must accept this version until HR or Admin updates it.'); invalidatePolicies(); },
+    onError: (err) => setPolicyMessage(err instanceof ApiError ? err.message : 'Policy could not be published.'),
+  });
+
+  const savePolicyEdit = useMutation({
+    mutationFn: async () => {
+      if (!editingPolicyId) throw new Error('Select a policy to edit.');
+      if (editPolicyFile) {
+        const body = new FormData();
+        body.set('title', editPolicyForm.title.trim());
+        body.set('mandatory', editPolicyForm.mandatory ? '1' : '0');
+        if (editPolicyForm.version.trim()) body.set('version', editPolicyForm.version.trim());
+        body.set('file', editPolicyFile);
+        return api(`/api/v1/onboarding/policies/${editingPolicyId}/update`, { method: 'POST', body });
+      }
+      return api(`/api/v1/onboarding/policies/${editingPolicyId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ title: editPolicyForm.title.trim(), mandatory: editPolicyForm.mandatory }),
+      });
+    },
+    onSuccess: () => {
+      setPolicyMessage('Policy updated and saved. Active published version remains in effect until changed.');
+      setEditingPolicyId(null);
+      setEditPolicyFile(null);
+      invalidatePolicies();
+    },
+    onError: (err) => setPolicyMessage(err instanceof ApiError || err instanceof Error ? err.message : 'Policy update failed.'),
+  });
+
+  const uploadVideo = useMutation({
+    mutationFn: async () => {
+      const body = new FormData();
+      body.set('title', videoForm.title.trim());
+      body.set('provider', videoForm.provider);
+      body.set('duration_seconds', videoForm.duration_seconds);
+      body.set('max_playback_rate', videoForm.max_playback_rate);
+      if (videoForm.provider === 'youtube') {
+        body.set('youtube_video_id', videoForm.youtube_video_id.trim());
+      } else {
+        if (!videoFile) throw new Error('Choose an MP4 or WebM video file.');
+        body.set('file', videoFile);
+      }
+      return api('/api/v1/onboarding/orientation/manage', { method: 'POST', body });
+    },
+    onSuccess: () => {
+      setVideoMessage('Orientation video uploaded and published. Employees will see this video until HR or Admin replaces it.');
+      setVideoForm({ title: '', provider: 'private_file', duration_seconds: '60', max_playback_rate: '1', youtube_video_id: '' });
+      setVideoFile(null);
+      if (videoFileRef.current) videoFileRef.current.value = '';
+      invalidateVideos();
+    },
+    onError: (err) => setVideoMessage(err instanceof ApiError || err instanceof Error ? err.message : 'Orientation video upload failed.'),
+  });
+
+  const saveVideoEdit = useMutation({
+    mutationFn: async () => {
+      if (!editingVideoId) throw new Error('Select a video configuration to edit.');
+      const body = new FormData();
+      body.set('title', editVideoForm.title.trim());
+      if (editVideoForm.duration_seconds) body.set('duration_seconds', editVideoForm.duration_seconds);
+      if (editVideoForm.max_playback_rate) body.set('max_playback_rate', editVideoForm.max_playback_rate);
+      if (editVideoFile) body.set('file', editVideoFile);
+      return api(`/api/v1/onboarding/orientation/manage/${editingVideoId}/update`, { method: 'POST', body });
+    },
+    onSuccess: () => {
+      setVideoMessage('Orientation video updated. Changes remain active until HR or Admin edits again.');
+      setEditingVideoId(null);
+      setEditVideoFile(null);
+      invalidateVideos();
+    },
+    onError: (err) => setVideoMessage(err instanceof ApiError || err instanceof Error ? err.message : 'Orientation video update failed.'),
+  });
+
+  const openPolicyPreview = async (contentUrl: unknown) => {
+    const path = apiPathOnly(contentUrl);
+    if (!path) { setPolicyMessage('Preview path unavailable.'); return; }
+    const popup = window.open('about:blank', '_blank');
+    if (popup) { popup.opener = null; popup.document.body.textContent = 'Loading private policy PDF…'; }
+    try {
+      const blob = await apiBlob(path);
+      const url = URL.createObjectURL(blob);
+      if (popup) popup.location.replace(url);
+    } catch (err) {
+      if (popup) popup.close();
+      setPolicyMessage(err instanceof ApiError ? err.message : 'Could not open policy PDF.');
+    }
+  };
+
+  const openVideoPreview = async (video: Row) => {
+    if (previewVideoUrl) { URL.revokeObjectURL(previewVideoUrl); setPreviewVideoUrl(null); }
+    setPreviewYoutubeUrl(null);
+    if (video.provider === 'youtube' && typeof video.content_url === 'string') {
+      setPreviewYoutubeUrl(video.content_url);
+      return;
+    }
+    const path = apiPathOnly(video.content_url);
+    if (!path) { setVideoMessage('Video preview stream is unavailable.'); return; }
+    try {
+      const blob = await apiBlob(path);
+      setPreviewVideoUrl(URL.createObjectURL(blob));
+    } catch (err) {
+      setVideoMessage(err instanceof ApiError ? err.message : 'Could not load orientation video preview.');
+    }
+  };
+
+  const policies = policiesQuery.data?.data?.policies ?? [];
+  const videos = videosQuery.data?.data?.videos ?? [];
+  const fallbackVideo = videosQuery.data?.data?.fallback ?? null;
+
+  return <>
+    <section className="glass-card employee-data-card">
+      <h2>Onboarding Policy Documents (Upload &amp; Edit)</h2>
+      <p className="status">Upload company policy PDFs for new employees. Once published, a policy stays active for every new joiner until HR or Admin updates or replaces it.</p>
+      <form className="role-form" onSubmit={(event: FormEvent) => { event.preventDefault(); setPolicyMessage(''); uploadPolicy.mutate(); }}>
+        <label>Policy title<input required maxLength={190} value={policyForm.title} onChange={(e) => setPolicyForm({ ...policyForm, title: e.target.value })} placeholder="e.g. Company Handbook & Code of Conduct" /></label>
+        <label>Policy type<select value={policyForm.policy_type} onChange={(e) => setPolicyForm({ ...policyForm, policy_type: e.target.value })}>{policyTypeOptions.map(([val, label]) => <option key={val} value={val}>{label}</option>)}</select></label>
+        <label>Version<input required maxLength={32} pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,31}" value={policyForm.version} onChange={(e) => setPolicyForm({ ...policyForm, version: e.target.value })} placeholder="v1" /></label>
+        <label>Policy PDF (letters, digits, spaces, hyphen, underscore filename)<input ref={policyFileRef} type="file" accept="application/pdf" required onChange={(e) => setPolicyFile(e.target.files?.[0] ?? null)} /></label>
+        <label><input type="checkbox" checked={policyForm.mandatory} onChange={(e) => setPolicyForm({ ...policyForm, mandatory: e.target.checked })} /> Mandatory acceptance before dashboard/orientation</label>
+        <label><input type="checkbox" checked={policyForm.publishNow} onChange={(e) => setPolicyForm({ ...policyForm, publishNow: e.target.checked })} /> Publish immediately for onboarding employees</label>
+        <button className="primary-button" disabled={uploadPolicy.isPending}>{uploadPolicy.isPending ? 'Uploading policy…' : policyForm.publishNow ? 'Upload & publish policy' : 'Save policy draft'}</button>
+      </form>
+      {policyMessage && <p role={uploadPolicy.isError || savePolicyEdit.isError ? 'alert' : 'status'} className={`status ${uploadPolicy.isError || savePolicyEdit.isError ? 'error' : ''}`}>{policyMessage}</p>}
+      <h3>Uploaded policy documents</h3>
+      {policiesQuery.isPending && <p role="status">Loading policies…</p>}
+      {!policiesQuery.isPending && policies.length === 0 && <p className="status">No onboarding policy PDFs have been uploaded yet.</p>}
+      {policies.map((policy) => {
+        const id = Number(policy.id);
+        const isEditing = editingPolicyId === id;
+        return <div className="role-lifecycle-row" key={id}>
+          <strong>{String(policy.title ?? policy.policy_type)} · Version {String(policy.version)} ({formatEnumText(String(policy.status ?? 'draft'))})</strong>
+          <p>{formatEnumText(String(policy.policy_type ?? ''))} · {policy.mandatory ? 'Mandatory' : 'Optional'}{policy.effective_from_utc ? ` · Published ${formatTimestamp(String(policy.effective_from_utc))}` : ''}</p>
+          <div className="role-inline">
+            <button type="button" className="secondary-button" onClick={() => void openPolicyPreview(policy.content_url)}>Preview PDF</button>
+            {policy.status === 'draft' && <button type="button" className="primary-button" disabled={publishDraftPolicy.isPending} onClick={() => publishDraftPolicy.mutate(id)}>Publish</button>}
+            <button type="button" className="secondary-button" onClick={() => {
+              if (isEditing) { setEditingPolicyId(null); setEditPolicyFile(null); return; }
+              setEditingPolicyId(id);
+              setEditPolicyFile(null);
+              setEditPolicyForm({ title: String(policy.title ?? ''), mandatory: Boolean(policy.mandatory), version: '' });
+            }}>{isEditing ? 'Close editor' : 'Edit policy'}</button>
+          </div>
+          {isEditing && <form className="role-form" onSubmit={(e) => { e.preventDefault(); setPolicyMessage(''); savePolicyEdit.mutate(); }}>
+            <label>Updated title<input required maxLength={190} value={editPolicyForm.title} onChange={(e) => setEditPolicyForm({ ...editPolicyForm, title: e.target.value })} /></label>
+            <label>Replacement PDF (optional — uploads &amp; publishes new version)<input type="file" accept="application/pdf" onChange={(e) => setEditPolicyFile(e.target.files?.[0] ?? null)} /></label>
+            {editPolicyFile && <label>New version code (optional)<input maxLength={32} pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,31}" value={editPolicyForm.version} onChange={(e) => setEditPolicyForm({ ...editPolicyForm, version: e.target.value })} placeholder="Auto-generated if blank" /></label>}
+            <label><input type="checkbox" checked={editPolicyForm.mandatory} onChange={(e) => setEditPolicyForm({ ...editPolicyForm, mandatory: e.target.checked })} /> Mandatory</label>
+            <button className="primary-button" disabled={savePolicyEdit.isPending}>{savePolicyEdit.isPending ? 'Saving…' : 'Save policy changes'}</button>
+          </form>}
+        </div>;
+      })}
+    </section>
+
+    <section className="glass-card employee-data-card">
+      <h2>Onboarding Orientation Video (Non-Skippable)</h2>
+      <p className="status">Upload an HR policy explanation video (MP4 or WebM) or link YouTube. New employees must watch the full published video without skipping before continuing; it stays active until HR or Admin edits or replaces it.</p>
+      <form className="role-form" onSubmit={(event: FormEvent) => { event.preventDefault(); setVideoMessage(''); uploadVideo.mutate(); }}>
+        <label>Video title<input required maxLength={190} value={videoForm.title} onChange={(e) => setVideoForm({ ...videoForm, title: e.target.value })} placeholder="e.g. HR Policy & Culture Walkthrough" /></label>
+        <label>Video source<select value={videoForm.provider} onChange={(e) => setVideoForm({ ...videoForm, provider: e.target.value })}><option value="private_file">Upload video file (MP4 / WebM — non-skippable player)</option><option value="youtube">YouTube video ID</option></select></label>
+        {videoForm.provider === 'private_file'
+          ? <label>Orientation video file (.mp4 or .webm)<input ref={videoFileRef} type="file" accept="video/mp4,video/webm" required onChange={(e) => {
+              const selected = e.target.files?.[0] ?? null;
+              setVideoFile(selected);
+              if (selected) {
+                void detectVideoDurationSeconds(selected).then((secs) => {
+                  if (secs) setVideoForm((cur) => ({ ...cur, duration_seconds: String(secs) }));
+                });
+              }
+            }} /></label>
+          : <label>YouTube video ID (11 characters)<input required maxLength={11} pattern="[A-Za-z0-9_-]{11}" value={videoForm.youtube_video_id} onChange={(e) => setVideoForm({ ...videoForm, youtube_video_id: e.target.value })} placeholder="5F9Ys0z9i0Q" /></label>}
+        <label>Duration (seconds — auto-detected from uploaded video)<input type="number" min={1} max={14400} required value={videoForm.duration_seconds} onChange={(e) => setVideoForm({ ...videoForm, duration_seconds: e.target.value })} /></label>
+        <label>Maximum playback speed<select value={videoForm.max_playback_rate} onChange={(e) => setVideoForm({ ...videoForm, max_playback_rate: e.target.value })}><option value="1">1.0x (Strict real-time non-skippable)</option><option value="1.5">1.5x</option><option value="2">2.0x</option></select></label>
+        <button className="primary-button" disabled={uploadVideo.isPending}>{uploadVideo.isPending ? 'Uploading orientation video…' : 'Upload & publish orientation video'}</button>
+      </form>
+      {videoMessage && <p role={uploadVideo.isError || saveVideoEdit.isError ? 'alert' : 'status'} className={`status ${uploadVideo.isError || saveVideoEdit.isError ? 'error' : ''}`}>{videoMessage}</p>}
+      <h3>Published &amp; archived orientation videos</h3>
+      {videosQuery.isPending && <p role="status">Loading orientation videos…</p>}
+      {!videosQuery.isPending && videos.length === 0 && !fallbackVideo && <p className="status">No orientation video uploaded yet.</p>}
+      {!videosQuery.isPending && videos.length === 0 && fallbackVideo && <div className="role-lifecycle-row"><strong>{String(fallbackVideo.title)} ({formatEnumText(String(fallbackVideo.provider ?? 'youtube'))})</strong><p>Version {String(fallbackVideo.version)} · Duration {formatDurationSeconds(Number(fallbackVideo.duration_seconds ?? 0))} · Source: environment configuration (upload above to manage persistently)</p></div>}
+      {videos.map((video) => {
+        const id = Number(video.id);
+        const isEditing = editingVideoId === id;
+        return <div className="role-lifecycle-row" key={id}>
+          <strong>{String(video.title)} · {formatEnumText(String(video.status ?? 'published'))}</strong>
+          <p>{video.provider === 'youtube' ? `YouTube (${String(video.youtube_video_id ?? '')})` : 'Uploaded Private Video'} · Duration {formatDurationSeconds(Number(video.duration_seconds ?? 0))} · Max {String(video.max_playback_rate ?? 1)}x{video.published_at_utc ? ` · Published ${formatTimestamp(String(video.published_at_utc))}` : ''}</p>
+          <div className="role-inline">
+            <button type="button" className="secondary-button" onClick={() => void openVideoPreview(video)}>Preview video</button>
+            <button type="button" className="secondary-button" onClick={() => {
+              if (isEditing) { setEditingVideoId(null); setEditVideoFile(null); return; }
+              setEditingVideoId(id);
+              setEditVideoFile(null);
+              setEditVideoForm({ title: String(video.title ?? ''), duration_seconds: String(video.duration_seconds ?? 60), max_playback_rate: String(video.max_playback_rate ?? 1) });
+            }}>{isEditing ? 'Close editor' : 'Edit video'}</button>
+          </div>
+          {isEditing && <form className="role-form" onSubmit={(e) => { e.preventDefault(); setVideoMessage(''); saveVideoEdit.mutate(); }}>
+            <label>Updated title<input required maxLength={190} value={editVideoForm.title} onChange={(e) => setEditVideoForm({ ...editVideoForm, title: e.target.value })} /></label>
+            <label>Replacement video file (optional .mp4 / .webm)<input type="file" accept="video/mp4,video/webm" onChange={(e) => {
+              const selected = e.target.files?.[0] ?? null;
+              setEditVideoFile(selected);
+              if (selected) {
+                void detectVideoDurationSeconds(selected).then((secs) => {
+                  if (secs) setEditVideoForm((cur) => ({ ...cur, duration_seconds: String(secs) }));
+                });
+              }
+            }} /></label>
+            <label>Duration (seconds)<input type="number" min={1} max={14400} required value={editVideoForm.duration_seconds} onChange={(e) => setEditVideoForm({ ...editVideoForm, duration_seconds: e.target.value })} /></label>
+            <label>Max playback speed<select value={editVideoForm.max_playback_rate} onChange={(e) => setEditVideoForm({ ...editVideoForm, max_playback_rate: e.target.value })}><option value="1">1.0x</option><option value="1.5">1.5x</option><option value="2">2.0x</option></select></label>
+            <button className="primary-button" disabled={saveVideoEdit.isPending}>{saveVideoEdit.isPending ? 'Saving…' : 'Save video changes'}</button>
+          </form>}
+        </div>;
+      })}
+      {previewVideoUrl && <div className="role-preview"><video controls src={previewVideoUrl} style={{ width: '100%', maxWidth: 640, borderRadius: 12 }} /></div>}
+      {previewYoutubeUrl && <div className="role-preview"><iframe title="Orientation preview" src={previewYoutubeUrl} style={{ width: '100%', maxWidth: 640, height: 360, border: 0, borderRadius: 12 }} /></div>}
+    </section>
+  </>;
+}
+
+function LiveDesktopPresencePanel() {
+  const query = useQuery({
+    queryKey: ['desktop-live-presence'],
+    queryFn: () => api<PagePayload>('/api/v1/desktop/presence?per_page=50'),
+    refetchInterval: (q) => (q.state.error instanceof ApiError && q.state.error.status === 426 ? false : 15_000),
+  });
+  const items = rows(query.data?.data);
+  return <section className="glass-card employee-data-card">
+    <div className="hd"><h2>Live desktop telemetry presence</h2><button type="button" className="gh" onClick={() => void query.refetch()}>Refresh</button></div>
+    <p className="status">Shows live Electron companion connectivity and System Work active/idle state synced from recent device heartbeats.</p>
+    {query.isPending && <p role="status">Checking live desktop presence…</p>}
+    {query.isError && <p role="alert" className="status error">{query.error instanceof ApiError && query.error.status === 426
+      ? 'Desktop telemetry presence requires a verified HTTPS connection.'
+      : 'Live desktop presence could not be loaded.'}</p>}
+    {!query.isPending && !query.isError && items.length === 0 && <p className="status">No active paired desktop companions are reporting right now.</p>}
+    {items.length > 0 && <div className="employee-table-wrap"><table><thead><tr><th>Employee</th><th>Device</th><th>Connection</th><th>Work state</th><th>Active / Idle Today</th><th>Productivity</th><th>Last heartbeat</th></tr></thead><tbody>
+      {items.map((row, idx) => {
+        const activeSec = Number(row.today_active_seconds ?? 0);
+        const idleSec = Number(row.today_idle_seconds ?? 0);
+        const fmt = (s: number) => (s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`);
+        const prod = row.today_productivity_percent;
+        return <tr key={String(row.device_id ?? idx)}>
+          <td>{String(row.employee_name ?? `Employee #${row.employee_id ?? '—'}`)}</td>
+          <td>{String(row.device_name ?? `Device ${row.device_id}`)}{row.platform ? ` (${String(row.platform)})` : ''}</td>
+          <td>{formatEnumText(String(row.connection_state ?? 'unknown'))}</td>
+          <td>{formatEnumText(String(row.work_state ?? 'unknown'))}</td>
+          <td>{`${fmt(activeSec)} / ${fmt(idleSec)}`}</td>
+          <td>{prod === null || prod === undefined ? '—' : `${String(prod)}%`}</td>
+          <td>{row.last_heartbeat_at_utc ? formatTimestamp(String(row.last_heartbeat_at_utc)) : 'Never'}</td>
+        </tr>;
+      })}
+    </tbody></table></div>}
   </section>;
 }

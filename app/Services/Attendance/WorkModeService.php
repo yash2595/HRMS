@@ -163,6 +163,48 @@ class WorkModeService
             $approvedMinutes,
         );
 
+        $nowUtc = CarbonImmutable::now('UTC');
+        $liveSessions = $day === null ? collect() : AttendanceSession::query()
+            ->where('attendance_day_id', $day->getKey())->where('status', 'active')
+            ->whereNotNull('check_in_at_utc')
+            ->get(['id', 'check_in_at_utc', 'check_out_at_utc']);
+        $liveIds = $liveSessions->pluck('id')->all();
+        $liveSessionRanges = $liveSessions->map(fn ($row) => [
+            'started_at_utc' => $row->check_in_at_utc,
+            'ended_at_utc' => $row->check_out_at_utc ?? $nowUtc,
+        ])->filter(fn ($r) => CarbonImmutable::parse($r['ended_at_utc'])->gt(CarbonImmutable::parse($r['started_at_utc'])))->values()->all();
+        $liveBreaks = $liveIds === [] ? collect() : AttendanceBreakSession::query()
+            ->whereIn('attendance_session_id', $liveIds)->whereIn('status', ['active', 'ended'])->get(['started_at_utc', 'ended_at_utc']);
+        $liveModes = $liveIds === [] ? collect() : AttendanceWorkModeInterval::query()
+            ->whereIn('attendance_session_id', $liveIds)->get(['mode', 'started_at_utc', 'ended_at_utc']);
+        $liveIntervalRows = $liveIds === [] ? collect() : DesktopActivityInterval::query()
+            ->whereIn('attendance_session_id', $liveIds)->get(['activity_state', 'connectivity_state', 'started_at_utc', 'ended_at_utc']);
+        $liveActivityTotals = $liveSessionRanges === [] ? [
+            'gross_recorded_seconds' => 0, 'net_recorded_seconds' => 0, 'break_seconds' => 0,
+            'system_work_seconds' => 0, 'system_active_seconds' => 0, 'system_idle_seconds' => 0,
+            'offline_seconds' => 0, 'declared_non_system_seconds' => 0, 'unknown_or_unverified_seconds' => 0,
+        ] : $this->summaryCalculator->calculateActivity(
+            $liveSessionRanges,
+            $liveBreaks->map(fn ($r) => ['started_at_utc' => $r->started_at_utc, 'ended_at_utc' => $r->ended_at_utc ?? $nowUtc])
+                ->filter(fn ($r) => CarbonImmutable::parse($r['ended_at_utc'])->gt(CarbonImmutable::parse($r['started_at_utc'])))->values()->all(),
+            $liveModes->map(fn ($r) => ['mode' => $r->mode, 'started_at_utc' => $r->started_at_utc, 'ended_at_utc' => $r->ended_at_utc ?? $nowUtc])
+                ->filter(fn ($r) => CarbonImmutable::parse($r['ended_at_utc'])->gt(CarbonImmutable::parse($r['started_at_utc'])))->values()->all(),
+            $liveIntervalRows->map(fn ($r) => [
+                'activity_state' => $r->activity_state,
+                'connection_state' => $r->connectivity_state,
+                'started_at_utc' => $r->started_at_utc,
+                'ended_at_utc' => $r->ended_at_utc,
+            ])->all(),
+            is_string($schedule['start_at_utc'] ?? null) ? $schedule['start_at_utc'] : null,
+            is_string($schedule['end_at_utc'] ?? null) ? $schedule['end_at_utc'] : null,
+            $approvedMinutes,
+        );
+        $liveActiveSec = (int) ($liveActivityTotals['system_active_seconds'] ?? 0);
+        $liveIdleSec = (int) ($liveActivityTotals['system_idle_seconds'] ?? 0);
+        $liveProductivityPct = ($liveActiveSec + $liveIdleSec) > 0
+            ? (int) round(($liveActiveSec / ($liveActiveSec + $liveIdleSec)) * 100)
+            : null;
+
         return [
             'employee_id' => $employeeId,
             'attendance_day_id' => $day?->getKey(),
@@ -171,6 +213,11 @@ class WorkModeService
             'completed_session_count' => $sessions->count(),
             'classification' => $totals,
             'activity' => $activityTotals,
+            'live_activity' => $liveActivityTotals + [
+                'productivity_percent' => $liveProductivityPct,
+                'synced_interval_count' => $liveIntervalRows->count(),
+                'active_session_open' => $liveSessions->contains(fn ($s) => $s->check_out_at_utc === null),
+            ],
             'work_summary_status' => $workSummaryStatus ?? 'not_ready',
             'pending_summary_exception' => $workSummaryStatus === 'pending',
         ];

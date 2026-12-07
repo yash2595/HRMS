@@ -38,7 +38,8 @@ class Employee extends Model
 
     public function scopeActive(Builder $query): Builder
     {
-        return $query->where('status', 'active')->whereNull('archived_at');
+        return $query->where($query->qualifyColumn('status'), 'active')
+            ->whereNull($query->qualifyColumn('archived_at'));
     }
 
     public function user(): BelongsTo

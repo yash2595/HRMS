@@ -112,3 +112,39 @@ test('offline batches are capped at fifty records without dropping later records
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test('loopback HTTP is permitted only for local loopback origins when explicitly enabled', () => {
+  assert.throws(() => new DesktopApiClient('http://127.0.0.1:8000'));
+  assert.throws(() => new DesktopApiClient('http://hrms.example', { allowLoopbackHttp: true }));
+  const localClient = new DesktopApiClient('http://127.0.0.1:8000', { allowLoopbackHttp: true, fetchImpl: async () => ({ ok: true }) });
+  assert.equal(localClient.origin, 'http://127.0.0.1:8000');
+});
+
+test('todaySummary aggregates active, idle, productivity, and sync counts accurately', () => {
+  const directory = temporaryDirectory('eev-summary-');
+  const store = new ActivityStore(path.join(directory, 'activity.sqlite'));
+  try {
+    const lease = { lease_id: 'lease-sum', expires_at_utc: '2026-12-07T12:00:00.000Z' };
+    store.start({
+      sessionRef: 's-1', state: 'active', connectivityState: 'connected',
+      startedAt: '2026-12-07T09:00:00.000Z',
+      authorization: { serverSessionId: '10', workModeIntervalId: '20', offlineLease: lease },
+    });
+    store.end('s-1', '2026-12-07T09:03:00.000Z', 'idle_transition');
+    store.start({
+      sessionRef: 's-1', state: 'idle', connectivityState: 'connected',
+      startedAt: '2026-12-07T09:03:00.000Z',
+      authorization: { serverSessionId: '10', workModeIntervalId: '20', offlineLease: lease },
+    });
+    store.end('s-1', '2026-12-07T09:04:00.000Z', 'active_transition');
+    const summary = store.todaySummary('2026-12-07T00:00:00.000Z');
+    assert.equal(summary.activeSeconds, 180);
+    assert.equal(summary.idleSeconds, 60);
+    assert.equal(summary.pendingCount, 2);
+    assert.equal(summary.syncedCount, 0);
+    assert.equal(summary.productivityPercent, 75);
+  } finally {
+    store.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});

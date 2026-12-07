@@ -4,16 +4,81 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Events\EmployeeInvitationIssued;
 use App\Http\Controllers\Controller;
+use App\Models\EmployeeInvitation;
 use App\Models\User;
 use App\Services\Employees\EmployeeInvitationDelivery;
 use App\Services\Employees\EmployeeInvitationService;
+use App\Services\Employees\EmployeeScopedAuthorization;
+use App\Services\Employees\WorkspaceContext;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\Rule;
 
 class EmployeeInvitationController extends Controller
 {
+    public function index(
+        Request $request,
+        EmployeeScopedAuthorization $scope,
+        WorkspaceContext $workspace,
+    ): JsonResponse {
+        $actor = $request->user();
+        abort_unless($actor instanceof User, 401);
+
+        $data = $request->validate([
+            'status' => ['sometimes', Rule::in(['pending', 'accepted', 'cancelled', 'expired'])],
+            'per_page' => ['sometimes', 'integer', 'min:1', 'max:100'],
+        ]);
+
+        $roleName = $workspace->activeRoleName($actor);
+        $employeeQuery = match ($roleName) {
+            'Admin' => $scope->hasPermission($actor, 'employees.invite')
+                ? $scope->employees($actor, 'employees.invite', ['organization'])
+                : $scope->employees($actor, 'employees.provision', ['organization']),
+            'HR' => $scope->employees($actor, 'employees.provision', ['organization']),
+            'Manager' => $scope->employees($actor, 'employees.invite', ['direct_reports']),
+            default => null,
+        };
+
+        abort_if(
+            $employeeQuery === null
+            || (! $scope->hasPermission($actor, 'employees.invite') && ! $scope->hasPermission($actor, 'employees.provision')),
+            403
+        );
+
+        $status = $data['status'] ?? 'pending';
+        $perPage = (int) ($data['per_page'] ?? 50);
+
+        $page = EmployeeInvitation::query()
+            ->join('employees', 'employees.id', '=', 'employee_invitations.employee_id')
+            ->join('users', 'users.id', '=', 'employees.user_id')
+            ->whereIn('employee_invitations.employee_id', $employeeQuery->select('employees.id'))
+            ->where('employee_invitations.user_id', '!=', $actor->getKey())
+            ->where('employee_invitations.status', $status)
+            ->orderByDesc('employee_invitations.id')
+            ->select([
+                'employee_invitations.id',
+                'employee_invitations.employee_id',
+                'employee_invitations.recipient_email',
+                'employee_invitations.status',
+                'employee_invitations.expires_at',
+                'employee_invitations.created_at',
+                'employees.employee_number',
+                'users.name as employee_name',
+            ])
+            ->paginate($perPage);
+
+        return response()->json([
+            'data' => $page->items(),
+            'meta' => [
+                'current_page' => $page->currentPage(),
+                'per_page' => $page->perPage(),
+                'total' => $page->total(),
+            ],
+        ]);
+    }
+
     public function store(Request $request, EmployeeInvitationService $invitations, EmployeeInvitationDelivery $delivery): JsonResponse
     {
         $data = $request->validate([

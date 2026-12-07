@@ -13,6 +13,7 @@ return [
     'maximum_batch_bytes' => 65536,
     'heartbeat_seconds' => 60,
     'presence_online_seconds' => 180,
+    'allow_loopback_http' => filter_var(env('DESKTOP_ALLOW_LOOPBACK_HTTP', false), FILTER_VALIDATE_BOOL),
     'session_handoff_ttl_seconds' => 90,
     'session_pulse_interval_seconds' => 60,
     'maximum_browser_session_hours' => (int) env('DESKTOP_MAXIMUM_BROWSER_SESSION_HOURS', 12),

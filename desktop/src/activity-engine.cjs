@@ -17,9 +17,11 @@ class ActivityEngine {
 
   setEligibility({ authorized, sessionId, workMode, onBreak = false, connected = true, authorization = null }) {
     const leaseExpiry = Date.parse(authorization?.offlineLease?.expires_at_utc ?? '');
+    const leaseIssuedRaw = Date.parse(authorization?.offlineLease?.issued_at_utc ?? '');
+    const leaseIssuedMs = Number.isFinite(leaseIssuedRaw) ? leaseIssuedRaw : null;
     const next = authorized === true && connected === true && onBreak === false && workMode === 'SYSTEM_WORK'
       && typeof sessionId === 'string' && Number.isFinite(leaseExpiry) && leaseExpiry > this.now().getTime()
-      ? { sessionId, workMode, authorization, leaseExpiry, monotonicExpiry: this.monotonicNow() + (leaseExpiry - this.now().getTime()) }
+      ? { sessionId, workMode, authorization, leaseIssuedMs, leaseExpiry, monotonicExpiry: this.monotonicNow() + (leaseExpiry - this.now().getTime()) }
       : null;
     if (this.eligibility && (!next || next.sessionId !== this.eligibility.sessionId
       || next.authorization?.offlineLease?.lease_id !== this.eligibility.authorization?.offlineLease?.lease_id)) {
@@ -81,11 +83,18 @@ class ActivityEngine {
       this.activeInterval = false;
     }
     if (!this.activeInterval) {
+      const effectiveStartMs = this.eligibility.leaseIssuedMs !== null
+        ? Math.max(wall.getTime(), this.eligibility.leaseIssuedMs)
+        : wall.getTime();
+      const effectiveWall = effectiveStartMs === wall.getTime() ? wall : new Date(effectiveStartMs);
       this.store.start({
         sessionRef, state, connectivityState: this.connectivityState(),
-        startedAt: wall.toISOString(), authorization: this.eligibility.authorization,
+        startedAt: effectiveWall.toISOString(), authorization: this.eligibility.authorization,
       });
-      this.activeInterval = { sessionRef, state, startedAtMs: wall.getTime() };
+      this.activeInterval = { sessionRef, state, startedAtMs: effectiveStartMs };
+      this.store.touch(sessionRef, effectiveWall.toISOString());
+      this.lastSample = { wall: effectiveWall, monotonicMs };
+      return this.status();
     }
     this.store.touch(sessionRef, wall.toISOString());
     this.lastSample = { wall, monotonicMs };

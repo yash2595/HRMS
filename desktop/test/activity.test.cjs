@@ -302,3 +302,32 @@ test('existing local activity rows upgrade with unknown connectivity without rew
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test('sub-second intervals do not stall sync batches and lease issued_at_utc clock skew is clamped', () => {
+  const { engine, store, cleanup, setNow } = fixture();
+  try {
+    const lease = {
+      lease_id: 'lease-clamp',
+      issued_at_utc: '2026-01-01T09:00:05.000Z',
+      expires_at_utc: '2026-01-01T09:05:05.000Z',
+    };
+    engine.setEligibility({
+      authorized: true, connected: true, sessionId: 'session-clamp', workMode: 'SYSTEM_WORK',
+      authorization: { serverSessionId: '99', workModeIntervalId: '7', offlineLease: lease },
+    });
+    // Zero-duration sample (<1s) that would fail backend >=1s rule
+    engine.sample('active', time(3), 3000);
+    engine.checkpoint('quick_stop');
+    // Normal >=1s interval when wall clock is 2s behind lease issued_at_utc
+    engine.sample('active', time(3), 3500);
+    setNow(7);
+    engine.sample('active', time(7), 7000);
+    engine.checkpoint('valid_interval');
+
+    const batches = store.pendingBatches();
+    assert.equal(batches.length, 1);
+    assert.equal(batches[0].length, 1);
+    assert.equal(batches[0][0].started_at_utc, '2026-01-01T09:00:05.000Z');
+    assert.equal(batches[0][0].ended_at_utc, '2026-01-01T09:00:07.000Z');
+  } finally { cleanup(); }
+});

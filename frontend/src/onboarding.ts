@@ -54,6 +54,40 @@ export function onboardingDashboardAllowed(stage: string): boolean {
   return stage === 'not_required' || stage === 'approved';
 }
 
+export const onboardingSections = [
+  'Reset password',
+  'Policies',
+  'Orientation video',
+  'Personal details',
+  'Addresses & contacts',
+  'Education',
+  'Work history',
+  'Documents',
+  'Review & submit',
+] as const;
+
+export function onboardingPoliciesComplete(policies: PolicyItem[]): boolean {
+  return policies.length > 0 && policies.every((policy) => policy.accepted);
+}
+
+export function onboardingVideoComplete(orientation: Orientation): boolean {
+  return Boolean(orientation.configured && orientation.completed_at_utc);
+}
+
+export function onboardingSectionUnlocked(
+  index: number,
+  passwordConfirmed: boolean,
+  policies: PolicyItem[],
+  orientation: Orientation,
+): boolean {
+  if (index <= 0) return true;
+  if (!passwordConfirmed) return false;
+  if (index === 1) return true;
+  if (!onboardingPoliciesComplete(policies)) return false;
+  if (index === 2) return true;
+  return onboardingVideoComplete(orientation);
+}
+
 async function data<T>(path: string, init?: RequestInit): Promise<T> {
   const payload = await api<{ data: T }>(path, init);
   return payload.data;
@@ -68,7 +102,25 @@ export function unwrapPage<T>(payload: unknown): Page<T> {
   return { data: [] };
 }
 
+export function unwrapPolicies(payload: unknown): PolicyItem[] {
+  if (Array.isArray(payload)) return payload as PolicyItem[];
+  if (payload && typeof payload === 'object' && 'policies' in payload && Array.isArray((payload as { policies?: unknown }).policies)) {
+    return (payload as { policies: PolicyItem[] }).policies;
+  }
+  return [];
+}
+
 export async function loadCandidate(employeeId: number): Promise<CandidateSnapshot> {
+  const defaultOrientation: Orientation = {
+    configured: false,
+    content_version: null,
+    duration_seconds: null,
+    max_playback_rate: 1,
+    position_seconds: 0,
+    verified_position_seconds: 0,
+    completed_at_utc: null,
+    content_url: null,
+  };
   const [status, personal, addresses, classification, employment, educationRaw, documentsRaw, policiesRaw, orientation, contactsRaw] = await Promise.all([
     data<CandidateSnapshot['status']>('/api/v1/onboarding'),
     data<Record<string, unknown>>('/api/v1/onboarding/personal-information'),
@@ -77,14 +129,14 @@ export async function loadCandidate(employeeId: number): Promise<CandidateSnapsh
     data<Record<string, unknown>>('/api/v1/onboarding/employment-history'),
     api<unknown>('/api/v1/onboarding/education-records'),
     api<unknown>('/api/v1/onboarding/documents?per_page=100'),
-    data<PolicyItem[]>('/api/v1/onboarding/policies'),
-    data<Orientation>('/api/v1/onboarding/orientation'),
+    data<PolicyItem[] | { policies?: PolicyItem[] }>('/api/v1/onboarding/policies'),
+    data<Orientation>('/api/v1/onboarding/orientation').catch(() => defaultOrientation),
     api<unknown>(`/api/v1/employees/${employeeId}/emergency-contacts`),
   ]);
   return {
     status, personal, addresses, classification, employment,
     education: unwrapPage(educationRaw), documents: unwrapPage<DocumentItem>(documentsRaw),
-    policies: Array.isArray(policiesRaw) ? policiesRaw : [], orientation, emergencyContacts: unwrapPage(contactsRaw),
+    policies: unwrapPolicies(policiesRaw), orientation, emergencyContacts: unwrapPage(contactsRaw),
   };
 }
 

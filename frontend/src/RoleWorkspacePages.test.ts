@@ -25,7 +25,7 @@ describe('workspace dashboard presentation', () => {
 describe('role workspace API contracts', () => {
   it('uses scoped real directory and dashboard APIs for team workspaces', () => {
     expect(roleWorkspacePanels('Manager', '/team').map(({ endpoint }) => endpoint)).toEqual([
-      '/api/v1/employee-directory?per_page=50', '/api/v1/project-dashboard/team',
+      '/api/v1/organization/chart?per_page=50', '/api/v1/project-dashboard/team',
     ]);
     expect(roleWorkspacePanels('Team Leader', '/approvals')[0]?.endpoint).toBe('/api/v1/approvals?per_page=50');
   });

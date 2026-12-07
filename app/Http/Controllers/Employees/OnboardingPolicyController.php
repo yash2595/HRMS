@@ -16,6 +16,16 @@ class OnboardingPolicyController extends Controller
         return response()->json(['data' => $service->current($request->user(), $request)])->header('Cache-Control', 'no-store');
     }
 
+    public function manage(Request $request, OnboardingPolicyService $service): JsonResponse
+    {
+        return response()->json(['data' => $service->manageList($request->user())])->header('Cache-Control', 'no-store');
+    }
+
+    public function manageContent(Request $request, int $policy, OnboardingPolicyService $service)
+    {
+        return $this->streamPdf($service->manageContent($request->user(), $policy));
+    }
+
     public function content(Request $request, int $policy, OnboardingPolicyService $service)
     {
         $path = $service->content($request->user(), $policy);
@@ -30,6 +40,22 @@ class OnboardingPolicyController extends Controller
             throw $exception;
         }
 
+        return $this->streamOpenHandle($stream);
+    }
+
+    private function streamPdf(string $path)
+    {
+        $stream = @fopen($path, 'rb');
+        if ($stream === false) {
+            throw new ServiceUnavailableHttpException(null, 'Policy document storage is unavailable.');
+        }
+
+        return $this->streamOpenHandle($stream);
+    }
+
+    /** @param resource $stream */
+    private function streamOpenHandle($stream)
+    {
         return response()->stream(static function () use ($stream): void {
             try {
                 fpassthru($stream);
@@ -73,5 +99,19 @@ class OnboardingPolicyController extends Controller
         }
 
         return response()->json(['data' => $service->publish($request->user(), $policy)])->header('Cache-Control', 'no-store');
+    }
+
+    public function update(Request $request, int $policy, OnboardingPolicyService $service): JsonResponse
+    {
+        if (array_diff(array_keys($request->all()), ['title', 'mandatory', 'version', 'file', '_token', '_method']) !== []) {
+            throw ValidationException::withMessages(['policy' => 'Provide only the approved policy metadata and PDF.']);
+        }
+        if ($request->hasFile('file')) {
+            $request->validate(['file' => ['required', 'file', 'max:5120']]);
+        }
+
+        return response()->json([
+            'data' => $service->update($request->user(), $policy, $request->only(['title', 'mandatory', 'version']), $request->file('file')),
+        ])->header('Cache-Control', 'no-store');
     }
 }

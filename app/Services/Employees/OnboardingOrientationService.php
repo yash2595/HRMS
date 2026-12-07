@@ -5,20 +5,26 @@ namespace App\Services\Employees;
 use App\Models\Employee;
 use App\Models\User;
 use Carbon\CarbonImmutable;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
+use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Symfony\Component\HttpKernel\Exception\ServiceUnavailableHttpException;
 
 class OnboardingOrientationService
 {
     public function __construct(
         private readonly OnboardingPersonalInformation $onboarding,
+        private readonly EmployeeScopedAuthorization $authorization,
+        private readonly WorkspaceContext $workspace,
         private readonly OrganizationAudit $audit,
     ) {}
 
@@ -211,6 +217,245 @@ class OnboardingOrientationService
         ];
     }
 
+    /** @return array{version: string, duration: int} */
+    public function activeRequirements(): array
+    {
+        try {
+            $config = $this->configuration();
+
+            return ['version' => (string) $config['version'], 'duration' => (int) $config['duration']];
+        } catch (\Throwable) {
+            return ['version' => '', 'duration' => 0];
+        }
+    }
+
+    public function manageList(User $actor): array
+    {
+        $this->assertOrientationManager($actor);
+        $configs = Schema::hasTable('onboarding_orientation_configs')
+            ? DB::table('onboarding_orientation_configs')
+                ->orderByRaw("CASE status WHEN 'published' THEN 0 WHEN 'draft' THEN 1 ELSE 2 END")
+                ->orderByDesc('id')
+                ->get()
+            : collect();
+
+        $activeFallback = null;
+        if ($configs->where('status', 'published')->isEmpty()) {
+            try {
+                $cfg = $this->configurationFromEnv();
+                if ($this->isMediaAvailable()) {
+                    $activeFallback = [
+                        'id' => null,
+                        'title' => 'Configured environment orientation',
+                        'version' => $cfg['version'],
+                        'provider' => $cfg['provider'],
+                        'duration_seconds' => $cfg['duration'],
+                        'max_playback_rate' => $cfg['max_rate'],
+                        'youtube_video_id' => $cfg['youtube_id'],
+                        'status' => 'published',
+                        'published_at_utc' => null,
+                        'content_url' => $cfg['provider'] === 'youtube' ? $this->youtubeEmbedUrl((string) $cfg['youtube_id']) : null,
+                    ];
+                }
+            } catch (\Throwable) {
+                $activeFallback = null;
+            }
+        }
+
+        return [
+            'videos' => $configs->map(fn (object $item): array => [
+                'id' => (int) $item->id,
+                'title' => $item->title,
+                'version' => $item->version,
+                'provider' => $item->provider,
+                'duration_seconds' => (int) $item->duration_seconds,
+                'max_playback_rate' => (float) $item->max_playback_rate,
+                'youtube_video_id' => $item->youtube_video_id,
+                'status' => $item->status,
+                'published_at_utc' => $item->published_at_utc,
+                'retired_at_utc' => $item->retired_at_utc,
+                'content_url' => $item->provider === 'youtube'
+                    ? $this->youtubeEmbedUrl((string) $item->youtube_video_id)
+                    : route('api.v1.onboarding.orientation.manage.content', ['config' => $item->id]),
+            ])->all(),
+            'fallback' => $activeFallback,
+        ];
+    }
+
+    public function uploadAndPublish(User $actor, array $input, ?UploadedFile $file = null): array
+    {
+        $this->assertOrientationManager($actor);
+        $data = Validator::make($input, [
+            'title' => ['required', 'string', 'max:190'],
+            'provider' => ['required', 'string', Rule::in(['private_file', 'youtube'])],
+            'duration_seconds' => ['required', 'integer', 'min:1', 'max:14400'],
+            'max_playback_rate' => ['sometimes', 'numeric', 'min:1', 'max:2'],
+            'youtube_video_id' => ['required_if:provider,youtube', 'nullable', 'string', 'regex:/^[A-Za-z0-9_-]{11}$/D'],
+        ])->validate();
+
+        $provider = (string) $data['provider'];
+        $maxRate = round((float) ($data['max_playback_rate'] ?? 1.0), 2);
+        $version = 'orient-'.CarbonImmutable::now('UTC')->format('YmdHis').'-'.substr(str_replace('-', '', (string) Str::uuid()), 0, 8);
+
+        $key = null;
+        $sha256 = null;
+        $disk = Storage::disk('private');
+        if ($provider === 'private_file') {
+            if ($file === null || ! $file->isValid()) {
+                throw ValidationException::withMessages(['file' => 'Upload a valid MP4 or WebM orientation video.']);
+            }
+            $ext = strtolower(pathinfo($file->getClientOriginalName(), PATHINFO_EXTENSION));
+            if (! in_array($ext, ['mp4', 'webm'], true)) {
+                throw ValidationException::withMessages(['file' => 'Orientation video must be an MP4 or WebM file.']);
+            }
+            $tmpPath = $file->getRealPath();
+            if ($tmpPath === false || ! $this->hasExpectedVideoHeader($tmpPath, 'video.'.$ext)) {
+                throw ValidationException::withMessages(['file' => 'Upload a genuine MP4 or WebM video file.']);
+            }
+            $key = 'orientation/'.str_replace('-', '', (string) Str::uuid()).'.'.$ext;
+            $stored = $disk->putFileAs(dirname($key), $file, basename($key), ['visibility' => 'private']) === $key;
+            if (! $stored) {
+                throw new ServiceUnavailableHttpException(null, 'Orientation video storage is unavailable.');
+            }
+            $path = $disk->path($key);
+            $sha256 = hash_file('sha256', $path);
+            if (! is_string($sha256) || strlen($sha256) !== 64) {
+                $disk->delete($key);
+                throw new ServiceUnavailableHttpException(null, 'Orientation video checksum failed.');
+            }
+        }
+
+        try {
+            return DB::transaction(function () use ($actor, $data, $provider, $maxRate, $version, $key, $sha256): array {
+                $user = User::query()->whereKey($actor->id)->lockForUpdate()->firstOrFail();
+                $this->assertOrientationManager($user);
+                $now = CarbonImmutable::now('UTC');
+                DB::table('onboarding_orientation_configs')->where('status', 'published')->update([
+                    'status' => 'retired', 'retired_at_utc' => $now, 'updated_at' => $now,
+                ]);
+                $id = DB::table('onboarding_orientation_configs')->insertGetId([
+                    'title' => trim((string) $data['title']),
+                    'version' => $version,
+                    'provider' => $provider,
+                    'storage_disk' => $provider === 'private_file' ? 'private' : null,
+                    'storage_key' => $key,
+                    'sha256' => $sha256,
+                    'youtube_video_id' => $provider === 'youtube' ? (string) $data['youtube_video_id'] : null,
+                    'duration_seconds' => (int) $data['duration_seconds'],
+                    'max_playback_rate' => $maxRate,
+                    'status' => 'published',
+                    'uploaded_by_user_id' => $user->id,
+                    'published_at_utc' => $now,
+                    'retired_at_utc' => null,
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ]);
+                $this->audit->record($user, 'onboarding.orientation_published', 'onboarding_orientation_config', (int) $id, null, [
+                    'version' => $version, 'provider' => $provider, 'duration_seconds' => (int) $data['duration_seconds'],
+                ]);
+
+                return [
+                    'id' => (int) $id, 'title' => trim((string) $data['title']), 'version' => $version,
+                    'provider' => $provider, 'duration_seconds' => (int) $data['duration_seconds'],
+                    'max_playback_rate' => $maxRate, 'status' => 'published',
+                ];
+            }, 3);
+        } catch (\Throwable $e) {
+            if ($key !== null) {
+                try {
+                    $disk->delete($key);
+                } catch (\Throwable) {
+                }
+            }
+            throw $e;
+        }
+    }
+
+    public function updateConfig(User $actor, int $configId, array $input, ?UploadedFile $file = null): array
+    {
+        $this->assertOrientationManager($actor);
+        $existing = DB::table('onboarding_orientation_configs')->where('id', $configId)->first();
+        if ($existing === null) {
+            throw new NotFoundHttpException;
+        }
+        $data = Validator::make($input, [
+            'title' => ['sometimes', 'required', 'string', 'max:190'],
+            'provider' => ['sometimes', 'required', 'string', Rule::in(['private_file', 'youtube'])],
+            'duration_seconds' => ['sometimes', 'required', 'integer', 'min:1', 'max:14400'],
+            'max_playback_rate' => ['sometimes', 'numeric', 'min:1', 'max:2'],
+            'youtube_video_id' => ['sometimes', 'nullable', 'string', 'regex:/^[A-Za-z0-9_-]{11}$/D'],
+        ])->validate();
+
+        $provider = (string) ($data['provider'] ?? $existing->provider);
+        $mediaChanged = $file !== null
+            || ($provider === 'youtube' && isset($data['youtube_video_id']) && $data['youtube_video_id'] !== $existing->youtube_video_id)
+            || ($provider !== $existing->provider);
+
+        if ($mediaChanged || (isset($data['duration_seconds']) && (int) $data['duration_seconds'] !== (int) $existing->duration_seconds)) {
+            return $this->uploadAndPublish($actor, [
+                'title' => (string) ($data['title'] ?? $existing->title),
+                'provider' => $provider,
+                'duration_seconds' => (int) ($data['duration_seconds'] ?? $existing->duration_seconds),
+                'max_playback_rate' => (float) ($data['max_playback_rate'] ?? $existing->max_playback_rate),
+                'youtube_video_id' => $provider === 'youtube' ? ($data['youtube_video_id'] ?? $existing->youtube_video_id) : null,
+            ], $file);
+        }
+
+        if ($data === []) {
+            throw ValidationException::withMessages(['orientation' => 'Provide updated metadata or a replacement orientation video.']);
+        }
+
+        return DB::transaction(function () use ($actor, $configId, $data): array {
+            $user = User::query()->whereKey($actor->id)->lockForUpdate()->firstOrFail();
+            $this->assertOrientationManager($user);
+            $updates = ['updated_at' => CarbonImmutable::now('UTC')];
+            if (array_key_exists('title', $data)) {
+                $updates['title'] = trim((string) $data['title']);
+            }
+            if (array_key_exists('max_playback_rate', $data)) {
+                $updates['max_playback_rate'] = round((float) $data['max_playback_rate'], 2);
+            }
+            DB::table('onboarding_orientation_configs')->where('id', $configId)->update($updates);
+            $row = DB::table('onboarding_orientation_configs')->where('id', $configId)->first();
+            $this->audit->record($user, 'onboarding.orientation_updated', 'onboarding_orientation_config', $configId, null, [
+                'fields' => array_keys($data),
+            ]);
+
+            return [
+                'id' => (int) $row->id, 'title' => $row->title, 'version' => $row->version,
+                'provider' => $row->provider, 'duration_seconds' => (int) $row->duration_seconds,
+                'max_playback_rate' => (float) $row->max_playback_rate, 'status' => $row->status,
+            ];
+        }, 3);
+    }
+
+    public function manageContent(User $actor, int $configId): string
+    {
+        $this->assertOrientationManager($actor);
+        $item = DB::table('onboarding_orientation_configs')->where('id', $configId)->first();
+        if ($item === null || $item->provider !== 'private_file' || ! is_string($item->storage_key)) {
+            throw new NotFoundHttpException;
+        }
+        $disk = Storage::disk('private');
+        if (! $disk->exists($item->storage_key)) {
+            throw new NotFoundHttpException;
+        }
+        $path = $disk->path($item->storage_key);
+        if (! $this->hasExpectedVideoHeader($path, $item->storage_key)
+            || ! is_string($item->sha256)
+            || ! hash_equals($item->sha256, hash_file('sha256', $path))) {
+            throw new ServiceUnavailableHttpException(null, 'Orientation content integrity verification failed.');
+        }
+
+        return $path;
+    }
+
+    private function assertOrientationManager(User $actor): void
+    {
+        abort_unless(in_array($this->workspace->activeRoleName($actor), ['HR', 'Admin'], true)
+            && $this->authorization->hasPermission($actor, 'employees.provision'), 403);
+    }
+
     public function isMediaAvailable(): bool
     {
         try {
@@ -252,7 +497,7 @@ class OnboardingOrientationService
     {
         $record = DB::table('employee_onboarding_records')->where('employee_id', $employee->id)
             ->orderByDesc('submission_version')->first();
-        if ($record === null || ! in_array($record->status, ['in_progress', 'correction_required'], true)) {
+        if ($record === null || ! in_array($record->status, ['draft', 'in_progress', 'correction_required'], true)) {
             throw ValidationException::withMessages(['stage' => 'Submit the employee profile and policy acknowledgements before orientation.']);
         }
         $now = CarbonImmutable::now('UTC');
@@ -285,6 +530,30 @@ class OnboardingOrientationService
 
     /** @return array{provider: string, version: string, duration: int, max_rate: float, max_heartbeat: int, key: ?string, sha256: ?string, youtube_id: ?string} */
     private function configuration(): array
+    {
+        if (Schema::hasTable('onboarding_orientation_configs')) {
+            $active = DB::table('onboarding_orientation_configs')->where('status', 'published')->orderByDesc('id')->first();
+            if ($active !== null) {
+                $maxRate = (float) $active->max_playback_rate;
+
+                return [
+                    'provider' => (string) $active->provider,
+                    'version' => (string) $active->version,
+                    'duration' => (int) $active->duration_seconds,
+                    'max_rate' => $maxRate >= 1.0 && $maxRate <= 2.0 ? $maxRate : 1.0,
+                    'max_heartbeat' => (int) config('onboarding.orientation_max_heartbeat_seconds', 30),
+                    'key' => is_string($active->storage_key) ? $active->storage_key : null,
+                    'sha256' => is_string($active->sha256) ? strtolower($active->sha256) : null,
+                    'youtube_id' => is_string($active->youtube_video_id) ? $active->youtube_video_id : null,
+                ];
+            }
+        }
+
+        return $this->configurationFromEnv();
+    }
+
+    /** @return array{provider: string, version: string, duration: int, max_rate: float, max_heartbeat: int, key: ?string, sha256: ?string, youtube_id: ?string} */
+    private function configurationFromEnv(): array
     {
         $provider = config('onboarding.orientation_provider', 'private_file');
         $version = config('onboarding.orientation_version');

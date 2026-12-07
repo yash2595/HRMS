@@ -11,8 +11,12 @@ class RequireDesktopTls
     public function handle(Request $request, Closure $next): Response
     {
         if (! $request->isSecure()) {
-            return response()->json(['message' => 'A verified HTTPS connection is required.'], 426)
-                ->header('Cache-Control', 'no-store, private');
+            $allowLoopback = config('desktop.allow_loopback_http') === true
+                && in_array($request->getHost(), ['127.0.0.1', 'localhost', '::1'], true);
+            if (! $allowLoopback) {
+                return response()->json(['message' => 'A verified HTTPS connection is required.'], 426)
+                    ->header('Cache-Control', 'no-store, private');
+            }
         }
 
         return $next($request);

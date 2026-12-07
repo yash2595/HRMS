@@ -1,28 +1,78 @@
 const pairingSection = document.querySelector('#pairing');
 const deviceControls = document.querySelector('#device-controls');
 const errorBox = document.querySelector('#error');
+const portalLinkInput = document.querySelector('#portal-link-input');
+const apiUrlInput = document.querySelector('#api-base-url');
+const apiUrlWrap = document.querySelector('#api-url-wrap');
 let currentStatus;
+
+function formatLocalTime(value) {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  const parsed = new Date(value);
+  if (!Number.isFinite(parsed.getTime())) return value;
+  return new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeStyle: 'short' }).format(parsed);
+}
+
+function formatDuration(seconds) {
+  const safe = Math.max(0, Math.floor(Number(seconds) || 0));
+  const h = Math.floor(safe / 3600);
+  const m = Math.floor((safe % 3600) / 60);
+  const s = safe % 60;
+  if (h > 0) return `${h}h ${String(m).padStart(2, '0')}m`;
+  return `${m}m ${String(s).padStart(2, '0')}s`;
+}
 
 function render(status) {
   currentStatus = status;
   document.querySelector('#status-heading').textContent = status.tracking
-    ? (status.state === 'idle' ? 'Authorized: no recent input' : 'Authorized: recent input observed')
+    ? (status.state === 'idle' ? 'Idle · No recent input' : 'Active · Keyboard/mouse input observed')
     : status.paired ? status.sessionBound ? 'Browser session linked; collection paused' : 'Paired; awaiting browser sign-in' : 'Not paired';
+
+  const authorizedUntil = formatLocalTime(status.authorizedUntilUtc) ?? 'soon';
   document.querySelector('#status-detail').textContent = status.tracking
-    ? `Connection ${status.networkState}; server authorization expires ${status.authorizedUntilUtc ?? 'soon'}.`
+    ? `Server ${status.networkState}; authorization window expires ${authorizedUntil}.`
     : status.suspended ? 'System is suspended; activity is not classified.'
       : status.screenLocked ? 'Screen is locked; activity is not classified.'
-      : status.paired ? status.sessionBound ? 'No active server-authorized System Work collection is running.' : 'Sign in through the HRMS to link this desktop session.'
-          : 'Pair this device with your existing HRMS account.';
+        : status.paired ? status.sessionBound ? 'Waiting for active System Work check-in or resume from break.' : 'Sign in through the EEV Web Portal to link your active work session.'
+          : 'Pair this device with your HRMS portal account below.';
+
   document.querySelector('#status-message').textContent = status.lastMessage ?? '';
   document.querySelector('#device-uuid').textContent = status.deviceUuid ?? 'Unavailable';
   document.querySelector('#paired-device-id').textContent = status.deviceId ?? '';
-  document.querySelector('#idle-threshold').value = status.idleThresholdSeconds;
-  document.querySelector('#sample-interval').value = status.sampleIntervalSeconds;
+  if (document.activeElement !== document.querySelector('#idle-threshold')) {
+    document.querySelector('#idle-threshold').value = status.idleThresholdSeconds;
+  }
+  if (document.activeElement !== document.querySelector('#sample-interval')) {
+    document.querySelector('#sample-interval').value = status.sampleIntervalSeconds;
+  }
+  if (apiUrlWrap && apiUrlInput) {
+    apiUrlWrap.hidden = Boolean(status.isPackaged);
+    if (document.activeElement !== apiUrlInput && status.apiBaseUrl) {
+      apiUrlInput.value = status.apiBaseUrl;
+    }
+  }
+
   document.querySelector('#encryption-warning').hidden = status.credentialEncryptionAvailable;
   pairingSection.hidden = status.paired;
   deviceControls.hidden = !status.paired;
   document.querySelector('#pause-collection').textContent = status.collectionPaused ? 'Resume collection' : 'Pause collection';
+
+  // Live idle timer + productivity metrics
+  const idleSec = Number(status.currentIdleSeconds ?? 0);
+  const idleEl = document.querySelector('#idle-counter');
+  idleEl.textContent = idleSec < 2 ? 'Just now (0s)' : `${idleSec}s ago`;
+  idleEl.style.color = idleSec >= Number(status.idleThresholdSeconds ?? 120) ? '#ffd089' : '#5ee0a0';
+  document.querySelector('#server-work-state').textContent = `Server Mode: ${String(status.serverWorkState ?? 'unknown').replaceAll('_', ' ')}`;
+
+  const stats = status.stats ?? {};
+  document.querySelector('#stat-active').textContent = formatDuration(stats.activeSeconds ?? 0);
+  document.querySelector('#stat-idle').textContent = formatDuration(stats.idleSeconds ?? 0);
+  const prod = stats.productivityPercent;
+  document.querySelector('#stat-productivity').textContent = prod === null || prod === undefined ? '—' : `${prod}%`;
+  document.querySelector('#stat-productivity-bar').style.width = prod === null || prod === undefined ? '0%' : `${prod}%`;
+  document.querySelector('#stat-sync').textContent = `${stats.syncedCount ?? 0} synced · ${stats.pendingCount ?? 0} pending`;
+  document.querySelector('#stat-sync-sub').textContent = status.networkState === 'online' ? 'Connected to server' : 'Offline / queued safely';
+
   const update = status.update ?? { status: 'unavailable' };
   const updateStatus = document.querySelector('#update-status');
   const downloadUpdate = document.querySelector('#download-update');
@@ -36,12 +86,13 @@ function render(status) {
   downloadUpdate.disabled = update.status !== 'available';
   installUpdate.hidden = update.status !== 'downloaded';
   installUpdate.disabled = update.status !== 'downloaded' || status.sessionBound || status.tracking;
+
   const pill = document.querySelector('#state-pill');
-  pill.textContent = status.suspended ? 'System unavailable'
+  pill.textContent = status.suspended ? 'System suspended'
     : status.screenLocked ? 'Screen locked'
-      : status.tracking ? status.state === 'idle' ? 'No input observed' : 'Input observed'
-        : status.networkState === 'offline' ? 'Offline / bounded' : 'Paused';
-  pill.className = status.tracking ? 'pill active' : 'pill';
+      : status.tracking ? (status.state === 'idle' ? 'Idle (No input)' : 'Active (Input observed)')
+        : status.networkState === 'offline' ? 'Offline / paused' : 'Paused';
+  pill.className = status.tracking ? (status.state === 'idle' ? 'pill idle' : 'pill active') : 'pill';
 
   const tbody = document.querySelector('#intervals');
   tbody.replaceChildren();
@@ -52,9 +103,10 @@ function render(status) {
   }
   for (const item of status.recentIntervals) {
     const row = tbody.insertRow();
-    const state = item.state === 'active' ? 'Input observed' : 'No input observed';
-    const duration = item.duration_seconds === null ? 'In progress' : `${item.duration_seconds} sec`;
-    for (const value of [state, item.started_at_utc, duration, item.sync_state === 'synced' ? 'Acknowledged' : 'Pending']) {
+    const state = item.state === 'active' ? 'Active (Input)' : 'Idle (No input)';
+    const duration = item.duration_seconds === null ? 'In progress' : `${item.duration_seconds}s`;
+    const startedLabel = formatLocalTime(item.started_at_utc) ?? item.started_at_utc;
+    for (const value of [state, startedLabel, duration, item.sync_state === 'synced' ? 'Synced' : 'Pending']) {
       row.insertCell().textContent = String(value);
     }
   }
@@ -69,6 +121,14 @@ async function run(action) {
   }
 }
 
+document.querySelector('#apply-link-btn').addEventListener('click', async () => {
+  await run(async () => {
+    const next = await window.workModeDesktop.applyLink(portalLinkInput.value);
+    portalLinkInput.value = '';
+    return next;
+  });
+});
+document.querySelector('#sync-now').addEventListener('click', () => run(() => window.workModeDesktop.syncNow()));
 document.querySelector('#pause-collection').addEventListener('click', () => run(() => window.workModeDesktop.setPaused(!currentStatus?.collectionPaused)));
 document.querySelector('#revoke-device').addEventListener('click', () => {
   if (window.confirm('Revoke this desktop credential? Local history will be preserved.')) run(() => window.workModeDesktop.revoke());
@@ -76,6 +136,7 @@ document.querySelector('#revoke-device').addEventListener('click', () => {
 document.querySelector('#save-settings').addEventListener('click', () => run(() => window.workModeDesktop.setSettings({
   idleThresholdSeconds: document.querySelector('#idle-threshold').value,
   sampleIntervalSeconds: document.querySelector('#sample-interval').value,
+  ...(apiUrlInput ? { apiBaseUrl: apiUrlInput.value } : {}),
 })));
 document.querySelector('#check-updates').addEventListener('click', () => run(() => window.workModeDesktop.checkForUpdates()));
 document.querySelector('#download-update').addEventListener('click', () => run(() => window.workModeDesktop.downloadUpdate()));

@@ -284,6 +284,11 @@ class EmployeeFoundationTest extends TestCase
                 && ! str_contains($body, 'password=');
         });
 
+        $this->getJson('/api/v1/employee-invitations?status=pending')
+            ->assertOk()
+            ->assertJsonPath('data.0.id', $invitation->getKey())
+            ->assertJsonPath('data.0.recipient_email', strtolower($payload['official_email']));
+
         $this->postJson('/api/v1/employee-invitations/'.$invitation->getKey().'/reissue')
             ->assertCreated()
             ->assertJsonMissingPath('data.token');

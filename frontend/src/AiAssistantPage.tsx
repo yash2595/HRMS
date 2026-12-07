@@ -2,6 +2,8 @@ import { useState, type FormEvent } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { api, ApiError } from './api';
 import { assistantFeatures, assistantRequest, type AssistantFeature, type AssistantFormValues } from './aiAssistant';
+import { cleanRecordFields, formatEnumText, formatFieldLabel } from './format';
+
 type Capability = { available: boolean; reason?: string };
 type Capabilities = { runtime_configured: boolean; model: string; features: Record<AssistantFeature, Capability> };
 type AssistantResponse = { data: Record<string, unknown> };
@@ -18,6 +20,104 @@ function errorMessage(error: unknown): string {
   if (error instanceof ApiError && error.status === 422) return 'Check the entered values and try again.';
   if (error instanceof ApiError && error.status === 409) return 'This feature is unavailable until its trusted data source is configured.';
   return 'The assistant could not complete the request. No business record was changed.';
+}
+
+function AssistantResultView({ payload }: { payload: Record<string, unknown> }) {
+  const feature = String(payload.feature ?? '');
+  const status = typeof payload.status === 'string' ? payload.status : '';
+
+  if (feature === 'tcr_draft') {
+    return <div className="ai-result" aria-live="polite">
+      <h3>Suggestion — review before use</h3>
+      {payload.message ? <p>{String(payload.message)}</p> : null}
+      {payload.description ? <p>{String(payload.description)}</p> : null}
+      {Array.isArray(payload.source_references) && payload.source_references.length > 0 && (
+        <p className="status">Based on {payload.source_references.length} recorded work summary {payload.source_references.length === 1 ? 'entry' : 'entries'}.</p>
+      )}
+    </div>;
+  }
+
+  if (feature === 'policy_question') {
+    const citations = Array.isArray(payload.citations) ? payload.citations as Array<Record<string, unknown>> : [];
+    return <div className="ai-result" aria-live="polite">
+      <h3>Suggestion — review before use</h3>
+      {status === 'insufficient_evidence' && <p className="status">Insufficient policy evidence for a complete answer.</p>}
+      {payload.answer ? <p>{String(payload.answer)}</p> : null}
+      {citations.length > 0 && (
+        <div className="dashboard-group">
+          <h4>Policy citations</h4>
+          <ul>{citations.map((cite, idx) => (
+            <li key={String(cite.policy_id ?? idx)}>
+              <strong>{String(cite.title ?? formatFieldLabel(String(cite.policy_type ?? 'Policy')))}</strong>
+              <span>Version {String(cite.version ?? '—')}</span>
+            </li>
+          ))}</ul>
+        </div>
+      )}
+    </div>;
+  }
+
+  if (feature === 'document_extract') {
+    const extraction = payload.extraction && typeof payload.extraction === 'object' ? payload.extraction as Record<string, unknown> : {};
+    const fields = cleanRecordFields(extraction);
+    return <div className="ai-result" aria-live="polite">
+      <h3>Extracted facts — review before use</h3>
+      <dl className="dashboard-metrics">
+        {fields.map(([label, val]) => (
+          <div className="dashboard-metric" key={label}><dt>{label}</dt><dd>{val}</dd></div>
+        ))}
+      </dl>
+    </div>;
+  }
+
+  if (feature === 'meeting_assist') {
+    const actionItems = Array.isArray(payload.action_items) ? payload.action_items.map(String) : [];
+    return <div className="ai-result" aria-live="polite">
+      <h3>Meeting summary draft — review before use</h3>
+      {payload.summary ? <p>{String(payload.summary)}</p> : null}
+      {actionItems.length > 0 && (
+        <div className="dashboard-group">
+          <h4>Action items</h4>
+          <ul>{actionItems.map((item, idx) => <li key={idx}><span>{item}</span></li>)}</ul>
+        </div>
+      )}
+    </div>;
+  }
+
+  if (feature === 'finance_insights') {
+    const insights = Array.isArray(payload.insights) ? payload.insights as Array<Record<string, unknown>> : [];
+    const metrics = payload.metrics && typeof payload.metrics === 'object' ? payload.metrics as Record<string, unknown> : {};
+    return <div className="ai-result" aria-live="polite">
+      <h3>Project finance insights — review before use</h3>
+      {insights.length > 0 && (
+        <ul>{insights.map((ins, idx) => (
+          <li key={idx}>
+            <strong>{String(ins.message ?? '')}</strong>
+            {Array.isArray(ins.metric_keys) && ins.metric_keys.length > 0 && (
+              <span> ({ins.metric_keys.map((k) => formatFieldLabel(String(k))).join(', ')})</span>
+            )}
+          </li>
+        ))}</ul>
+      )}
+      {Object.keys(metrics).length > 0 && (
+        <dl className="dashboard-metrics">
+          {cleanRecordFields(metrics).map(([label, val]) => (
+            <div className="dashboard-metric" key={label}><dt>{label}</dt><dd>{val}</dd></div>
+          ))}
+        </dl>
+      )}
+    </div>;
+  }
+
+  return <div className="ai-result" aria-live="polite">
+    <h3>Suggestion — review before use</h3>
+    {status && <p className="status">{formatEnumText(status)}</p>}
+    <dl className="dashboard-metrics">
+      {cleanRecordFields(payload).map(([label, val]) => (
+        <div className="dashboard-metric" key={label}><dt>{label}</dt><dd>{val}</dd></div>
+      ))}
+    </dl>
+  </div>;
 }
 
 export function AiAssistantPage() {
@@ -82,7 +182,7 @@ export function AiAssistantPage() {
             <label>To (optional)<input type="date" value={values.to} onChange={(event) => setValues({ ...values, to: event.target.value })} /></label></div>
         </>}
         {assist.isError && <p className="form-error" role="alert">{errorMessage(assist.error)}</p>}
-        {assist.data && <div className="ai-result" aria-live="polite"><h3>Suggestion — review before use</h3><pre>{JSON.stringify(assist.data.data, null, 2)}</pre></div>}
+        {assist.data && <AssistantResultView payload={assist.data.data} />}
         <div className="ai-actions"><button className="primary-button" type="submit" disabled={!capabilities.data.runtime_configured || assist.isPending || !selected.available}>
           {assist.isPending ? 'Preparing suggestion…' : 'Generate suggestion'}
         </button><span>AI cannot approve, submit or update HRMS records.</span></div>

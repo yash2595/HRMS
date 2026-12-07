@@ -53,7 +53,13 @@ export type OnboardingStatus = {
 export type ApiValidationErrors = Record<string, string[]>;
 
 export class ApiError extends Error {
-  constructor(public status: number, message: string, public code?: string, public errors?: ApiValidationErrors) { super(message); }
+  constructor(
+    public status: number,
+    message: string,
+    public code?: string,
+    public errors?: ApiValidationErrors,
+    public data?: Record<string, unknown>,
+  ) { super(message); }
 }
 
 function readValidationErrors(payload: unknown): ApiValidationErrors | undefined {
@@ -93,7 +99,9 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
       ? payload.message : `Request failed (${response.status}).`;
     const code = payload && typeof payload === 'object' && 'code' in payload && typeof payload.code === 'string'
       ? payload.code : undefined;
-    throw new ApiError(response.status, message, code, readValidationErrors(payload));
+    const errorData = payload && typeof payload === 'object' && 'data' in payload && payload.data && typeof payload.data === 'object' && !Array.isArray(payload.data)
+      ? payload.data as Record<string, unknown> : undefined;
+    throw new ApiError(response.status, message, code, readValidationErrors(payload), errorData);
   }
   return payload as T;
 }
@@ -111,7 +119,9 @@ export async function apiBlob(path: string): Promise<Blob> {
       ? payload.message : `Request failed (${response.status}).`;
     const code = payload && typeof payload === 'object' && 'code' in payload && typeof payload.code === 'string'
       ? payload.code : undefined;
-    throw new ApiError(response.status, message, code, readValidationErrors(payload));
+    const errorData = payload && typeof payload === 'object' && 'data' in payload && payload.data && typeof payload.data === 'object' && !Array.isArray(payload.data)
+      ? payload.data as Record<string, unknown> : undefined;
+    throw new ApiError(response.status, message, code, readValidationErrors(payload), errorData);
   }
   return response.blob();
 }

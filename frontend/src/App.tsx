@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, NavLink, Route, Routes, useNavigate } from 'react-router-dom';
 import {
@@ -7,6 +7,8 @@ import {
   switchWorkspace, verifyMfa, type AuthenticationResponse, type CurrentUser, type DesktopHandoff,
 } from './api';
 import { captureLoginLocation, LocationCaptureError, signInWithLocationFallback } from './auth';
+import { BrandLogoSvg, PortalIcon, type PortalIconName } from './charts';
+import { initialsFromName } from './format';
 const OnboardingWorkflow = lazy(() => import('./OnboardingWorkflow').then((module) => ({ default: module.OnboardingWorkflow })));
 const EmployeeWorkspaceDashboard = lazy(() => import('./EmployeeWorkspace').then((module) => ({ default: module.EmployeeWorkspaceDashboard })));
 const EmployeeWorkspacePage = lazy(() => import('./EmployeeWorkspacePages').then((module) => ({ default: module.EmployeeWorkspacePage })));
@@ -15,71 +17,108 @@ const RoleWorkspaceDashboard = lazy(() => import('./RoleWorkspacePages').then((m
 const RoleWorkspacePage = lazy(() => import('./RoleWorkspacePages').then((module) => ({ default: module.RoleWorkspacePage })));
 const InitialOrganizationSetup = lazy(() => import('./RoleWorkspacePages').then((module) => ({ default: module.InitialOrganizationSetup })));
 import { onboardingDashboardAllowed } from './onboarding';
-import { backgrounds, defaultTheme, glass, loadTheme, saveTheme, type ThemeChoice } from './theme';
+import { backgrounds, defaultTheme, glass, isFlatDarkTheme, loadTheme, saveTheme, type ThemeChoice } from './theme';
 import { canSwitchWorkspace, roleFromWorkspace, type Role } from './workspace';
 
-type NavItem = { label: string; path: string; icon: string; endpoint?: string };
+type NavItem = { label: string; path: string; icon: PortalIconName; endpoint?: string; group?: string };
 
 const navigation: Record<Role, NavItem[]> = {
   Employee: [
-    { label: 'Dashboard', path: '/', icon: '⌂' }, { label: 'Attendance', path: '/attendance', icon: '▦' },
-    { label: 'Tasks', path: '/tasks', icon: '◇' }, { label: 'Meetings', path: '/meetings', icon: '♧' },
-    { label: 'Leave', path: '/leave', icon: '◒' }, { label: 'WFH', path: '/wfh', icon: '⌂' }, { label: 'Overtime', path: '/overtime', icon: '◷' },
-    { label: 'On Duty', path: '/on-duty', icon: '▣' }, { label: 'Work Summary', path: '/work-summary', icon: '▥' },
-    { label: 'TCR', path: '/tcr', icon: '▤' }, { label: 'Notifications', path: '/notifications', icon: '♢', endpoint: '/api/v1/notifications' },
-    { label: 'Policies & Notices', path: '/policies', icon: '▧' }, { label: 'Profile', path: '/profile', icon: '◎' },
-    { label: 'Assets', path: '/assets', icon: '▣' }, { label: 'Salary', path: '/salary', icon: '◉' },
-    { label: 'Calendar', path: '/leave-calendar', icon: '▦' }, { label: 'Security', path: '/security', icon: '⚿' },
-    { label: 'AI Assistant', path: '/assistant', icon: '✧' },
+    { label: 'Dashboard', path: '/', icon: 'home', group: 'Dashboard' },
+    { label: 'Attendance', path: '/attendance', icon: 'cal', group: 'Dashboard' },
+    { label: 'Tasks', path: '/tasks', icon: 'task', group: 'Dashboard' },
+    { label: 'Meetings', path: '/meetings', icon: 'vid', group: 'Work & Time' },
+    { label: 'Leave', path: '/leave', icon: 'plane', group: 'Work & Time' },
+    { label: 'WFH', path: '/wfh', icon: 'home', group: 'Work & Time' },
+    { label: 'Overtime', path: '/overtime', icon: 'clock', group: 'Work & Time' },
+    { label: 'On Duty', path: '/on-duty', icon: 'brief', group: 'Work & Time' },
+    { label: 'Work Summary', path: '/work-summary', icon: 'bars', group: 'Reporting' },
+    { label: 'TCR', path: '/tcr', icon: 'doc', group: 'Reporting' },
+    { label: 'Calendar', path: '/leave-calendar', icon: 'calok', group: 'Reporting' },
+    { label: 'Notifications', path: '/notifications', icon: 'bell', endpoint: '/api/v1/notifications', group: 'Workspace' },
+    { label: 'Policies & Notices', path: '/policies', icon: 'book', group: 'Workspace' },
+    { label: 'Assets', path: '/assets', icon: 'box', group: 'Workspace' },
+    { label: 'Salary', path: '/salary', icon: 'coins', group: 'Workspace' },
+    { label: 'Profile', path: '/profile', icon: 'usr', group: 'Account' },
+    { label: 'Security', path: '/security', icon: 'lock', group: 'Account' },
+    { label: 'AI Assistant', path: '/assistant', icon: 'sparkle', group: 'Account' },
   ],
   'Team Leader': [
-    { label: 'Dashboard', path: '/', icon: '⌂' }, { label: 'My Team', path: '/team', icon: '♧' },
-    { label: 'Assignments', path: '/assignments', icon: '▣' }, { label: 'Attendance', path: '/attendance', icon: '▦' },
-    { label: 'Tasks', path: '/tasks', icon: '◇' }, { label: 'Work Summaries', path: '/work-summary', icon: '▥' },
-    { label: 'TCR Review', path: '/tcr', icon: '▤' }, { label: 'Approvals', path: '/approvals', icon: '✓', endpoint: '/api/v1/approvals' },
-    { label: 'Meetings', path: '/meetings', icon: '♧' }, { label: 'Performance', path: '/performance', icon: '◈' },
-    { label: 'Notifications', path: '/notifications', icon: '♢', endpoint: '/api/v1/notifications' },
-    { label: 'AI Assistant', path: '/assistant', icon: '✧' },
+    { label: 'Dashboard', path: '/', icon: 'home', group: 'Dashboard' },
+    { label: 'My Team', path: '/team', icon: 'users', group: 'Dashboard' },
+    { label: 'Assignments', path: '/assignments', icon: 'layers', group: 'Dashboard' },
+    { label: 'Attendance', path: '/attendance', icon: 'cal', group: 'Operations' },
+    { label: 'Tasks', path: '/tasks', icon: 'task', group: 'Operations' },
+    { label: 'Work Summaries', path: '/work-summary', icon: 'bars', group: 'Operations' },
+    { label: 'TCR Review', path: '/tcr', icon: 'doc', group: 'Operations' },
+    { label: 'Approvals', path: '/approvals', icon: 'ok', endpoint: '/api/v1/approvals', group: 'Reviews' },
+    { label: 'Meetings', path: '/meetings', icon: 'vid', group: 'Reviews' },
+    { label: 'Performance', path: '/performance', icon: 'trend', group: 'Reviews' },
+    { label: 'Notifications', path: '/notifications', icon: 'bell', endpoint: '/api/v1/notifications', group: 'Workspace' },
+    { label: 'AI Assistant', path: '/assistant', icon: 'sparkle', group: 'Workspace' },
   ],
   Manager: [
-    { label: 'Dashboard', path: '/', icon: '⌂' }, { label: 'My Team', path: '/team', icon: '♧' },
-    { label: 'Projects', path: '/projects', icon: '▣' }, { label: 'Tasks', path: '/tasks', icon: '◇' },
-    { label: 'Attendance', path: '/attendance', icon: '▦' }, { label: 'Work Summaries', path: '/work-summary', icon: '▥' },
-    { label: 'Finance', path: '/finance', icon: '◉' }, { label: 'Approvals', path: '/approvals', icon: '✓', endpoint: '/api/v1/approvals' },
-    { label: 'Leave', path: '/leave', icon: '◒' }, { label: 'Meetings', path: '/meetings', icon: '♧' },
-    { label: 'Performance', path: '/performance', icon: '◈' }, { label: 'WFH', path: '/wfh', icon: '⌂' },
-    { label: 'Overtime', path: '/overtime', icon: '◷' }, { label: 'On Duty', path: '/on-duty', icon: '▣' },
-    { label: 'TCR Review', path: '/tcr', icon: '▤' }, { label: 'Notifications', path: '/notifications', icon: '♢', endpoint: '/api/v1/notifications' },
-    { label: 'AI Assistant', path: '/assistant', icon: '✧' },
+    { label: 'Dashboard', path: '/', icon: 'home', group: 'Dashboard' },
+    { label: 'My Team', path: '/team', icon: 'users', group: 'Dashboard' },
+    { label: 'Projects', path: '/projects', icon: 'layers', group: 'Dashboard' },
+    { label: 'Tasks', path: '/tasks', icon: 'task', group: 'Operations' },
+    { label: 'Attendance', path: '/attendance', icon: 'cal', group: 'Operations' },
+    { label: 'Work Summaries', path: '/work-summary', icon: 'bars', group: 'Operations' },
+    { label: 'TCR Review', path: '/tcr', icon: 'doc', group: 'Operations' },
+    { label: 'Finance', path: '/finance', icon: 'coins', group: 'Management' },
+    { label: 'Approvals', path: '/approvals', icon: 'ok', endpoint: '/api/v1/approvals', group: 'Management' },
+    { label: 'Leave', path: '/leave', icon: 'umbrella', group: 'Management' },
+    { label: 'WFH', path: '/wfh', icon: 'home', group: 'Requests' },
+    { label: 'Overtime', path: '/overtime', icon: 'clock', group: 'Requests' },
+    { label: 'On Duty', path: '/on-duty', icon: 'brief', group: 'Requests' },
+    { label: 'Meetings', path: '/meetings', icon: 'vid', group: 'Insights' },
+    { label: 'Performance', path: '/performance', icon: 'trophy', group: 'Insights' },
+    { label: 'Notifications', path: '/notifications', icon: 'bell', endpoint: '/api/v1/notifications', group: 'Workspace' },
+    { label: 'AI Assistant', path: '/assistant', icon: 'sparkle', group: 'Workspace' },
   ],
   HR: [
-    { label: 'Dashboard', path: '/', icon: '⌂' }, { label: 'Employees', path: '/employees', icon: '♧' },
-    { label: 'Onboarding', path: '/onboarding', icon: '⊕' }, { label: 'Attendance & TCR', path: '/attendance', icon: '▦' },
-    { label: 'Leave Management', path: '/leave', icon: '◒' }, { label: 'Performance', path: '/performance', icon: '◈' },
-    { label: 'Salary & Incentives', path: '/salary', icon: '◉' }, { label: 'Assets', path: '/assets', icon: '▣' },
-    { label: 'Employee Exit', path: '/exit', icon: '↗' }, { label: 'Bulk Import', path: '/import', icon: '⇧' },
-    { label: 'Directory', path: '/directory', icon: '▧' }, { label: 'Policies', path: '/policies', icon: '▥' },
-    { label: 'Reports', path: '/reports', icon: '▤' }, { label: 'Notifications', path: '/notifications', icon: '♢', endpoint: '/api/v1/notifications' },
-    { label: 'Notices', path: '/notices', icon: '▧' }, { label: 'Import', path: '/import', icon: '⇧' },
-    { label: 'AI Assistant', path: '/assistant', icon: '✧' },
+    { label: 'Dashboard', path: '/', icon: 'home', group: 'Overview' },
+    { label: 'Employees', path: '/employees', icon: 'users', group: 'People' },
+    { label: 'Onboarding', path: '/onboarding', icon: 'uadd', group: 'People' },
+    { label: 'Directory', path: '/directory', icon: 'book', group: 'People' },
+    { label: 'Attendance & TCR', path: '/attendance', icon: 'cal', group: 'Operations' },
+    { label: 'Leave Management', path: '/leave', icon: 'calok', group: 'Operations' },
+    { label: 'Performance', path: '/performance', icon: 'bars', group: 'Operations' },
+    { label: 'Salary & Incentives', path: '/salary', icon: 'coins', group: 'Operations' },
+    { label: 'Assets', path: '/assets', icon: 'box', group: 'Operations' },
+    { label: 'Employee Exit', path: '/exit', icon: 'exit', group: 'Lifecycle' },
+    { label: 'Bulk Import', path: '/import', icon: 'cloud', group: 'Lifecycle' },
+    { label: 'Policies', path: '/policies', icon: 'doc', group: 'Governance' },
+    { label: 'Notices', path: '/notices', icon: 'mega', group: 'Governance' },
+    { label: 'Reports', path: '/reports', icon: 'trend', group: 'Governance' },
+    { label: 'Notifications', path: '/notifications', icon: 'bell', endpoint: '/api/v1/notifications', group: 'Workspace' },
+    { label: 'AI Assistant', path: '/assistant', icon: 'sparkle', group: 'Workspace' },
   ],
   Admin: [
-    { label: 'Dashboard', path: '/', icon: '⌂' }, { label: 'Employees', path: '/employees', icon: '♧' },
-    { label: 'Organization', path: '/organization', icon: '▣' }, { label: 'Offices', path: '/offices', icon: '▥' },
-    { label: 'Devices', path: '/devices', icon: '▤' }, { label: 'Permissions', path: '/permissions', icon: '◇' },
-    { label: 'Reports', path: '/reports', icon: '◈' }, { label: 'Settings', path: '/settings', icon: '⚙' },
-    { label: 'Shifts', path: '/shifts', icon: '◷' }, { label: 'Automation', path: '/automations', icon: '⚙' },
-    { label: 'Notifications', path: '/notifications', icon: '♢', endpoint: '/api/v1/notifications' },
-    { label: 'AI Assistant', path: '/assistant', icon: '✧' },
+    { label: 'Dashboard', path: '/', icon: 'home', group: 'Overview' },
+    { label: 'Employees', path: '/employees', icon: 'users', group: 'Directory' },
+    { label: 'Organization', path: '/organization', icon: 'layers', group: 'Directory' },
+    { label: 'Offices', path: '/offices', icon: 'building', group: 'Infrastructure' },
+    { label: 'Devices', path: '/devices', icon: 'mon', group: 'Infrastructure' },
+    { label: 'Shifts', path: '/shifts', icon: 'clock', group: 'Infrastructure' },
+    { label: 'Permissions', path: '/permissions', icon: 'shield', group: 'Governance' },
+    { label: 'Policies & Video', path: '/policies', icon: 'vid', group: 'Governance' },
+    { label: 'Reports', path: '/reports', icon: 'bars', group: 'Insights' },
+    { label: 'Automation', path: '/automations', icon: 'bolt', group: 'System' },
+    { label: 'Settings', path: '/settings', icon: 'gear', group: 'System' },
+    { label: 'Notifications', path: '/notifications', icon: 'bell', endpoint: '/api/v1/notifications', group: 'System' },
+    { label: 'AI Assistant', path: '/assistant', icon: 'sparkle', group: 'System' },
   ],
 };
 
 function themeStyles(theme: ThemeChoice): CSSProperties {
   const b = backgrounds[theme.background] ?? backgrounds[defaultTheme.background];
   const g = glass[theme.glass] ?? glass[defaultTheme.glass];
+  const lightClear = Boolean(b.light && g.name === 'Clear');
   return {
     '--b1': b.base, '--b2': b.wash, '--gl': b.glow, '--a': b.accent, '--sb': b.sidebar,
-    '--cd': g.card, '--pn': g.panel, '--ink': g.ink, '--mu': g.muted, '--ln': g.line,
+    '--cd': g.card, '--pn': g.panel, '--ink': lightClear ? '#1c2a25' : g.ink, '--mu': lightClear ? 'rgba(28,42,37,.66)' : g.muted,
+    '--ln': g.line, '--ch': g.chip, '--tk': g.track,
   } as CSSProperties;
 }
 
@@ -92,7 +131,7 @@ function Empty({ label }: { label: string }) {
 }
 
 function Dashboard({ user, role, unread }: { user: CurrentUser; role: Role; unread?: number }) {
-  if (role === 'Employee') return <EmployeeWorkspaceDashboard />;
+  if (role === 'Employee') return <EmployeeWorkspaceDashboard name={user.name} unread={unread} />;
   return <RoleWorkspaceDashboard role={role} name={user.name.split(' ')[0]} unread={unread} />;
 }
 
@@ -309,7 +348,16 @@ function DesktopHandoffNotice({ handoff, onRefresh, onHandoffReady, refreshing, 
   const [pairingMessage, setPairingMessage] = useState('');
   const [pairingError, setPairingError] = useState('');
   const [creatingEnrollment, setCreatingEnrollment] = useState(false);
+  const [copiedUrl, setCopiedUrl] = useState('');
   const desktopDownloadUrl = safeDesktopDownloadUrl(import.meta.env.VITE_EEV_DESKTOP_DOWNLOAD_URL);
+  const copyLink = async (value: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedUrl(`${label} copied — paste into the EEV Desktop Companion window if Windows does not open automatically.`);
+    } catch {
+      setCopiedUrl(`Copy this link into EEV Desktop Companion: ${value}`);
+    }
+  };
 
   useEffect(() => {
     if (!enrollment) return;
@@ -364,11 +412,13 @@ function DesktopHandoffNotice({ handoff, onRefresh, onHandoffReady, refreshing, 
         if (!pairUrl || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) throw new Error('Invalid enrollment response.');
         setEnrollment({ clientDeviceUuid, expiresAt, launchUrl: pairUrl });
         setPairingMessage('Choose Pair this desktop below. Windows may ask permission to open EEV Workforce.');
-      } catch {
-        setPairingError('A secure pairing request could not be created. Check account eligibility and try again.');
+      } catch (failure) {
+        setPairingError(failure instanceof ApiError && failure.status === 426
+          ? 'Desktop companion pairing requires an HTTPS connection.'
+          : 'A secure pairing request could not be created. Check account eligibility and try again.');
       } finally { setCreatingEnrollment(false); }
     }}>{creatingEnrollment ? 'Preparing pairing…' : 'Pair this desktop'}</button>}
-    {enrollment && <div className="desktop-actions"><a className="desktop-launch" href={enrollment.launchUrl}>Pair this desktop</a><small>The one-time pairing link expires shortly. No code is shown or saved in browser storage.</small></div>}
+    {enrollment && <div className="desktop-actions"><a className="desktop-launch" href={enrollment.launchUrl}>Pair this desktop</a><button type="button" onClick={() => void copyLink(enrollment.launchUrl, 'Pairing link')}>Copy pairing link</button><small>The one-time pairing link expires shortly. No code is saved in browser storage.</small></div>}
     {pairingMessage && <p role="status">{pairingMessage}</p>}
     {pairingError && <p className="inline-error" role="alert">{pairingError}</p>}
     {handoff.status === 'not_paired' && desktopDownloadUrl && <a className="desktop-launch" href={desktopDownloadUrl} target="_blank" rel="noopener noreferrer">Download EEV Workforce Windows installer</a>}
@@ -378,7 +428,8 @@ function DesktopHandoffNotice({ handoff, onRefresh, onHandoffReady, refreshing, 
         <option value="">Select device</option>{handoff.devices?.map((device) => <option value={device.id} key={device.id}>{device.name}</option>)}
       </select><button type="button" disabled={refreshing || !deviceId} onClick={() => onRefresh(Number(deviceId))}>Prepare handoff</button>
     </div>}
-    {launchUrl && <a className="desktop-launch" href={launchUrl}>Open desktop companion</a>}
+    {launchUrl && <div className="desktop-actions"><a className="desktop-launch" href={launchUrl}>Open desktop companion</a><button type="button" onClick={() => void copyLink(launchUrl, 'Session link')}>Copy session link</button></div>}
+    {copiedUrl && <p role="status">{copiedUrl}</p>}
     {handoff.status !== 'device_selection_required' && <button type="button" className="text-button" disabled={refreshing} onClick={() => onRefresh()}>{refreshing ? 'Checking…' : 'Check desktop availability'}</button>}
     {handoff.status === 'launch_ready' && <small>If Windows has no registered companion, nothing is claimed as connected; continue in the browser or contact IT.</small>}
   </section>;
@@ -392,6 +443,9 @@ export function App() {
   const [logoutError, setLogoutError] = useState(''); const [authNotice, setAuthNotice] = useState('');
   const [desktopHandoff, setDesktopHandoff] = useState<DesktopHandoff | null>(null);
   const [desktopShutdownUrl, setDesktopShutdownUrl] = useState<string | null>(null);
+  const [searchTerm, setSearchTerm] = useState('');
+  const [searchOpen, setSearchOpen] = useState(false);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const userQuery = useQuery({ queryKey: ['me'], queryFn: currentUser, staleTime: 0 });
   const user = userQuery.data; const workspace = user?.active_workspace ?? null;
   const role = roleFromWorkspace(workspace); const items = role ? navigation[role] : [];
@@ -400,10 +454,55 @@ export function App() {
   const accessQuery = useQuery({
     queryKey: ['portal-access', user?.id, workspace?.id],
     queryFn: () => api<{ data: { unread: number } }>('/api/v1/notifications/counts'),
-    enabled: Boolean(user && !user.initial_setup_required && role && onboardingAllowed), staleTime: 0,
+    enabled: Boolean(user && !user.initial_setup_required && role && onboardingAllowed),
+    staleTime: 0,
+    refetchInterval: 15_000,
+  });
+  const desktopPresenceQuery = useQuery({
+    queryKey: ['topbar-desktop-presence', user?.id, workspace?.id],
+    queryFn: () => api<{ data?: { connection_state?: string; work_state?: string; today_productivity_percent?: number | null }[] }>('/api/v1/desktop/presence?per_page=5'),
+    enabled: Boolean(user && !user.initial_setup_required && role === 'Employee' && onboardingAllowed),
+    refetchInterval: (q) => (q.state.error instanceof ApiError && q.state.error.status === 426 ? false : 15_000),
+    retry: false,
   });
   const style = useMemo(() => themeStyles(theme), [theme]);
+  const flatDark = useMemo(() => isFlatDarkTheme(theme), [theme]);
   useEffect(() => { saveTheme(theme); }, [theme]);
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        searchInputRef.current?.focus();
+        setSearchOpen(true);
+      } else if (event.key === 'Escape') {
+        setSearchOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+  useEffect(() => {
+    if (!user || user.initial_setup_required || !role || !onboardingAllowed) return;
+    const isSecureOrLoopback = window.location.protocol === 'https:'
+      || ['127.0.0.1', 'localhost', '::1'].includes(window.location.hostname);
+    if (!isSecureOrLoopback) return;
+    let active = true;
+    let timer = 0;
+    const sendPulse = async () => {
+      if (!active) return;
+      let nextMs = 60_000;
+      try {
+        const res = await api<{ data?: { next_pulse_after_seconds?: number } }>('/api/v1/desktop/session-pulse', { method: 'POST', body: '{}' });
+        const sec = Number(res.data?.next_pulse_after_seconds ?? 60);
+        if (Number.isFinite(sec) && sec >= 15 && sec <= 300) nextMs = sec * 1000;
+      } catch (failure) {
+        if (failure instanceof ApiError && (failure.status === 401 || failure.status === 426)) return;
+      }
+      if (active) timer = window.setTimeout(() => { void sendPulse(); }, nextMs);
+    };
+    timer = window.setTimeout(() => { void sendPulse(); }, 30_000);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [user, role, onboardingAllowed]);
   useEffect(() => {
     const expired = () => {
       const hadVerifiedSession = Boolean(queryClient.getQueryData(['me']));
@@ -510,32 +609,225 @@ export function App() {
     </AuthPanel></div>;
   }
 
-  return <div className={`app-shell role-${role.toLowerCase().replace(' ', '-')}`} style={style}>
+  const unreadCount = Number(accessQuery.data?.data.unread ?? 0);
+  const filteredNavItems = searchTerm.trim()
+    ? items.filter((item) => item.label.toLowerCase().includes(searchTerm.trim().toLowerCase()))
+    : [];
+  const livePresenceDevice = desktopPresenceQuery.data?.data?.[0];
+  const desktopOnline = livePresenceDevice?.connection_state === 'online';
+  const desktopStatusLabel = desktopOnline
+    ? (livePresenceDevice?.work_state === 'system_active'
+      ? `Online · Active${livePresenceDevice.today_productivity_percent != null ? ` (${livePresenceDevice.today_productivity_percent}%)` : ''}`
+      : livePresenceDevice?.work_state === 'system_idle'
+        ? 'Online · Idle'
+        : `Online · ${String(livePresenceDevice?.work_state ?? 'Ready').replaceAll('_', ' ')}`)
+    : desktopHandoff?.status === 'launch_ready'
+      ? 'Ready / Synced'
+      : desktopHandoff?.status === 'device_selection_required'
+        ? 'Select Device'
+        : desktopHandoff?.status === 'not_paired'
+          ? 'Not Paired'
+          : 'Portal Active';
+
+  return <div className={`app-shell role-${role.toLowerCase().replace(' ', '-')} ${flatDark ? 'flat' : ''}`} style={style}>
     <button className="mobile-menu" aria-label="Open navigation" aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)}>☰</button>
-    <aside className={`sidebar ${menuOpen ? 'open' : ''}`}><div className="brand"><span className="brand-mark">E</span><span><strong>EEV</strong><small>Workforce Portal</small></span></div>
-      <div className="sidebar-caption">{role} workspace</div>
-      <nav aria-label="Main navigation">{items.map((item) => <NavLink key={item.path} to={item.path} end={item.path === '/'} onClick={() => setMenuOpen(false)}
-        className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}><span className="nav-icon" aria-hidden="true">{item.icon}</span>{item.label}</NavLink>)}</nav>
-      <div className="sidebar-footer"><span className="avatar">{user.name.slice(0, 2).toUpperCase()}</span><span><strong>{user.name}</strong><small>{user.employee?.employee_number ?? role}</small></span></div>
+    <aside className={`sidebar ${menuOpen ? 'open' : ''}`}>
+      <div className="brand">
+        <span className="brand-mark"><BrandLogoSvg size={38} /></span>
+        <span><strong>EEV</strong><small>Workforce Management Portal</small></span>
+      </div>
+      {canSwitchWorkspace(user.workspaces) ? (
+        <div className="ws">
+          <span className="ic" style={{ background: 'rgba(255,255,255,.12)', color: '#fff' }}><PortalIcon name="users" size={18} /></span>
+          <div style={{ minWidth: 0 }}>
+            <b>{role}</b>
+            <small>{workspace?.name ?? 'Active Workspace'}</small>
+          </div>
+          <span style={{ marginLeft: 'auto', opacity: 0.75 }} aria-hidden="true">&#9662;</span>
+          <select
+            aria-label="Workspace selector"
+            value={workspace?.id ?? ''}
+            disabled={changeWorkspace.isPending}
+            onChange={(event) => {
+              const id = Number(event.target.value);
+              if (Number.isFinite(id) && id > 0 && id !== workspace?.id) changeWorkspace.mutate(id);
+            }}
+          >
+            {user.workspaces.map((choice) => (
+              <option key={choice.id} value={choice.id}>{choice.name} workspace</option>
+            ))}
+          </select>
+        </div>
+      ) : (
+        <div className="sidebar-caption">{role} workspace</div>
+      )}
+      <nav aria-label="Main navigation">
+        {items.map((item, idx) => {
+          const showGroup = item.group && (idx === 0 || items[idx - 1]?.group !== item.group);
+          return (
+            <div key={item.path}>
+              {showGroup && <div className="sidebar-caption">{item.group}</div>}
+              <NavLink
+                to={item.path}
+                end={item.path === '/'}
+                onClick={() => setMenuOpen(false)}
+                className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
+              >
+                <span className="nav-icon" aria-hidden="true"><PortalIcon name={item.icon} size={18} /></span>
+                <span>{item.label}</span>
+                {item.path === '/notifications' && unreadCount > 0 && <em className="nav-badge">{unreadCount}</em>}
+              </NavLink>
+            </div>
+          );
+        })}
+      </nav>
+      {role === 'HR' && (
+        <Link className="hs" to="/policies" onClick={() => setMenuOpen(false)}>
+          <PortalIcon name="headset" size={18} />
+          <span>HR Policies &amp; Help</span>
+        </Link>
+      )}
+      <div className="sidebar-footer" style={role === 'HR' ? { marginTop: 10 } : { marginTop: 'auto' }}>
+        <span className="avatar pr">{initialsFromName(user.name)}</span>
+        <span style={{ minWidth: 0 }}>
+          <strong>{user.name}</strong>
+          <small>{user.employee?.employee_number ?? role}</small>
+        </span>
+      </div>
     </aside>
-    <div className="main-column"><header className="topbar"><div className="topbar-title"><strong>{role === 'HR' ? 'People & culture' : role === 'Admin' ? 'Organization control' : 'Workforce management'}</strong><small>EEV Workforce Portal</small></div>
-      <div className="topbar-actions">{canSwitchWorkspace(user.workspaces) && <div className="workspace-switcher">
-        <button className="icon-button workspace-switch-button" type="button" aria-label="Switch workspace" aria-haspopup="menu"
-          aria-expanded={workspaceMenuOpen} disabled={changeWorkspace.isPending} onClick={() => setWorkspaceMenuOpen(!workspaceMenuOpen)}>⇄</button>
-        {workspaceMenuOpen && <div className="workspace-switch-menu" role="menu" aria-label="Available workspaces">
-          {user.workspaces.map((choice) => <button type="button" role="menuitem" key={choice.id} aria-current={choice.id === workspace!.id ? 'true' : undefined}
-            disabled={changeWorkspace.isPending || choice.id === workspace!.id} onClick={() => changeWorkspace.mutate(choice.id)}>
-            <span aria-hidden="true">{choice.name === 'Manager' ? '▣' : choice.name === 'Team Leader' ? '◈' : '◉'}</span>{choice.name}
-          </button>)}
-        </div>}</div>}
-        <button className="icon-button" type="button" aria-label="Customize theme" onClick={() => setThemeOpen(true)}>◐</button>
-        <button className="signout-button" type="button" onClick={() => void signOut()}>Sign out</button></div></header>
+    <div className="main-column">
+      <header className="topbar">
+        {canSwitchWorkspace(user.workspaces) && (
+          <select
+            className="rs"
+            aria-label="Mobile workspace selector"
+            value={workspace?.id ?? ''}
+            disabled={changeWorkspace.isPending}
+            onChange={(event) => {
+              const id = Number(event.target.value);
+              if (Number.isFinite(id) && id > 0 && id !== workspace?.id) changeWorkspace.mutate(id);
+            }}
+          >
+            {user.workspaces.map((choice) => (
+              <option key={choice.id} value={choice.id}>{choice.name}</option>
+            ))}
+          </select>
+        )}
+        {role !== 'Employee' && (
+          <span className="tmx">
+            <PortalIcon name={role === 'HR' ? 'pin' : role === 'Admin' ? 'shield' : 'users'} size={15} />
+            <span>{role === 'HR' ? 'People & Culture' : role === 'Admin' ? 'Organization Control' : `${role} Scope`}</span>
+          </span>
+        )}
+        <div className="se-wrap">
+          <label className="se">
+            <span aria-hidden="true" style={{ opacity: 0.78 }}>⌕</span>
+            <input
+              ref={searchInputRef}
+              type="search"
+              value={searchTerm}
+              placeholder={role === 'HR' ? 'Search employees, onboarding, leaves, policies…' : role === 'Admin' ? 'Search employees, offices, devices, reports…' : 'Search projects, tasks, attendance, pages…'}
+              aria-label="Search portal"
+              onFocus={() => setSearchOpen(true)}
+              onBlur={() => window.setTimeout(() => setSearchOpen(false), 180)}
+              onChange={(event) => {
+                setSearchTerm(event.target.value);
+                setSearchOpen(true);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && filteredNavItems.length > 0) {
+                  event.preventDefault();
+                  navigate(filteredNavItems[0].path);
+                  setSearchTerm('');
+                  setSearchOpen(false);
+                }
+              }}
+            />
+            <kbd>Ctrl + K</kbd>
+          </label>
+          {searchOpen && filteredNavItems.length > 0 && (
+            <div className="se-results" role="listbox" aria-label="Quick navigation matches">
+              {filteredNavItems.slice(0, 8).map((match) => (
+                <button
+                  key={match.path}
+                  type="button"
+                  role="option"
+                  onMouseDown={(event) => {
+                    event.preventDefault();
+                    navigate(match.path);
+                    setSearchTerm('');
+                    setSearchOpen(false);
+                  }}
+                >
+                  <PortalIcon name={match.icon} size={16} />
+                  <span>{match.label}</span>
+                  <small>{match.path}</small>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+        {role === 'Employee' && (
+          <>
+            <span className="sx">
+              <span className="kt2" style={{ width: 28, height: 28 }}><PortalIcon name="mon" size={16} /></span>
+              <span>
+                Desktop Sync
+                <br />
+                <b style={{ color: desktopOnline || desktopHandoff?.status === 'launch_ready' ? '#5ee0a0' : '#f4f8f6' }}>{desktopStatusLabel}</b>
+              </span>
+            </span>
+            <span className="sx">
+              <span className="kt2" style={{ width: 28, height: 28 }}><PortalIcon name="pin" size={16} /></span>
+              <span>
+                Portal Status
+                <br />
+                <b style={{ color: '#5ee0a0' }}>✔ Verified Session</b>
+              </span>
+            </span>
+          </>
+        )}
+        <div className="topbar-actions">
+          {canSwitchWorkspace(user.workspaces) && (
+            <div className="workspace-switcher">
+              <button className="icon-button workspace-switch-button" type="button" aria-label="Switch workspace" aria-haspopup="menu"
+                aria-expanded={workspaceMenuOpen} disabled={changeWorkspace.isPending} onClick={() => setWorkspaceMenuOpen(!workspaceMenuOpen)}>⇄</button>
+              {workspaceMenuOpen && (
+                <div className="workspace-switch-menu" role="menu" aria-label="Available workspaces">
+                  {user.workspaces.map((choice) => (
+                    <button type="button" role="menuitem" key={choice.id} aria-current={choice.id === workspace!.id ? 'true' : undefined}
+                      disabled={changeWorkspace.isPending || choice.id === workspace!.id} onClick={() => changeWorkspace.mutate(choice.id)}>
+                      <span aria-hidden="true">{choice.name === 'Manager' ? '▣' : choice.name === 'Team Leader' ? '◈' : '◉'}</span>{choice.name}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+          <button className="ib" type="button" aria-label="Customize theme" title="Customize theme" onClick={() => setThemeOpen(true)}>◐</button>
+          <Link className="ib ai" to="/assistant" aria-label="AI Assistant" title="AI Assistant">
+            <PortalIcon name="sparkle" size={18} />
+          </Link>
+          <Link className="ib wh" to="/notifications" aria-label="Notifications" title="Notifications">
+            <PortalIcon name="bell" size={18} />
+            {unreadCount > 0 ? <span className="ib-badge">{unreadCount > 99 ? '99+' : unreadCount}</span> : null}
+          </Link>
+          <Link className="pf" to={role === 'Employee' ? '/profile' : '/notifications'}>
+            <span className="av pr">{initialsFromName(user.name)}</span>
+            <div>
+              <b>{user.name}</b>
+              <small>{role}</small>
+            </div>
+          </Link>
+          <button className="signout-button" type="button" onClick={() => void signOut()}>Sign out</button>
+        </div>
+      </header>
       {(switchError || logoutError) && <p className="inline-error" role="alert">{switchError || logoutError}</p>}
       <main className="content-panel">
         {desktopHandoff && <DesktopHandoffNotice handoff={desktopHandoff} refreshing={refreshDesktop.isPending} onRefresh={(id) => refreshDesktop.mutate(id)} onHandoffReady={setDesktopHandoff} canPair={workspace!.permissions.includes('desktop.devices.manage-own')} />}
         <Suspense fallback={<p role="status" className="status">Loading workspace page…</p>}>
           <Routes><Route path="/onboarding" element={role === 'HR' ? <RoleWorkspacePage role={role} item={{ label: 'Onboarding review', path: '/onboarding' }} /> : <OnboardingWorkflow role={role} employeeId={user.employee?.id ?? null} />} />
-            <Route path="/" element={role === 'Employee' ? <EmployeeWorkspaceDashboard /> : <Dashboard user={user} role={role} unread={accessQuery.data?.data.unread} />} />
+            <Route path="/" element={<Dashboard user={user} role={role} unread={accessQuery.data?.data.unread} />} />
             {items.filter((item) => item.path !== '/' && item.path !== '/onboarding').map((item) => <Route key={item.path} path={item.path} element={<ResourcePage item={item} role={role} user={user} />} />)}
             <Route path="*" element={<Card title="Page unavailable"><Empty label="This page is not part of the active workspace." /></Card>} /></Routes>
         </Suspense>

@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { buildEmploymentClassification, onboardingDashboardAllowed, policyContentPath, unwrapPage } from './onboarding';
+import {
+  buildEmploymentClassification, onboardingDashboardAllowed, onboardingPoliciesComplete,
+  onboardingSectionUnlocked, onboardingVideoComplete, policyContentPath, unwrapPage, unwrapPolicies,
+  type Orientation, type PolicyItem,
+} from './onboarding';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -34,5 +38,50 @@ describe('candidate onboarding contracts', () => {
     expect(policyContentPath('http://127.0.0.1:8000/api/v1/onboarding/policies/9/content')).toBe('/api/v1/onboarding/policies/9/content');
     expect(policyContentPath('https://attacker.invalid/api/v1/onboarding/policies/9/content')).toBeNull();
     expect(policyContentPath('javascript:alert(1)')).toBeNull();
+  });
+
+  it('unwraps backend policy envelopes and arrays cleanly', () => {
+    const sample = [{
+      id: 2, policy_type: 'employee_handbook', version: 'v1', sha256: 'b'.repeat(64),
+      mandatory: true, accepted: false, read_completed: false, content_url: '/api/v1/onboarding/policies/2/content',
+    }];
+    expect(unwrapPolicies({ policies: sample })).toEqual(sample);
+    expect(unwrapPolicies(sample)).toEqual(sample);
+    expect(unwrapPolicies({})).toEqual([]);
+  });
+
+  it('enforces sequential password -> policies -> video -> profile step locking', () => {
+    const unaccepted: PolicyItem[] = [{
+      id: 1, policy_type: 'nda', version: 'v1', sha256: 'a'.repeat(64),
+      mandatory: true, accepted: false, read_completed: false, content_url: '/api/v1/onboarding/policies/1/content',
+    }];
+    const accepted: PolicyItem[] = [{ ...unaccepted[0], accepted: true, read_completed: true }];
+    const unfinishedVideo: Orientation = {
+      configured: true, content_version: 'v1', duration_seconds: 30, max_playback_rate: 1,
+      position_seconds: 10, verified_position_seconds: 10, completed_at_utc: null, content_url: '/api/v1/onboarding/orientation/content',
+    };
+    const finishedVideo: Orientation = { ...unfinishedVideo, completed_at_utc: '2026-12-07T10:00:00Z' };
+
+    expect(onboardingPoliciesComplete([])).toBe(false);
+    expect(onboardingPoliciesComplete(unaccepted)).toBe(false);
+    expect(onboardingPoliciesComplete(accepted)).toBe(true);
+    expect(onboardingVideoComplete(unfinishedVideo)).toBe(false);
+    expect(onboardingVideoComplete(finishedVideo)).toBe(true);
+
+    // Before confirming password: only step 0 accessible
+    expect(onboardingSectionUnlocked(0, false, unaccepted, unfinishedVideo)).toBe(true);
+    expect(onboardingSectionUnlocked(1, false, unaccepted, unfinishedVideo)).toBe(false);
+
+    // After password, before policy accept: step 1 accessible, step 2+ blocked
+    expect(onboardingSectionUnlocked(1, true, unaccepted, unfinishedVideo)).toBe(true);
+    expect(onboardingSectionUnlocked(2, true, unaccepted, unfinishedVideo)).toBe(false);
+
+    // After policy accept, before video end: step 2 accessible, step 3+ blocked
+    expect(onboardingSectionUnlocked(2, true, accepted, unfinishedVideo)).toBe(true);
+    expect(onboardingSectionUnlocked(3, true, accepted, unfinishedVideo)).toBe(false);
+
+    // After full video end: profile & review unlocked
+    expect(onboardingSectionUnlocked(3, true, accepted, finishedVideo)).toBe(true);
+    expect(onboardingSectionUnlocked(8, true, accepted, finishedVideo)).toBe(true);
   });
 });

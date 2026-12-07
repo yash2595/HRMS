@@ -121,4 +121,22 @@ describe('central API client', () => {
     }));
     expect(fetchMock.mock.calls[0][1].body).not.toContain('access_token');
   });
+
+  it('preserves structured error codes and recovery data on ApiError responses', async () => {
+    vi.stubGlobal('document', { cookie: 'XSRF-TOKEN=csrf-value' });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: false,
+      status: 503,
+      json: async () => ({
+        code: 'invitation_delivery_failed',
+        message: 'The account remains pending. Reissue the invitation to retry delivery.',
+        data: { employee_id: 14, invitation_id: 42 },
+      }),
+    }));
+    await expect(api('/api/v1/employees', { method: 'POST', body: '{}' })).rejects.toMatchObject({
+      status: 503,
+      code: 'invitation_delivery_failed',
+      data: { employee_id: 14, invitation_id: 42 },
+    });
+  });
 });

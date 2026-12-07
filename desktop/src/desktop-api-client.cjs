@@ -1,14 +1,23 @@
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+
 class DesktopApiClient {
-  constructor(baseUrl, { fetchImpl = globalThis.fetch } = {}) {
+  constructor(baseUrl, { fetchImpl = globalThis.fetch, allowLoopbackHttp = false } = {}) {
     let parsed;
     try { parsed = new URL(baseUrl); } catch { throw new Error('Configure a valid HTTPS HRMS API origin.'); }
-    if (parsed.protocol !== 'https:' || !parsed.hostname || parsed.username || parsed.password
+    const isLoopback = LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase());
+    const httpPermitted = parsed.protocol === 'https:'
+      || (parsed.protocol === 'http:' && isLoopback && (allowLoopbackHttp === true || process.env.EEV_ALLOW_LOOPBACK_HTTP === '1'));
+    if (!httpPermitted || !parsed.hostname || parsed.username || parsed.password
       || parsed.search || parsed.hash || !['', '/'].includes(parsed.pathname)) {
       throw new Error('The HRMS API must use a trusted HTTPS origin without embedded credentials or paths.');
     }
     if (typeof fetchImpl !== 'function') throw new Error('A secure HTTP client is unavailable.');
     this.origin = parsed.origin;
     this.fetch = fetchImpl;
+  }
+
+  me(accessToken) {
+    return this.request('/api/v1/desktop/me', { method: 'GET', accessToken });
   }
 
   consumeEnrollment(pairingCode, clientDeviceUuid) {

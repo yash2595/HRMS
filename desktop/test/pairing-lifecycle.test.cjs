@@ -40,6 +40,11 @@ test('pairing consumes a single-use enrollment and stores only the device creden
   assert.equal(f.credentials.systemAccessSessionId, undefined);
   assert.equal(f.calls.saved, 1);
   assert.deepEqual(f.calls.revoke, []);
+
+  const sanctumToken = '42|aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789abcd';
+  const sanctum = fixture({ response: { device_id: 12, access_token: sanctumToken, expires_at_utc: '2027-01-03T12:00:00.000000Z' } });
+  assert.deepEqual(await sanctum.lifecycle.pair(pairingCode, deviceUuid), { status: 'paired', deviceId: 12 });
+  assert.equal(sanctum.credentials.accessToken, sanctumToken);
 });
 
 test('pairing rejects invalid, expired, repeated and unencrypted enrollment attempts', async () => {

@@ -5,6 +5,8 @@ contextBridge.exposeInMainWorld('workModeDesktop', Object.freeze({
   checkForUpdates: () => ipcRenderer.invoke('desktop:update-check'),
   downloadUpdate: () => ipcRenderer.invoke('desktop:update-download'),
   installUpdate: () => ipcRenderer.invoke('desktop:update-install'),
+  applyLink: (link) => ipcRenderer.invoke('desktop:apply-link', link),
+  syncNow: () => ipcRenderer.invoke('desktop:sync-now'),
   revoke: () => ipcRenderer.invoke('desktop:revoke'),
   setPaused: (paused) => ipcRenderer.invoke('desktop:set-paused', paused),
   setSettings: (settings) => ipcRenderer.invoke('desktop:set-settings', settings),

@@ -57,6 +57,39 @@ class OnboardingPolicyService
         ])->all()];
     }
 
+    public function manageList(User $actor): array
+    {
+        $this->assertPolicyManager($actor);
+        $policies = DB::table('policy_documents')
+            ->orderByRaw("CASE status WHEN 'published' THEN 0 WHEN 'draft' THEN 1 ELSE 2 END")
+            ->orderByDesc('id')
+            ->get();
+
+        return ['policies' => $policies->map(fn (object $policy): array => [
+            'id' => (int) $policy->id,
+            'policy_type' => $policy->policy_type,
+            'version' => $policy->version,
+            'title' => $policy->title,
+            'sha256' => $policy->sha256,
+            'mandatory' => (bool) $policy->mandatory,
+            'status' => $policy->status,
+            'effective_from_utc' => $policy->effective_from_utc,
+            'retired_at_utc' => $policy->retired_at_utc,
+            'content_url' => route('api.v1.onboarding.policies.manage.content', ['policy' => $policy->id]),
+        ])->all()];
+    }
+
+    public function manageContent(User $actor, int $policyId): string
+    {
+        $this->assertPolicyManager($actor);
+        $policy = DB::table('policy_documents')->where('id', $policyId)->first();
+        if ($policy === null) {
+            throw new NotFoundHttpException;
+        }
+
+        return $this->verifiedPath($policy);
+    }
+
     public function content(User $actor, int $policyId): string
     {
         $employee = Employee::query()->where('user_id', $actor->id)->firstOrFail();
@@ -266,6 +299,83 @@ class OnboardingPolicyService
 
             return ['id' => $policyId, 'status' => 'published', 'effective_from_utc' => $now->toISOString()];
         }, 3);
+    }
+
+    public function update(User $actor, int $policyId, array $input, ?UploadedFile $file = null): array
+    {
+        $this->assertPolicyManager($actor);
+        $data = Validator::make($input, [
+            'title' => ['sometimes', 'required', 'string', 'max:190'],
+            'mandatory' => ['sometimes', 'required', 'boolean'],
+            'version' => ['sometimes', 'required', 'string', 'max:32', 'regex:/^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/D'],
+        ])->validate();
+
+        if ($file !== null) {
+            $existing = DB::table('policy_documents')->where('id', $policyId)->first();
+            if ($existing === null) {
+                throw new NotFoundHttpException;
+            }
+            $nextVersion = $data['version'] ?? $this->nextVersionString((string) $existing->policy_type, (string) $existing->version);
+            $uploaded = $this->upload($actor, [
+                'policy_type' => (string) $existing->policy_type,
+                'version' => $nextVersion,
+                'title' => trim((string) ($data['title'] ?? $existing->title)),
+                'mandatory' => array_key_exists('mandatory', $data) ? (bool) $data['mandatory'] : (bool) $existing->mandatory,
+            ], $file);
+
+            if ($existing->status === 'published') {
+                return $this->publish($actor, (int) $uploaded['id']);
+            }
+
+            return $uploaded;
+        }
+
+        if ($data === []) {
+            throw ValidationException::withMessages(['policy' => 'Provide updated title, mandatory flag, or a replacement PDF file.']);
+        }
+
+        return DB::transaction(function () use ($actor, $policyId, $data): array {
+            $user = User::query()->whereKey($actor->id)->lockForUpdate()->firstOrFail();
+            $this->assertPolicyManager($user);
+            $policy = DB::table('policy_documents')->where('id', $policyId)->lockForUpdate()->first();
+            if ($policy === null) {
+                throw new NotFoundHttpException;
+            }
+            $updates = ['updated_at' => CarbonImmutable::now('UTC')];
+            if (array_key_exists('title', $data)) {
+                $updates['title'] = trim((string) $data['title']);
+            }
+            if (array_key_exists('mandatory', $data)) {
+                $updates['mandatory'] = (bool) $data['mandatory'];
+            }
+            DB::table('policy_documents')->where('id', $policyId)->update($updates);
+            $updated = DB::table('policy_documents')->where('id', $policyId)->first();
+            $this->audit->record($user, 'onboarding.policy_updated', 'policy_document', $policyId, null, [
+                'policy_type' => $policy->policy_type, 'version' => $policy->version, 'fields' => array_keys($data),
+            ]);
+
+            return [
+                'id' => (int) $updated->id,
+                'policy_type' => $updated->policy_type,
+                'version' => $updated->version,
+                'title' => $updated->title,
+                'mandatory' => (bool) $updated->mandatory,
+                'status' => $updated->status,
+            ];
+        }, 3);
+    }
+
+    private function nextVersionString(string $policyType, string $currentVersion): string
+    {
+        $base = preg_replace('/-rev\d+$/', '', $currentVersion) ?: $currentVersion;
+        for ($i = 2; $i <= 500; $i += 1) {
+            $candidate = substr($base, 0, 22).'-rev'.$i;
+            if (! DB::table('policy_documents')->where('policy_type', $policyType)->where('version', $candidate)->exists()) {
+                return $candidate;
+            }
+        }
+
+        return 'v'.substr(str_replace('-', '', (string) Str::uuid()), 0, 12);
     }
 
     private function currentPublishedPolicy(int $id): object

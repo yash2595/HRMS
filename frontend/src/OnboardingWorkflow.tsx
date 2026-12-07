@@ -2,8 +2,10 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'rea
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, api } from './api';
 import { activeProvisioningRows, buildEmployeeProvisioningPayload, changeProvisioningDepartment, changeProvisioningOffice, employeeEmploymentTypeOptions, provisioningDesignations, provisioningTeams } from './employeeProvisioning';
+import { cleanRecordFields, formatDateOnly, formatDurationSeconds, formatEnumText, formatFieldLabel, formatTimestamp } from './format';
 import {
-  apiBlob, buildEmploymentClassification, loadCandidate, loadReviewDetails, loadReviewQueue, openDocument, policyContentPath,
+  apiBlob, buildEmploymentClassification, loadCandidate, loadReviewDetails, loadReviewQueue, onboardingPoliciesComplete,
+  onboardingSections, onboardingSectionUnlocked, onboardingVideoComplete, openDocument, policyContentPath,
   provisionEmployee, reviewOnboarding, saveJson, uploadDocument,
   type DocumentItem, type Orientation,
 } from './onboarding';
@@ -11,7 +13,6 @@ import {
 type Props = { role: string; employeeId: number | null };
 type RecordValue = Record<string, string>;
 
-const sections = ['Personal details', 'Addresses & contacts', 'Education', 'Work history', 'Documents', 'Policies', 'Orientation', 'Review & submit'];
 const emptyAddress = () => ({ line_1: '', line_2: '', locality: '', city: '', district: '', state: '', postal_code: '', country_code: 'IN', proof_document_id: '' });
 function initialAddresses(snapshot: Awaited<ReturnType<typeof loadCandidate>>) {
   const addressRecord = (raw: unknown) => {
@@ -28,12 +29,12 @@ function Panel({ title, children }: { title: string; children: ReactNode }) {
   return <section className="glass-card onboarding-card"><h2>{title}</h2>{children}</section>;
 }
 
-function Field({ label, value, onChange, type = 'text', required = false, maxLength, max, error }: {
-  label: string; value: string; onChange: (value: string) => void; type?: string; required?: boolean; maxLength?: number; max?: string; error?: string;
+function Field({ label, value, onChange, type = 'text', required = false, minLength, maxLength, max, error }: {
+  label: string; value: string; onChange: (value: string) => void; type?: string; required?: boolean; minLength?: number; maxLength?: number; max?: string; error?: string;
 }) {
   const id = `onboarding-${label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
   return <label className="onboarding-field" htmlFor={id}>{label}
-    <input id={id} type={type} value={value} onChange={(event) => onChange(event.target.value)} required={required} maxLength={maxLength} max={max} />
+    <input id={id} type={type} value={value} onChange={(event) => onChange(event.target.value)} required={required} minLength={minLength} maxLength={maxLength} max={max} />
     {error && <span role="alert" className="field-error">{error}</span>}
   </label>;
 }
@@ -63,7 +64,21 @@ function CandidateOnboarding({ employeeId }: { employeeId: number }) {
 
 function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot: Awaited<ReturnType<typeof loadCandidate>> }) {
   const client = useQueryClient();
-  const [section, setSection] = useState(0); const [busy, setBusy] = useState(false); const [error, setError] = useState(''); const [notice, setNotice] = useState('');
+  const policiesComplete = onboardingPoliciesComplete(snapshot.policies);
+  const videoComplete = onboardingVideoComplete(snapshot.orientation);
+  const hasPriorProgress = snapshot.policies.some((p) => p.accepted)
+    || snapshot.orientation.verified_position_seconds > 0
+    || ['hr_review', 'approved', 'rejected'].includes(snapshot.status.stage);
+  const [passwordConfirmed, setPasswordConfirmed] = useState(hasPriorProgress);
+  const [section, setSection] = useState(() => {
+    if (['hr_review', 'approved', 'rejected'].includes(snapshot.status.stage)) return 8;
+    if (videoComplete) return 3;
+    if (policiesComplete && hasPriorProgress) return 2;
+    if (hasPriorProgress) return 1;
+    return 0;
+  });
+  const [busy, setBusy] = useState(false); const [error, setError] = useState(''); const [notice, setNotice] = useState('');
+  const [pwForm, setPwForm] = useState({ current_password: '', password: '', password_confirmation: '' });
   const [personalDraft, setPersonalDraft] = useState<RecordValue | null>(null);
   const personal = personalDraft ?? Object.fromEntries(['full_name', 'father_name', 'mother_name', 'date_of_birth', 'gender', 'personal_email', 'mobile_number', 'alternate_number'].map((key) => [key, String(snapshot.personal[key] ?? '')]));
   const setPersonal = (value: RecordValue) => setPersonalDraft(value);
@@ -80,19 +95,66 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
   const [latestEmployerId, setLatestEmployerId] = useState('');
   const [documentType, setDocumentType] = useState(''); const [employmentHistoryId, setEmploymentHistoryId] = useState(''); const [evidencePeriod, setEvidencePeriod] = useState('');
   const [contact, setContact] = useState<RecordValue>({ contact_name: '', relationship: '', phone_number: '', alternate_phone_number: '', is_primary: 'false' });
-  const [policyRead, setPolicyRead] = useState<number | null>(null);
+  const [policyAckChecked, setPolicyAckChecked] = useState(policiesComplete);
+  const [policyDocsState, setPolicyDocsState] = useState<{ key: string; urls: Record<number, string> }>({ key: '', urls: {} });
+  const policyDocUrls = policyDocsState.urls;
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [videoError, setVideoError] = useState('');
+  const [videoPlaying, setVideoPlaying] = useState(false);
+  const [videoMuted, setVideoMuted] = useState(false);
+  const [videoCurrentTime, setVideoCurrentTime] = useState(snapshot.orientation.position_seconds ?? 0);
   const videoRef = useRef<HTMLVideoElement>(null);
-  const progressRef = useRef<{ sessionId: string | null; sequence: number; lastSent: number; sending: boolean }>(
+  const progressRef = useRef<{ sessionId: string | null; sequence: number; lastSent: number; lastSentMs: number; sending: boolean; pendingForcePos: number | null }>(
     { sessionId: snapshot.orientation.playback_session_id ?? null, sequence: snapshot.orientation.next_event_sequence ?? 1,
-      lastSent: snapshot.orientation.position_seconds ?? 0, sending: false },
+      lastSent: snapshot.orientation.position_seconds ?? 0, lastSentMs: 0, sending: false, pendingForcePos: null },
   );
 
   useEffect(() => {
     progressRef.current = { sessionId: snapshot.orientation.playback_session_id ?? null,
-      sequence: snapshot.orientation.next_event_sequence ?? 1, lastSent: snapshot.orientation.position_seconds ?? 0, sending: false };
+      sequence: snapshot.orientation.next_event_sequence ?? 1, lastSent: snapshot.orientation.position_seconds ?? 0, lastSentMs: Date.now(), sending: false, pendingForcePos: null };
   }, [snapshot.orientation]);
+
+  const policyKey = snapshot.policies.map((p) => `${p.id}:${p.sha256}`).join('|');
+  const policiesLoading = section === 1 && snapshot.policies.length > 0 && policyDocsState.key !== policyKey;
+  useEffect(() => {
+    if (section !== 1 || snapshot.policies.length === 0) return;
+    let cancelled = false;
+    const loaded: Record<number, string> = {};
+    void Promise.all(snapshot.policies.map(async (policy) => {
+      const path = policyContentPath(policy.content_url);
+      if (!path) return;
+      try {
+        const blob = await apiBlob(path);
+        if (!cancelled) loaded[policy.id] = URL.createObjectURL(blob);
+      } catch {
+        // Fallback button remains available if inline preview fails.
+      }
+    })).then(() => {
+      if (cancelled) {
+        Object.values(loaded).forEach((url) => URL.revokeObjectURL(url));
+        return;
+      }
+      setPolicyDocsState((prev) => {
+        Object.values(prev.urls).forEach((url) => URL.revokeObjectURL(url));
+        return { key: policyKey, urls: loaded };
+      });
+    });
+    return () => {
+      cancelled = true;
+      Object.values(loaded).forEach((url) => URL.revokeObjectURL(url));
+    };
+  }, [section, policyKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (section !== 2 || !snapshot.orientation.configured || snapshot.orientation.completed_at_utc || snapshot.orientation.player_provider !== 'private_file' || videoUrl) return;
+    let active = true;
+    void apiBlob('/api/v1/onboarding/orientation/content').then((blob) => {
+      if (active) setVideoUrl(URL.createObjectURL(blob));
+    }).catch((failure) => {
+      if (active) setVideoError(errorText(failure));
+    });
+    return () => { active = false; };
+  }, [section, snapshot.orientation.configured, snapshot.orientation.completed_at_utc, snapshot.orientation.player_provider, videoUrl]);
 
   async function perform(label: string, action: () => Promise<unknown>, refresh = true, onSaved?: () => void) {
     setBusy(true); setError(''); setNotice('');
@@ -109,48 +171,79 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
     return (value: string) => setter({ ...state, [key]: value });
   }
 
-  async function openPolicy(policyId: number, contentUrl: string) {
+  async function openPolicyTab(contentUrl: string) {
     const path = policyContentPath(contentUrl);
     if (!path) { setError('The server returned an untrusted policy content address.'); return; }
     const popup = window.open('about:blank', '_blank');
     if (popup) { popup.opener = null; popup.document.body.textContent = 'Loading the approved private policy…'; }
-    await perform('Policy content opened. Review it, then choose “Mark read”.', async () => {
+    await perform('Policy PDF opened.', async () => {
       const blob = await apiBlob(path); const url = URL.createObjectURL(blob);
       if (popup) popup.location.replace(url);
-      setPolicyRead(policyId);
     }, false);
   }
 
-  async function markPolicyRead(policyId: number) {
-    await perform('Read acknowledgement saved for this login session.', () => saveJson(`/api/v1/onboarding/policies/${policyId}/read`, 'POST', { scroll_acknowledged: true }));
-    setPolicyRead(null);
+  async function acceptAllPoliciesAndContinue() {
+    await perform('All company policies accepted. Proceeding to your required HR orientation video.', async () => {
+      for (const policy of snapshot.policies) {
+        const path = policyContentPath(policy.content_url);
+        if (!policy.read_completed) {
+          if (path && !policyDocUrls[policy.id]) await apiBlob(path);
+          await saveJson(`/api/v1/onboarding/policies/${policy.id}/read`, 'POST', { scroll_acknowledged: true });
+        }
+        if (!policy.accepted) {
+          await saveJson(`/api/v1/onboarding/policies/${policy.id}/accept`, 'POST', { scroll_acknowledged: true });
+        }
+      }
+    }, true, () => setSection(2));
   }
 
   async function deliverVideoProgress(position: number, force = false) {
     const state = progressRef.current;
-    if (!state || state.sending || (!force && position - state.lastSent < 8)) return;
-    if (state.sequence === 1 && state.sessionId === null && position !== 0) position = 0;
+    const duration = snapshot.orientation.duration_seconds ?? 0;
+    const targetPos = force && duration > 0 && position >= duration - 0.5 ? duration : Math.floor(position);
+    if (!state) return;
+    if (state.sending) {
+      if (force) state.pendingForcePos = targetPos;
+      return;
+    }
+    if (!force && targetPos - state.lastSent < 5) return;
+    const clampedStart = state.sequence === 1 && state.sessionId === null ? 0 : targetPos;
+    const maxRate = snapshot.orientation.max_playback_rate || 1;
+    const neededSec = Math.max(0, (clampedStart - state.lastSent) / maxRate);
+    const elapsedSec = (Date.now() - state.lastSentMs) / 1000;
+    if (force && neededSec > elapsedSec) {
+      const waitMs = Math.min(2500, Math.ceil((neededSec - elapsedSec + 0.15) * 1000));
+      await new Promise((resolve) => window.setTimeout(resolve, waitMs));
+    }
     state.sending = true;
     const eventId = crypto.randomUUID();
     try {
-      const result = await saveJson<{ data: { session_id: string; next_event_sequence: number; position_seconds: number } }>(
+      const result = await saveJson<{ data: { session_id: string; next_event_sequence: number; position_seconds: number; completed?: boolean } }>(
         '/api/v1/onboarding/orientation/progress', 'POST', {
-          position_seconds: Math.floor(position), session_id: state.sessionId, event_id: eventId, sequence: state.sequence,
+          position_seconds: clampedStart, session_id: state.sessionId, event_id: eventId, sequence: state.sequence,
         },
       );
       const saved = result.data;
       state.sessionId = saved.session_id; state.sequence = saved.next_event_sequence;
-      state.lastSent = saved.position_seconds;
+      state.lastSent = saved.position_seconds; state.lastSentMs = Date.now();
       setVideoError('');
-      await client.invalidateQueries({ queryKey: ['candidate-onboarding', employeeId] });
+      await client.refetchQueries({ queryKey: ['candidate-onboarding', employeeId] });
+      if (saved.completed) setNotice('Orientation video completed. You can now proceed to your profile and dashboard onboarding steps.');
     } catch (failure) { setVideoError(errorText(failure)); }
-    finally { state.sending = false; }
+    finally {
+      state.sending = false;
+      const queued = state.pendingForcePos;
+      if (queued !== null) {
+        state.pendingForcePos = null;
+        void deliverVideoProgress(queued, true);
+      }
+    }
   }
 
   async function loadOrientationVideo(orientation: Orientation) {
     setVideoError('');
     if (!orientation.configured || orientation.player_provider !== 'private_file') {
-      setVideoError(orientation.configured ? 'This approved orientation uses an external player that is not integrated with the secure progress tracker.' : 'Orientation media has not been configured by HR. You cannot mark this step complete.');
+      setVideoError(orientation.configured ? 'This approved orientation uses an external YouTube player.' : 'Orientation media has not been configured by HR. You cannot mark this step complete.');
       return;
     }
     await perform('Secure orientation video loaded.', async () => {
@@ -169,7 +262,120 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
     await perform(`${type.replaceAll('_', ' ')} upload saved.`, async () => { await uploadDocument(employeeId, type, file, options); });
   };
   const sectionBody = (() => {
-    if (section === 0) return <Panel title="Personal information and profile photo"><form className="onboarding-form" onSubmit={(event: FormEvent) => { event.preventDefault(); void perform('Personal details saved as a server-side draft.', () => saveJson('/api/v1/onboarding/personal-information', 'PATCH', personal), true, () => setPersonalDraft(null)); }}>
+    if (section === 0) return <Panel title="Step 1 · Reset or Confirm Password">
+      <p className="status">Update your account password first before reviewing company policies and HR orientation.</p>
+      <form className="onboarding-form" onSubmit={(event: FormEvent) => {
+        event.preventDefault();
+        void perform('Password updated. Opening company policy documents.', async () => {
+          await saveJson('/api/v1/onboarding/password', 'POST', pwForm);
+          setPwForm({ current_password: '', password: '', password_confirmation: '' });
+          setPasswordConfirmed(true);
+        }, true, () => setSection(1));
+      }}>
+        <Field label="Current password" type="password" value={pwForm.current_password} onChange={(v) => setPwForm({ ...pwForm, current_password: v })} required />
+        <Field label="New password (min 12 chars, upper/lower/number/symbol)" type="password" value={pwForm.password} onChange={(v) => setPwForm({ ...pwForm, password: v })} required minLength={12} />
+        <Field label="Confirm new password" type="password" value={pwForm.password_confirmation} onChange={(v) => setPwForm({ ...pwForm, password_confirmation: v })} required minLength={12} />
+        <div className="onboarding-actions">
+          <button className="primary-button" disabled={busy}>{busy ? 'Updating password…' : 'Reset password & continue'}</button>
+          <button type="button" className="secondary-button" disabled={busy} onClick={() => { setPasswordConfirmed(true); setError(''); setNotice('Confirmed current password.'); setSection(1); }}>Keep current password &amp; continue</button>
+        </div>
+      </form>
+    </Panel>;
+
+    if (section === 1) return <Panel title="Step 2 · Company Policy Documents">
+      <p className="status">Read all active company policies below in one combined view and accept at the bottom. You cannot move to the next step until every policy is accepted.</p>
+      {snapshot.policies.length === 0 && <p className="form-error" role="status">No current published policies are uploaded yet. HR or Admin must publish at least one policy PDF before you can continue.</p>}
+      {policiesLoading && <p role="status">Loading company policy documents…</p>}
+      <div className="combined-policy-document" style={{ maxHeight: 540, overflowY: 'auto', paddingRight: 6, display: 'grid', gap: 16 }}>
+        {snapshot.policies.map((policy, idx) => <div className="onboarding-record" key={policy.id}>
+          <strong>{idx + 1}. {policy.title || formatEnumText(policy.policy_type)} · Version {policy.version}</strong>
+          <span>{policy.mandatory ? 'Required' : 'Optional'} · {policy.accepted ? 'Accepted' : 'Pending acceptance'}</span>
+          {policyDocUrls[policy.id]
+            ? <iframe title={`Policy PDF ${policy.title || policy.id}`} src={policyDocUrls[policy.id]} style={{ width: '100%', height: 380, border: '1px solid var(--ln)', borderRadius: 10, background: '#fff' }} />
+            : <p className="status">Preparing inline document preview…</p>}
+          <div className="onboarding-actions">
+            <button type="button" className="text-button" disabled={busy} onClick={() => void openPolicyTab(policy.content_url)}>Open PDF in new tab</button>
+          </div>
+        </div>)}
+      </div>
+      {snapshot.policies.length > 0 && <div className="onboarding-divider">
+        <label className="onboarding-checkbox"><input type="checkbox" checked={policyAckChecked || policiesComplete} disabled={policiesComplete} onChange={(e) => setPolicyAckChecked(e.target.checked)} /> I have read and accept all company policy documents listed above.</label>
+        <div className="onboarding-actions">
+          {!policiesComplete
+            ? <button type="button" className="primary-button" disabled={busy || !policyAckChecked} onClick={() => void acceptAllPoliciesAndContinue()}>{busy ? 'Saving acceptance…' : 'Accept Policies & Continue'}</button>
+            : <button type="button" className="primary-button" onClick={() => setSection(2)}>Continue to HR Orientation Video</button>}
+        </div>
+      </div>}
+    </Panel>;
+
+    if (section === 2) return <Panel title="Step 3 · Non-Skippable HR Orientation Video">
+      <p className="status">Watch the full HR policy walkthrough video from start to finish. Seeking forward or skipping ahead is disabled; only completed playback unlocks the next step.</p>
+      {!snapshot.orientation.configured ? <p className="form-error" role="status">Orientation video is not configured yet. HR or Admin must upload a video on Policies before you can proceed.</p> : <>
+        <div className="onboarding-stage"><span>Verified watch progress</span><strong>{snapshot.orientation.duration_seconds ? `${formatDurationSeconds(Math.max(videoCurrentTime, snapshot.orientation.verified_position_seconds))} / ${formatDurationSeconds(snapshot.orientation.duration_seconds)}` : 'Unavailable'}</strong></div>
+        {snapshot.orientation.completed_at_utc ? <>
+          <p className="success-notice">Orientation video completed at {formatTimestamp(snapshot.orientation.completed_at_utc)}. All onboarding details are now unlocked.</p>
+          <button type="button" className="primary-button" onClick={() => setSection(3)}>Continue to Profile &amp; Onboarding Details</button>
+        </> : snapshot.orientation.player_provider === 'youtube' && snapshot.orientation.content_url ? <>
+          <iframe title="HR Orientation Video" src={snapshot.orientation.content_url} allow="autoplay; encrypted-media" style={{ width: '100%', height: 400, border: 0, borderRadius: 12 }} />
+          <p className="status">Note: HR should upload an MP4/WebM file on Policies for server-verified non-skippable progress tracking.</p>
+        </> : <>
+          {!videoUrl ? <button type="button" className="primary-button" disabled={busy} onClick={() => void loadOrientationVideo(snapshot.orientation)}>Load orientation video</button> : <div style={{ display: 'grid', gap: 10 }}>
+            <video ref={videoRef} className="orientation-video" src={videoUrl} playsInline preload="metadata" disablePictureInPicture
+              controlsList="nodownload noplaybackrate"
+              onContextMenu={(e) => e.preventDefault()}
+              onLoadedMetadata={(event) => {
+                const startAt = Math.min(snapshot.orientation.position_seconds || 0, Math.max(0, (event.currentTarget.duration || 0) - 0.5));
+                if (startAt > 0) event.currentTarget.currentTime = startAt;
+                event.currentTarget.playbackRate = 1;
+              }}
+              onRateChange={(event) => {
+                const maxRate = snapshot.orientation.max_playback_rate || 1;
+                if (event.currentTarget.playbackRate > maxRate) event.currentTarget.playbackRate = 1;
+              }}
+              onSeeking={(event) => {
+                const maxAllowed = Math.max(snapshot.orientation.verified_position_seconds || 0, progressRef.current.lastSent || 0) + 1;
+                if (event.currentTarget.currentTime > maxAllowed) {
+                  event.currentTarget.currentTime = Math.max(0, maxAllowed - 0.5);
+                }
+              }}
+              onPlay={() => {
+                setVideoPlaying(true);
+                if (progressRef.current.sequence === 1) void deliverVideoProgress(0, true);
+              }}
+              onPause={() => setVideoPlaying(false)}
+              onTimeUpdate={(event) => {
+                const cur = event.currentTarget.currentTime;
+                setVideoCurrentTime(cur);
+                void deliverVideoProgress(cur);
+              }}
+              onEnded={(event) => {
+                setVideoPlaying(false);
+                setVideoCurrentTime(snapshot.orientation.duration_seconds ?? event.currentTarget.duration);
+                void deliverVideoProgress(snapshot.orientation.duration_seconds ?? event.currentTarget.currentTime, true);
+              }}
+            />
+            <div className="onboarding-actions" style={{ alignItems: 'center' }}>
+              <button type="button" className="primary-button" onClick={() => {
+                const el = videoRef.current;
+                if (!el) return;
+                if (el.paused) void el.play(); else el.pause();
+              }}>{videoPlaying ? 'Pause video' : 'Play video'}</button>
+              <button type="button" className="secondary-button" onClick={() => {
+                const el = videoRef.current;
+                if (!el) return;
+                el.muted = !el.muted;
+                setVideoMuted(el.muted);
+              }}>{videoMuted ? 'Unmute' : 'Mute'}</button>
+              <progress max={snapshot.orientation.duration_seconds || 100} value={Math.min(snapshot.orientation.duration_seconds || 100, Math.max(videoCurrentTime, snapshot.orientation.verified_position_seconds))} style={{ flex: 1, height: 12 }} />
+              <span>{snapshot.orientation.duration_seconds ? `${Math.min(100, Math.round((Math.max(videoCurrentTime, snapshot.orientation.verified_position_seconds) / snapshot.orientation.duration_seconds) * 100))}%` : ''}</span>
+            </div>
+          </div>}
+          {videoError && <p role="alert" className="form-error">{videoError}</p>}
+        </>}
+      </>}
+    </Panel>;
+
+    if (section === 3) return <Panel title="Personal information and profile photo"><form className="onboarding-form" onSubmit={(event: FormEvent) => { event.preventDefault(); void perform('Personal details saved as a server-side draft.', () => saveJson('/api/v1/onboarding/personal-information', 'PATCH', personal), true, () => setPersonalDraft(null)); }}>
       <Field label="Full name" value={personal.full_name ?? ''} onChange={updateField.bind(null, 'full_name')} required maxLength={160} />
       <Field label="Father / guardian name" value={personal.father_name ?? ''} onChange={updateField.bind(null, 'father_name')} />
       <Field label="Mother / guardian name" value={personal.mother_name ?? ''} onChange={updateField.bind(null, 'mother_name')} />
@@ -187,7 +393,7 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
       {personal.photo_document_id && <p className="status">Current photo evidence ID {String(personal.photo_document_id)}.</p>}
     </div></Panel>;
 
-    if (section === 1) return <><Panel title="Current and permanent address"><p className="status">Addresses save as a server-side draft. Use the official country code, such as IN.</p>
+    if (section === 4) return <><Panel title="Current and permanent address"><p className="status">Addresses save as a server-side draft. Use the official country code, such as IN.</p>
       <label className="onboarding-checkbox"><input type="checkbox" checked={addresses.same_as_current_address} onChange={(event) => setAddresses({ ...addresses, same_as_current_address: event.target.checked })} /> Permanent address is the same as current address</label>
       {(['current_address', ...(addresses.same_as_current_address ? [] : ['permanent_address'])] as Array<'current_address' | 'permanent_address'>).map((kind) => <fieldset key={kind} className="onboarding-fieldset"><legend>{kind === 'current_address' ? 'Current address' : 'Permanent address'}</legend>
         {Object.entries({ line_1: 'Address line 1', line_2: 'Address line 2', locality: 'Locality', city: 'City', district: 'District', state: 'State', postal_code: 'Postal code', country_code: 'Country code' }).map(([key, label]) => <Field key={`${kind}-${key}`} label={label} value={addresses[kind][key as keyof ReturnType<typeof emptyAddress>]} onChange={(value) => setAddresses({ ...addresses, [kind]: { ...addresses[kind], [key]: value } })} required={['line_1', 'city', 'state', 'postal_code', 'country_code'].includes(key)} />)}
@@ -212,7 +418,7 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
       </form>
     </Panel></>;
 
-    if (section === 2) return <Panel title="Educational qualifications"><p className="status">Add each qualification and attach its required certificate or marksheet. Records persist on the server and can be resumed after signing in again.</p>
+    if (section === 5) return <Panel title="Educational qualifications"><p className="status">Add each qualification and attach its required certificate or marksheet. Records persist on the server and can be resumed after signing in again.</p>
       {snapshot.education.data.map((record, index) => <div className="onboarding-record" key={String(record.id ?? index)}><strong>{String(record.qualification ?? 'Qualification')} · {String(record.institution ?? '')}</strong>
         <span>{String(record.qualification_status ?? '')} · {String(record.verification_status ?? 'pending')}</span>
         <button type="button" className="text-button" onClick={() => { setEducation(Object.fromEntries(Object.keys(education).map((key) => [key, String(record[key] ?? '')]))); setEditingEducationId(Number(record.id)); }}>Edit this record</button>
@@ -239,7 +445,7 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
       </form>
     </Panel>;
 
-    if (section === 3) return <><Panel title="Employment classification"><p>Choose fresher or experienced. Experienced candidates must provide the declared experience and a complete prior-employer history.</p>
+    if (section === 6) return <><Panel title="Employment classification"><p>Choose fresher or experienced. Experienced candidates must provide the declared experience and a complete prior-employer history.</p>
       <div className="onboarding-form"><SelectField label="Employment category" value={classification.employment_category ?? ''} onChange={(value) => setClassification({ employment_category: value, declared_experience_years: '', declared_experience_months: '', previous_employer_count: '' })} required options={[["fresher", "Fresher"], ["experienced", "Experienced"]]} />
         {classification.employment_category === 'experienced' && <>
           <Field label="Experience years" type="number" value={classification.declared_experience_years ?? ''} onChange={field(setClassification, classification, 'declared_experience_years')} required />
@@ -279,9 +485,9 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
           }))}>Confirm selected latest employer</button></div>}
     </Panel>}</>;
 
-    if (section === 4) return <Panel title="Required documents"><p>Files are sent directly to private backend storage; browser storage is not used. Uploads may fail closed while malware scanning is unavailable.</p>
+    if (section === 7) return <Panel title="Required documents"><p>Files are sent directly to private backend storage; browser storage is not used. Uploads may fail closed while malware scanning is unavailable.</p>
       <div className="onboarding-record"><strong>Uploaded evidence</strong>{documentOptions.length === 0 ? <p>No documents uploaded yet.</p> : documentOptions.map((doc: DocumentItem) => <div className="document-row" key={doc.id}>
-        <span>{doc.document_type.replaceAll('_', ' ')} · {doc.verification_status}</span>
+        <span>{formatEnumText(doc.document_type)} · {formatEnumText(doc.verification_status)}</span>
         <button type="button" className="text-button" disabled={busy} onClick={() => void perform('Protected document opened.', async () => {
           const blob = await openDocument(employeeId, doc.id); const url = URL.createObjectURL(blob); const link = document.createElement('a'); link.href = url; link.target = '_blank'; link.rel = 'noopener'; link.click(); window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
         }, false)}>Open document</button>
@@ -305,33 +511,9 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
       }} /></label>
     </Panel>;
 
-    if (section === 5) return <Panel title="Policies and acknowledgements"><p>Open the current version first. The server records that the private document was opened; only then can you acknowledge reading and accept that exact published version.</p>
-      {snapshot.policies.length === 0 && <p className="status">No current published policies were returned. Onboarding cannot bypass any server-required policy.</p>}
-      {snapshot.policies.map((policy) => <div className="onboarding-record" key={policy.id}><strong>{policy.title || policy.policy_type.replaceAll('_', ' ')}</strong>
-        <span>Version {policy.version} · {policy.mandatory ? 'Required' : 'Optional'} · {policy.accepted ? 'Accepted' : policy.read_completed ? 'Read acknowledged' : 'Not read'}</span>
-        <div className="onboarding-actions"><button type="button" className="secondary-button" disabled={busy} onClick={() => void openPolicy(policy.id, policy.content_url)}>Open private policy</button>
-          <button type="button" className="secondary-button" disabled={busy || !policyRead || policyRead !== policy.id} onClick={() => void markPolicyRead(policy.id)}>Mark as read</button>
-          <button type="button" className="primary-button" disabled={busy || !policy.read_completed || policy.accepted} onClick={() => void perform(`Policy ${policy.version} acceptance saved.`, () => saveJson(`/api/v1/onboarding/policies/${policy.id}/accept`, 'POST', { scroll_acknowledged: true }))}>Accept version {policy.version}</button>
-        </div></div>)}
-    </Panel>;
-
-    if (section === 6) return <Panel title="Required orientation"><p>The backend verifies content version, event order, playback session and server-timed progress. Seeking ahead or offline progress is not accepted.</p>
-      {!snapshot.orientation.configured ? <p className="form-error" role="status">Orientation media is not configured yet. HR must publish an approved video before this step can complete.</p> : <>
-        <div className="onboarding-stage"><span>Verified progress</span><strong>{snapshot.orientation.duration_seconds ? `${Math.floor(snapshot.orientation.verified_position_seconds / 60)} / ${Math.ceil(snapshot.orientation.duration_seconds / 60)} min` : 'Unavailable'}</strong></div>
-        {snapshot.orientation.completed_at_utc ? <p className="success-notice">Orientation version {snapshot.orientation.content_version} completed at {snapshot.orientation.completed_at_utc}.</p> : <>
-          {!videoUrl ? <button className="primary-button" disabled={busy} onClick={() => void loadOrientationVideo(snapshot.orientation)}>Load secure orientation</button> : <video ref={videoRef} className="orientation-video" src={videoUrl} controls playsInline preload="metadata"
-            onLoadedMetadata={(event) => { if (snapshot.orientation.position_seconds > 0) event.currentTarget.currentTime = snapshot.orientation.position_seconds; }}
-            onPlay={(event) => { if (progressRef.current?.sequence === 1) void deliverVideoProgress(0, true); void event; }}
-            onTimeUpdate={(event) => void deliverVideoProgress(event.currentTarget.currentTime)}
-            onEnded={(event) => void deliverVideoProgress(event.currentTarget.currentTime, true)} />}
-          {videoError && <p role="alert" className="form-error">{videoError}</p>}
-        </>}
-      </>}
-    </Panel>;
-
-    return <><Panel title="Onboarding status"><div className="onboarding-stage"><span>Server-authoritative stage</span><strong>{snapshot.status.stage.replaceAll('_', ' ')}</strong></div>
+    return <><Panel title="Onboarding status"><div className="onboarding-stage"><span>Server-authoritative stage</span><strong>{formatEnumText(snapshot.status.stage)}</strong></div>
       {snapshot.status.review_notes && <div className="review-notes"><strong>HR feedback</strong><p>{snapshot.status.review_notes}</p></div>}
-      <ul className="onboarding-checklist">{sections.slice(0, 7).map((label, index) => <li key={label}><button className="text-button" onClick={() => setSection(index)}>{label}</button></li>)}</ul>
+      <ul className="onboarding-checklist">{onboardingSections.slice(0, 8).map((label, index) => <li key={label}><button className="text-button" disabled={!onboardingSectionUnlocked(index, passwordConfirmed, snapshot.policies, snapshot.orientation)} onClick={() => setSection(index)}>{label}</button></li>)}</ul>
       {snapshot.status.stage === 'profile_pending' && <button className="primary-button" disabled={busy} onClick={() => void perform('Profile stage submitted. Required policy/orientation steps are still server checked.', () => saveJson('/api/v1/onboarding/profile-submit', 'POST', {}))}>Save profile and continue</button>}
       {snapshot.status.stage === 'rejected' && <p className="form-error">This submission was rejected. Contact HR for an authorized next step; this screen cannot reopen it.</p>}
       {snapshot.status.stage === 'ready_for_review' && <button className="primary-button" disabled={busy} onClick={() => void perform('Onboarding submitted for HR review. Dashboard access remains restricted.', () => saveJson('/api/v1/onboarding/submit', 'POST', {}))}>Submit onboarding to HR</button>}
@@ -340,14 +522,20 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
     </Panel><Panel title="Important"><p>Information is saved to the authenticated backend, not browser local storage. Signing out remains available even with incomplete onboarding.</p></Panel></>;
   })();
 
-  return <div className="onboarding-page"><div className="hero compact"><div><div className="hero-kicker">Secure onboarding</div><h1>Candidate journey</h1><p>Complete each section. Your latest saved data is restored from the server after sign-in.</p></div></div>
-    <div className="onboarding-progress"><div className="onboarding-stage"><span>Server status</span><strong>{snapshot.status.stage.replaceAll('_', ' ')}</strong></div>
-      <div className="onboarding-tabs" role="tablist" aria-label="Onboarding sections">{sections.map((label, index) => <button key={label} type="button" role="tab" aria-selected={index === section} className={index === section ? 'active' : ''} onClick={() => setSection(index)}>{index + 1}. {label}</button>)}</div>
+  const canAdvance = section < onboardingSections.length - 1
+    && onboardingSectionUnlocked(section + 1, passwordConfirmed, snapshot.policies, snapshot.orientation);
+
+  return <div className="onboarding-page"><div className="hero compact"><div><div className="hero-kicker">Secure onboarding</div><h1>Candidate journey</h1><p>Follow each guided step: reset or confirm password, accept company policies, watch the full HR video, and submit your onboarding details to unlock your dashboard.</p></div></div>
+    <div className="onboarding-progress"><div className="onboarding-stage"><span>Server status</span><strong>{formatEnumText(snapshot.status.stage)}</strong></div>
+      <div className="onboarding-tabs" role="tablist" aria-label="Onboarding sections">{onboardingSections.map((label, index) => {
+        const unlocked = onboardingSectionUnlocked(index, passwordConfirmed, snapshot.policies, snapshot.orientation);
+        return <button key={label} type="button" role="tab" aria-selected={index === section} className={index === section ? 'active' : ''} disabled={!unlocked} onClick={() => { if (unlocked) setSection(index); }}>{index + 1}. {label}</button>;
+      })}</div>
     </div>
     {error && <p className="form-error" role="alert">{error}</p>}{notice && <p className="success-notice" role="status">{notice}</p>}
     {sectionBody}
     <div className="onboarding-actions"><button type="button" className="secondary-button" disabled={section === 0} onClick={() => setSection(Math.max(0, section - 1))}>Previous</button>
-      <button type="button" className="secondary-button" disabled={section === sections.length - 1} onClick={() => setSection(Math.min(sections.length - 1, section + 1))}>Next section</button>
+      <button type="button" className="secondary-button" disabled={!canAdvance} onClick={() => { if (canAdvance) setSection(section + 1); }}>Next section</button>
       <button type="button" className="text-button" onClick={() => void client.invalidateQueries({ queryKey: ['candidate-onboarding', employeeId] })}>Reload saved progress</button>
     </div>
   </div>;
@@ -370,6 +558,7 @@ function HrOnboarding({ role }: { role: string }) {
   const emptyProvisioningForm = () => ({ full_name: '', official_email: '', mobile_number: '', department_id: '', designation_id: '', office_id: '', reporting_manager_employee_id: '', team_id: '', joining_date: '', pre_onboarding_date: '', employment_type: 'Full-time' });
   const [form, setForm] = useState<RecordValue>(emptyProvisioningForm);
   const [provisionErrors, setProvisionErrors] = useState<Record<string, string[]>>({});
+  const [pendingRecovery, setPendingRecovery] = useState<{ invitationId: number; email: string } | null>(null);
   const [decision, setDecision] = useState('correction_required'); const [notes, setNotes] = useState(''); const [error, setError] = useState(''); const [notice, setNotice] = useState(''); const [busy, setBusy] = useState(false);
   const submissionLock = useRef(false);
   const c = catalogs.data;
@@ -379,13 +568,24 @@ function HrOnboarding({ role }: { role: string }) {
     setBusy(true); setError(''); setNotice('');
     try { await action(); if (refresh) { await client.invalidateQueries({ queryKey: ['onboarding-review-queue'] }); await client.invalidateQueries({ queryKey: ['onboarding-review-details'] }); }
       setNotice(label);
-    } catch (failure) { setError(errorText(failure)); if (captureProvisionErrors && failure instanceof ApiError) setProvisionErrors(failure.errors ?? {}); }
+    } catch (failure) {
+      setError(errorText(failure));
+      if (captureProvisionErrors && failure instanceof ApiError) {
+        setProvisionErrors(failure.errors ?? {});
+        if (failure.code === 'invitation_delivery_failed' && failure.data?.invitation_id) {
+          setPendingRecovery((current) => ({ invitationId: Number(failure.data!.invitation_id), email: form.official_email.trim() || current?.email || '' }));
+          setForm(emptyProvisioningForm());
+          void client.invalidateQueries({ queryKey: ['employee-invitations'] });
+        }
+      }
+    }
     finally { submissionLock.current = false; setBusy(false); }
   }
   if (!canProvision) return <Panel title="Onboarding management"><p role="alert">HR onboarding management requires an authorized HR/Admin workspace. Backend permissions remain authoritative.</p></Panel>;
 
   return <div className="onboarding-page"><div className="hero compact"><div><div className="hero-kicker">HR workspace</div><h1>Candidate onboarding</h1><p>Provision invitations and review only employees in your authorized scope.</p></div></div>
     {error && <p role="alert" className="form-error">{error}</p>}{notice && <p role="status" className="success-notice">{notice}</p>}
+    {pendingRecovery && <Panel title="Pending invitation delivery recovery"><p>Pending account created{pendingRecovery.email ? ` for ${pendingRecovery.email}` : ''}. Retry delivery or cancel the pending invitation.</p><div className="onboarding-actions"><button className="primary-button" type="button" disabled={busy} onClick={() => void perform('Invitation reissued and email delivery succeeded.', async () => { await api(`/api/v1/employee-invitations/${pendingRecovery.invitationId}/reissue`, { method: 'POST', body: '{}' }); setPendingRecovery(null); await client.invalidateQueries({ queryKey: ['employee-invitations'] }); }, false, true)}>Reissue invitation</button><button className="secondary-button" type="button" disabled={busy} onClick={() => void perform('Pending invitation cancelled.', async () => { await api(`/api/v1/employee-invitations/${pendingRecovery.invitationId}/cancel`, { method: 'POST', body: '{}' }); setPendingRecovery(null); await client.invalidateQueries({ queryKey: ['employee-invitations'] }); }, false)}>Cancel invitation</button></div></Panel>}
     <Panel title="Provision and invite a candidate">{catalogs.isPending ? <p role="status">Loading authorized organization records…</p> : catalogs.isError || !c ? <p role="alert">Organization data could not be verified. No invitation was created.</p> : <form className="onboarding-form" onSubmit={(event) => { event.preventDefault(); setProvisionErrors({});
       const payload = buildEmployeeProvisioningPayload(form);
       void perform('Candidate provisioned. Invitation email delivery succeeded.', async () => {
@@ -416,12 +616,12 @@ function HrOnboarding({ role }: { role: string }) {
     </form>}</Panel>
     <Panel title="Submitted onboarding review queue">{queue.isPending ? <p role="status">Loading scoped review queue…</p> : queue.isError ? <div><p role="alert">Review queue is unavailable or not authorized.</p><button onClick={() => void queue.refetch()}>Retry</button></div>
       : queue.data?.data.length ? queue.data.data.map((candidate) => <div className="onboarding-record" key={String(candidate.employee_id)}><strong>{String(candidate.employee_name)} · {String(candidate.employee_number)}</strong>
-        <span>Submission {String(candidate.submission_version)} · {String(candidate.submitted_at_utc)}</span>
+        <span>Submission {String(candidate.submission_version)} · {candidate.submitted_at_utc ? formatTimestamp(String(candidate.submitted_at_utc)) : 'Recently submitted'}</span>
         <button className="secondary-button" type="button" onClick={() => setSelected(Number(candidate.employee_id))}>Review details</button>
       </div>) : <p>No submissions are currently assigned to this authorized review scope.</p>}</Panel>
     {selected !== null && <Panel title="Candidate review details">{details.isPending ? <p role="status">Loading scoped candidate record…</p> : details.isError ? <p role="alert">Details are unavailable or outside your review scope.</p> : details.data ? <>
-      <div className="review-detail"><pre>{JSON.stringify(details.data, null, 2)}</pre></div>
-      <h3>Authorized documents</h3><div className="document-row-list">{Array.isArray(details.data.documents) && (details.data.documents as DocumentItem[]).map((doc) => <div className="document-row" key={doc.id}><span>{doc.document_type.replaceAll('_', ' ')} · {doc.verification_status}</span>
+      <CandidateReviewSummary details={details.data} />
+      <h3>Authorized documents</h3><div className="document-row-list">{Array.isArray(details.data.documents) && (details.data.documents as DocumentItem[]).map((doc) => <div className="document-row" key={doc.id}><span>{formatEnumText(doc.document_type)} · {formatEnumText(doc.verification_status)}</span>
         <button type="button" className="text-button" disabled={busy} onClick={() => void perform('Protected document access link prepared.', async () => { const blob = await apiBlob(`/api/v1/employees/${selected}/documents/${doc.id}/download`); const url = URL.createObjectURL(blob); const link = document.createElement('a'); link.href = url; link.target = '_blank'; link.rel = 'noopener'; link.click(); window.setTimeout(() => URL.revokeObjectURL(url), 60_000); }, false)}>Open approved document</button></div>)}</div>
       <form className="onboarding-form" onSubmit={(event) => { event.preventDefault(); void perform('Review decision saved. The candidate remains restricted until server eligibility allows access.', () => reviewOnboarding(selected, decision, notes)); }}>
         <SelectField label="Review decision" value={decision} onChange={setDecision} options={[["approved", "Approve"], ["correction_required", "Request corrections"], ["rejected", "Reject"]]} required />
@@ -430,6 +630,59 @@ function HrOnboarding({ role }: { role: string }) {
         <button type="button" className="text-button" onClick={() => setSelected(null)}>Close review</button>
       </form>
     </> : null}</Panel>}
+  </div>;
+}
+
+export function CandidateReviewSummary({ details }: { details: Record<string, unknown> }) {
+  const emp = details.employee && typeof details.employee === 'object' ? details.employee as Record<string, unknown> : null;
+  const sub = details.submission && typeof details.submission === 'object' ? details.submission as Record<string, unknown> : null;
+  const personal = details.personal_information && typeof details.personal_information === 'object' ? details.personal_information as Record<string, unknown> : null;
+  const addresses = Array.isArray(details.addresses) ? details.addresses as Array<Record<string, unknown>> : [];
+  const contacts = Array.isArray(details.emergency_contacts) ? details.emergency_contacts as Array<Record<string, unknown>> : [];
+  const education = Array.isArray(details.education_records) ? details.education_records as Array<Record<string, unknown>> : [];
+  const employment = Array.isArray(details.employment_history) ? details.employment_history as Array<Record<string, unknown>> : [];
+  const policies = Array.isArray(details.policy_acceptances) ? details.policy_acceptances as Array<Record<string, unknown>> : [];
+  const orientation = details.orientation && typeof details.orientation === 'object' ? details.orientation as Record<string, unknown> : null;
+
+  return <div className="review-detail">
+    {emp && <div className="onboarding-record">
+      <strong>{String(emp.name ?? 'Candidate')} · {String(emp.employee_number ?? '')}</strong>
+      <span>{[
+        emp.official_email ? `Email: ${String(emp.official_email)}` : null,
+        emp.joining_date ? `Joining: ${formatDateOnly(String(emp.joining_date))}` : null,
+        emp.employment_category ? `Category: ${formatEnumText(String(emp.employment_category))}` : null,
+        sub?.version ? `Submission v${String(sub.version)}` : null,
+        sub?.submitted_at_utc ? `Submitted ${formatTimestamp(String(sub.submitted_at_utc))}` : null,
+      ].filter(Boolean).join(' · ')}</span>
+    </div>}
+    {personal && <div className="onboarding-record">
+      <strong>Personal details</strong>
+      <span>{cleanRecordFields(personal).map(([k, v]) => `${k}: ${v}`).join(' · ')}</span>
+    </div>}
+    {addresses.length > 0 && <div className="onboarding-record">
+      <strong>Addresses</strong>
+      {addresses.map((addr, i) => <span key={i}>{formatEnumText(String(addr.address_type ?? 'address'))}: {[addr.line_1, addr.line_2, addr.locality, addr.city, addr.district, addr.state, addr.postal_code, addr.country_code].filter(Boolean).map(String).join(', ')}</span>)}
+    </div>}
+    {contacts.length > 0 && <div className="onboarding-record">
+      <strong>Emergency contacts</strong>
+      {contacts.map((c, i) => <span key={i}>{String(c.contact_name ?? 'Contact')} ({String(c.relationship ?? '—')}) · {String(c.phone_number ?? '')}{c.is_primary ? ' · Primary' : ''}</span>)}
+    </div>}
+    {education.length > 0 && <div className="onboarding-record">
+      <strong>Education</strong>
+      {education.map((ed, i) => <span key={String(ed.id ?? i)}>{String(ed.qualification ?? 'Qualification')} — {String(ed.institution ?? '')}{ed.passing_year ? ` (${String(ed.passing_year)})` : ''} · {formatEnumText(String(ed.qualification_status ?? ''))} · {formatEnumText(String(ed.verification_status ?? 'pending'))}</span>)}
+    </div>}
+    {employment.length > 0 && <div className="onboarding-record">
+      <strong>Employment history</strong>
+      {employment.map((job, i) => <span key={String(job.id ?? i)}>{String(job.company_name ?? 'Employer')}{job.designation ? ` · ${String(job.designation)}` : ''} · {job.joined_on ? formatDateOnly(String(job.joined_on)) : '—'} to {job.left_on ? formatDateOnly(String(job.left_on)) : 'Current'}</span>)}
+    </div>}
+    {policies.length > 0 && <div className="onboarding-record">
+      <strong>Accepted policies</strong>
+      {policies.map((pol, i) => <span key={i}>{formatFieldLabel(String(pol.policy_type ?? 'Policy'))} v{String(pol.version ?? '—')} · Accepted {pol.accepted_at_utc ? formatTimestamp(String(pol.accepted_at_utc)) : '—'}</span>)}
+    </div>}
+    {orientation && <div className="onboarding-record">
+      <strong>Orientation</strong>
+      <span>Version {String(orientation.content_version ?? '—')} · Watched {typeof orientation.watched_seconds === 'number' ? formatDurationSeconds(orientation.watched_seconds) : '0s'}{orientation.completed_at_utc ? ` · Completed ${formatTimestamp(String(orientation.completed_at_utc))}` : ` · ${formatEnumText(String(orientation.tracking_state ?? 'in_progress'))}`}</span>
+    </div>}
   </div>;
 }
 

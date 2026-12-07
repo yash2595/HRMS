@@ -26,7 +26,7 @@ class DesktopPairingLifecycle {
       const result = await this.api.consumeEnrollment(pairingCode.toLowerCase(), clientUuid);
       if (typeof result?.access_token === 'string') issuedToken = result.access_token;
       const expiresAt = Date.parse(result?.expires_at_utc ?? '');
-      if (typeof result?.access_token !== 'string' || !/^\d+\|[a-f0-9]{64}$/i.test(result.access_token)
+      if (typeof result?.access_token !== 'string' || !/^\d+\|[A-Za-z0-9_-]{32,128}$/.test(result.access_token)
         || !Number.isInteger(Number(result?.device_id)) || Number(result.device_id) < 1
         || !Number.isFinite(expiresAt) || expiresAt <= this.now()) throw new Error('Invalid enrollment response.');
 

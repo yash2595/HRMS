@@ -4,20 +4,97 @@
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>EEV Workforce</title>
+  <title>EEV Workforce Companion</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
   <main>
-    <header>
-      <p class="eyebrow">EEV Workforce</p>
-      <h1>EEV Workforce Desktop</h1>
-      <p class="intro">Transparent Windows input-activity classification during server-authorized System Work. No keystrokes, screenshots, clipboard, browser or document contents are collected.</p>
+    <header class="hero">
+      <div>
+        <p class="eyebrow">EEV Workforce Desktop Companion</p>
+        <h1>Real-Time Activity &amp; Presence</h1>
+        <p class="intro">Transparent Windows keyboard &amp; mouse input classification during server-authorized System Work. No keystrokes, screenshots, or file contents are ever captured.</p>
+      </div>
+      <span id="state-pill" class="pill">Paused</span>
     </header>
 
-    <section class="notice" aria-live="polite">
-      <strong>Employee transparency</strong>
-      <p>This companion reports only whether Windows observed recent input. It does not measure productivity. Activity is not collected during breaks, Non-System Work or outside a short server-issued authorization window.</p>
+    <section class="status-card" aria-labelledby="status-heading">
+      <div class="status-copy">
+        <p class="eyebrow">Tracking status</p>
+        <h2 id="status-heading">Not paired</h2>
+        <p id="status-detail">Pair this device with your HRMS portal account.</p>
+        <p id="status-message" class="hint" aria-live="polite"></p>
+      </div>
+      <div class="live-input-box">
+        <small>Last keyboard/mouse input</small>
+        <strong id="idle-counter">0s ago</strong>
+        <small id="server-work-state">Mode: —</small>
+      </div>
+    </section>
+
+    <section class="kpi-grid" aria-label="Today's telemetry summary">
+      <article class="kpi">
+        <small>Active Time</small>
+        <strong id="stat-active">0m 00s</strong>
+        <span class="sub">Input observed today</span>
+      </article>
+      <article class="kpi">
+        <small>Idle Time</small>
+        <strong id="stat-idle">0m 00s</strong>
+        <span class="sub">No input over threshold</span>
+      </article>
+      <article class="kpi">
+        <small>Productivity</small>
+        <strong id="stat-productivity">—</strong>
+        <div class="bar"><i id="stat-productivity-bar"></i></div>
+      </article>
+      <article class="kpi">
+        <small>Telemetry Sync</small>
+        <strong id="stat-sync">0 / 0</strong>
+        <span class="sub" id="stat-sync-sub">Synced · Pending</span>
+      </article>
+    </section>
+
+    <section class="settings" aria-labelledby="link-heading">
+      <h2 id="link-heading">Connect via Web Portal Link</h2>
+      <p class="hint">Click <strong>Pair this desktop</strong> or <strong>Open desktop companion</strong> in your browser. If Windows does not auto-launch this window, paste the copied <code>eevworkforce://...</code> link below and click <strong>Connect</strong>.</p>
+      <div class="link-row">
+        <input id="portal-link-input" type="text" placeholder="eevworkforce://device/pair?... or eevworkforce://session/start?...">
+        <button id="apply-link-btn" type="button">Connect</button>
+      </div>
+    </section>
+
+    <section id="pairing" class="settings" aria-labelledby="pairing-heading">
+      <h2 id="pairing-heading">Secure device pairing</h2>
+      <p class="hint">Device reference: <code id="device-uuid">Loading…</code></p>
+      <p id="encryption-warning" class="error" hidden>Windows credential encryption is unavailable. Pairing is disabled.</p>
+    </section>
+
+    <section id="device-controls" class="settings" aria-label="Device controls" hidden>
+      <div class="section-head">
+        <div>
+          <h2>Connected desktop</h2>
+          <p class="hint">Device ID: <code id="paired-device-id"></code></p>
+        </div>
+        <div class="controls">
+          <button id="sync-now" type="button">Sync now</button>
+          <button id="pause-collection" type="button" class="secondary">Pause collection</button>
+          <button id="revoke-device" type="button" class="danger">Revoke device</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="settings" aria-labelledby="settings-heading">
+      <h2 id="settings-heading">Activity &amp; Connection Settings</h2>
+      <div class="setting-grid">
+        <label>Idle threshold (seconds)<input id="idle-threshold" type="number" min="15" max="7200" step="5" value="120"></label>
+        <label>Sampling interval (seconds)<input id="sample-interval" type="number" min="2" max="60" step="1" value="2"></label>
+        <label id="api-url-wrap" class="full-span">HRMS Server URL<input id="api-base-url" type="url" placeholder="http://127.0.0.1:8000"></label>
+      </div>
+      <div class="controls">
+        <button id="save-settings" type="button" class="secondary">Save settings</button>
+      </div>
+      <p class="hint">Lower idle thresholds (e.g., 30–120s) switch to Idle quickly when keyboard/mouse stop; sampling interval checks input every N seconds.</p>
     </section>
 
     <section id="updates" class="settings" aria-labelledby="updates-heading">
@@ -28,49 +105,17 @@
         <button id="download-update" type="button" hidden>Download signed update</button>
         <button id="install-update" type="button" class="secondary" hidden>Install after sign-out</button>
       </div>
-      <p class="hint">Windows verifies the update publisher signature. Installation is blocked while a work or browser session is active.</p>
-    </section>
-
-    <section class="status-card" aria-labelledby="status-heading">
-      <div>
-        <p class="eyebrow">Tracking status</p>
-        <h2 id="status-heading">Not connected</h2>
-        <p id="status-detail">Pair this device with your existing HRMS account.</p>
-        <p id="status-message" class="hint" aria-live="polite"></p>
-      </div>
-      <span id="state-pill" class="pill">Paused</span>
-    </section>
-
-    <section id="pairing" class="settings" aria-labelledby="pairing-heading">
-      <h2 id="pairing-heading">Secure device pairing</h2>
-      <p class="hint">Sign in to the HRMS and choose <strong>Pair this desktop</strong>. The portal will send a short-lived, single-use enrollment link to this application. No pairing code or API configuration needs to be typed here.</p>
-      <p class="hint">Device reference: <code id="device-uuid">Loading…</code></p>
-      <p id="encryption-warning" class="error" hidden>Windows credential encryption is unavailable. Pairing is disabled.</p>
-    </section>
-
-    <section id="device-controls" class="settings" aria-label="Device controls" hidden>
-      <h2>Connected desktop</h2>
-      <p>Device ID: <code id="paired-device-id"></code></p>
-      <div class="controls">
-        <button id="pause-collection" type="button" class="secondary">Pause collection</button>
-        <button id="revoke-device" type="button" class="danger">Revoke device</button>
-      </div>
-    </section>
-
-    <section class="settings" aria-labelledby="settings-heading">
-      <h2 id="settings-heading">Activity threshold</h2>
-      <div class="setting-grid">
-        <label>Idle threshold (seconds)<input id="idle-threshold" type="number" min="60" max="7200" step="30" value="300"></label>
-        <label>Sampling interval (seconds)<input id="sample-interval" type="number" min="2" max="60" step="1" value="5"></label>
-      </div>
-      <button id="save-settings" type="button" class="secondary">Save settings</button>
-      <p class="hint">“Active” means Windows reported recent system input. It is not a productivity score.</p>
     </section>
 
     <section class="history" aria-labelledby="history-heading">
-      <h2 id="history-heading">Local activity history</h2>
-      <p class="hint">Pending records stay on this computer during connection failures. They are retained locally after acknowledgement. Earlier demo records are preserved but are not eligible for server synchronization.</p>
-      <div class="table-wrap"><table><thead><tr><th>Classification</th><th>Started (UTC)</th><th>Duration</th><th>Sync</th></tr></thead><tbody id="intervals"><tr><td colspan="4">No local intervals recorded.</td></tr></tbody></table></div>
+      <h2 id="history-heading">Local activity intervals</h2>
+      <p class="hint">Intervals sync automatically at transition boundaries and heartbeats. Pending intervals persist offline in local SQLite.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Classification</th><th>Started</th><th>Duration</th><th>Sync</th></tr></thead>
+          <tbody id="intervals"><tr><td colspan="4">No local intervals recorded.</td></tr></tbody>
+        </table>
+      </div>
     </section>
     <p id="error" role="alert" class="error" hidden></p>
   </main>

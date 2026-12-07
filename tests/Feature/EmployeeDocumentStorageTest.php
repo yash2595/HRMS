@@ -100,6 +100,9 @@ class EmployeeDocumentStorageTest extends TestCase
                 DB::table('employee_documents')->where('id', $documentId)->delete();
             }
             DB::table('policy_documents')->whereIn('id', $this->created['policy_documents'])->delete();
+            if (\Illuminate\Support\Facades\Schema::hasTable('onboarding_orientation_configs')) {
+                DB::table('onboarding_orientation_configs')->whereIn('uploaded_by_user_id', $this->created['users'])->delete();
+            }
             DB::table('employment_history')->whereIn('employee_id', $this->created['employees'])->delete();
             DB::table('model_has_roles')->whereIn('model_id', $this->created['users'])->where('model_type', User::class)->delete();
             foreach ($this->created as $table => $ids) {
@@ -2427,5 +2430,71 @@ class EmployeeDocumentStorageTest extends TestCase
         $this->created['employees'][] = $employee->id;
 
         return $employee;
+    }
+
+    public function test_admin_and_hr_can_edit_policies_upload_orientation_video_and_employee_can_reset_onboarding_password(): void
+    {
+        Storage::fake('private');
+        $this->mock(DocumentMalwareScanner::class)->shouldReceive('assertClean')->twice()->andReturnNull();
+        $admin = $this->owner('Admin');
+        $this->authenticate($admin, 'Admin');
+
+        $policyId = $this->post('/api/v1/onboarding/policies', [
+            'policy_type' => 'employee_handbook', 'version' => 'edit-v1', 'title' => 'Initial Handbook',
+            'mandatory' => true, 'file' => $this->file('handbook-v1.pdf', "%PDF-1.4\n1 0 obj<</Type /Catalog>>endobj\n% init\n%%EOF\n"),
+        ], ['Accept' => 'application/json'])->assertCreated()->json('data.id');
+        $this->created['policy_documents'][] = $policyId;
+        $this->postJson('/api/v1/onboarding/policies/'.$policyId.'/publish')->assertOk();
+
+        $this->patchJson('/api/v1/onboarding/policies/'.$policyId, [
+            'title' => 'Updated Handbook Title', 'mandatory' => true,
+        ])->assertOk()->assertJsonPath('data.title', 'Updated Handbook Title');
+
+        $replacedId = $this->post('/api/v1/onboarding/policies/'.$policyId.'/update', [
+            'title' => 'Handbook Rev 2', 'mandatory' => true,
+            'file' => $this->file('handbook-v2.pdf', "%PDF-1.4\n1 0 obj<</Type /Catalog>>endobj\n% rev2\n%%EOF\n"),
+        ], ['Accept' => 'application/json'])->assertOk()->json('data.id');
+        $this->created['policy_documents'][] = $replacedId;
+
+        $this->getJson('/api/v1/onboarding/policies/manage')->assertOk();
+
+        $videoBytes = pack('N', 24).'ftypmp42admin-uploaded-orientation';
+        $videoId = $this->post('/api/v1/onboarding/orientation/manage', [
+            'title' => 'HR Policy Walkthrough', 'provider' => 'private_file', 'duration_seconds' => 12, 'max_playback_rate' => 1,
+            'file' => UploadedFile::fake()->createWithContent('orientation.mp4', $videoBytes),
+        ], ['Accept' => 'application/json'])->assertCreated()->json('data.id');
+
+        $this->post('/api/v1/onboarding/orientation/manage/'.$videoId.'/update', [
+            'title' => 'HR Policy Walkthrough (Edited)',
+        ], ['Accept' => 'application/json'])->assertOk()->assertJsonPath('data.title', 'HR Policy Walkthrough (Edited)');
+
+        $employee = $this->owner();
+        $this->draft($employee);
+        $employee->user->forceFill(['password' => \Illuminate\Support\Facades\Hash::make('InitialPass!123')])->save();
+        $this->authenticate($employee);
+
+        // Non-admin/HR cannot upload orientation video
+        $this->post('/api/v1/onboarding/orientation/manage', [
+            'title' => 'Blocked', 'provider' => 'private_file', 'duration_seconds' => 5,
+            'file' => UploadedFile::fake()->createWithContent('orientation.mp4', $videoBytes),
+        ], ['Accept' => 'application/json'])->assertForbidden();
+
+        // Onboarding password reset works cleanly
+        $this->postJson('/api/v1/onboarding/password', [
+            'current_password' => 'InitialPass!123',
+            'password' => 'RotatedStrong!1234',
+            'password_confirmation' => 'RotatedStrong!1234',
+        ])->assertOk();
+
+        // Orientation video persists from DB & serves 206 byte ranges
+        $this->get('/api/v1/onboarding/policies/'.$replacedId.'/content')->assertOk();
+        $this->postJson('/api/v1/onboarding/policies/'.$replacedId.'/read', ['scroll_acknowledged' => true])->assertOk();
+        $this->postJson('/api/v1/onboarding/policies/'.$replacedId.'/accept', ['scroll_acknowledged' => true])->assertOk();
+
+        $this->getJson('/api/v1/onboarding/orientation')->assertOk()
+            ->assertJsonPath('data.configured', true)
+            ->assertJsonPath('data.duration_seconds', 12)
+            ->assertJsonPath('data.max_playback_rate', 1);
+        $this->get('/api/v1/onboarding/orientation/content', ['Range' => 'bytes=0-15'])->assertStatus(206);
     }
 }

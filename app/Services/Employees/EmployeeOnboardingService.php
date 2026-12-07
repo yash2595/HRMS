@@ -8,8 +8,11 @@ use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\Rules\Password;
 use Illuminate\Validation\ValidationException;
 
 class EmployeeOnboardingService
@@ -52,18 +55,48 @@ class EmployeeOnboardingService
             ->where('employee_id', $record->employee_id)->whereIn('policy_document_id', $policies)->count() !== $policies->count()) {
             return 'policies_pending';
         }
-        $version = config('onboarding.orientation_version');
-        $duration = (int) config('onboarding.orientation_duration_seconds', 0);
-        if (! is_string($version) || $version === '' || $duration < 1
+        $orientationService = app(OnboardingOrientationService::class);
+        $requirements = $orientationService->activeRequirements();
+        $version = $requirements['version'];
+        $duration = $requirements['duration'];
+        if ($version === '' || $duration < 1
             || ! DB::table('employee_orientation_video_progress')->where('employee_id', $record->employee_id)
                 ->where('content_version', $version)->where('duration_seconds', $duration)
                 ->where('tracking_state', 'server_tracked')
                 ->where('watched_seconds', '>=', $duration)->whereNotNull('completed_at_utc')->exists()
-            || ! app(OnboardingOrientationService::class)->isMediaAvailable()) {
+            || ! $orientationService->isMediaAvailable()) {
             return 'orientation_pending';
         }
 
         return 'ready_for_review';
+    }
+
+    public function resetPassword(User $actor, string $currentPassword, string $newPassword): void
+    {
+        Validator::make(
+            ['current_password' => $currentPassword, 'password' => $newPassword],
+            [
+                'current_password' => ['required', 'string'],
+                'password' => ['required', 'string', 'max:255', Password::min(12)->mixedCase()->letters()->numbers()->symbols()],
+            ],
+        )->validate();
+
+        DB::transaction(function () use ($actor, $currentPassword, $newPassword): void {
+            $user = User::query()->whereKey($actor->id)->lockForUpdate()->firstOrFail();
+            $this->assertEligible($user);
+            if (! Hash::check($currentPassword, $user->password)) {
+                throw ValidationException::withMessages(['current_password' => 'The current password is incorrect.']);
+            }
+            $user->forceFill([
+                'password' => Hash::make($newPassword),
+                'must_change_password' => false,
+                'temporary_password_expires_at' => null,
+                'password_changed_at' => CarbonImmutable::now('UTC'),
+                'remember_token' => Str::random(60),
+            ])->save();
+            $user->tokens()->delete();
+            app(OrganizationAudit::class)->record($user, 'onboarding.password_reset', 'user', (int) $user->id);
+        }, 3);
     }
 
     public function profileSubmitted(User $actor): void

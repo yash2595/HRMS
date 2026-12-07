@@ -1,34 +1,894 @@
-import { useQuery } from '@tanstack/react-query';
-import { api, ApiError } from './api';
+import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link } from 'react-router-dom';
+import { ApiError, api } from './api';
+import { attendanceDaysFromResponse } from './EmployeeWorkspacePages';
+import {
+  DonutChart,
+  PortalIcon,
+  WeeklyHoursBars,
+} from './charts';
+import {
+  formatEnumText,
+  formatMinutesCompact,
+  formatSecondsClock,
+  formatTimestamp,
+  isSectionAvailable,
+} from './format';
 
-type DashboardData = { data?: { sections?: Record<string, { status?: string; data?: unknown; endpoint?: string }> } };
+type SectionPayload = {
+  availability?: string;
+  status?: string;
+  reason?: string;
+  data?: unknown;
+  endpoint?: string | null;
+};
 
-const sections = [
-  ['Attendance', 'attendance_today'], ['Current session', 'current_work_state'], ['Breaks', 'break_summary'],
-  ['Attendance trend', 'attendance_trend'], ['Work activity', 'activity_summary'], ['Projects', 'projects'],
-  ['Task timer', 'task_time'], ['Daily TCR', 'tcr'], ['Work summaries', 'work_summaries'],
-  ['Leave balance', 'leave_balances'], ['Pending requests', 'pending_requests'], ['Notifications', 'notifications'],
-  ['WFH requests', 'wfh_requests'], ['Overtime', 'overtime_requests'], ['Official duty', 'official_duty_requests'],
-  ['Desktop presence', 'desktop_presence'], ['Approved overtime', 'approved_overtime'],
-] as const;
+type DashboardData = { data?: { sections?: Record<string, SectionPayload> } };
+type ProjectDashboardPayload = {
+  data?: {
+    projects?: { project_id?: number; name?: string; project_code?: string }[];
+    pending_tasks?: { id?: number; project_id?: number; title?: string; priority?: string; effective_status?: string; due_on?: string | null }[];
+  };
+};
+type MeetingsPayload = { data?: { title?: string; starts_at_utc?: string; ends_at_utc?: string; status?: string }[] };
+type NotificationsPayload = { data?: { id?: string | number; title?: string; message?: string; body?: string; data?: Record<string, unknown>; created_at?: string; read_at?: string | null }[] };
+type TaskTimerPayload = { data?: { id?: number; project_id?: number; project_task_id?: number; started_at_utc?: string; ended_at_utc?: string | null } | null };
 
-function printable(value: unknown): string {
-  if (value === null || value === undefined) return 'No data returned';
-  if (typeof value !== 'object') return String(value);
-  return Object.entries(value as Record<string, unknown>).map(([key, item]) => `${key.replaceAll('_', ' ')}: ${typeof item === 'object' ? JSON.stringify(item) : String(item ?? '—')}`).join(' · ');
+const istDate = (offsetDays = 0) => {
+  const d = new Date();
+  d.setDate(d.getDate() + offsetDays);
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(d);
+};
+
+function formatTimeShort(iso: string | null | undefined): string {
+  if (!iso) return '--:--';
+  const parsed = new Date(iso.includes('T') ? iso : `${iso.replace(' ', 'T')}Z`);
+  if (!Number.isFinite(parsed.getTime())) return '--:--';
+  return new Intl.DateTimeFormat('en-IN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+    timeZone: 'Asia/Kolkata',
+  }).format(parsed);
 }
 
-export function EmployeeWorkspaceDashboard() {
-  const query = useQuery({ queryKey: ['workspace-dashboard', 'Employee'], queryFn: () => api<DashboardData>('/api/v1/dashboard') });
-  return <div className="employee-live-dashboard">
-    {query.isPending && <p role="status">Loading your authorized workspace data…</p>}
-    {query.isError && <p role="alert" className="status error">{query.error instanceof ApiError && query.error.status === 403 ? 'Your account is not authorized for this workspace.' : 'Dashboard data is unavailable. Retry to load current records.'}</p>}
-    {query.isError && <button className="secondary-button" onClick={() => void query.refetch()}>Retry</button>}
-    {query.data && sections.map(([title, key]) => {
-      const section = query.data.data?.sections?.[key];
-      return <section className="glass-card employee-live-card" key={key}><h2>{title}</h2>
-        {!section || section.status !== 'ready' ? <p className="status">This data is unavailable for the current account or backend contract.</p>
-          : <p>{printable(section.data)}</p>}</section>;
-    })}
-  </div>;
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+
+export function EmployeeWorkspaceDashboard({ name = 'Employee', unread = 0 }: { name?: string; unread?: number }) {
+  const queryClient = useQueryClient();
+  const todayStr = istDate(0);
+  const weekFrom = istDate(-6);
+
+  const [workModeChoice, setWorkModeChoice] = useState<'office' | 'remote'>('office');
+  const [activityMode, setActivityMode] = useState<'SYSTEM_WORK' | 'NON_SYSTEM_WORK'>('SYSTEM_WORK');
+  const [queueTab, setQueueTab] = useState<'meetings' | 'tasks'>('meetings');
+  const [summaryDraft, setSummaryDraft] = useState<string | null>(null);
+  const [summaryVersionOverride, setSummaryVersionOverride] = useState<number | null>(null);
+  const [actionNotice, setActionNotice] = useState<{ text: string; error?: boolean } | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const dashboardQuery = useQuery({
+    queryKey: ['workspace-dashboard', 'Employee'],
+    queryFn: () => api<DashboardData>('/api/v1/dashboard'),
+    refetchInterval: 30_000,
+  });
+
+  const daysQuery = useQuery({
+    queryKey: ['employee-dashboard-days', weekFrom, todayStr],
+    queryFn: () => api<{ data?: unknown }>(`/api/v1/attendance/me/days?from=${weekFrom}&to=${todayStr}&per_page=31`),
+    refetchInterval: 30_000,
+  });
+
+  const timerQuery = useQuery({
+    queryKey: ['employee-task-timer'],
+    queryFn: () => api<TaskTimerPayload>('/api/v1/attendance/me/task-time/current'),
+    refetchInterval: 15_000,
+  });
+
+  const projectsQuery = useQuery({
+    queryKey: ['employee-dashboard-projects'],
+    queryFn: () => api<ProjectDashboardPayload>('/api/v1/project-dashboard/employee'),
+  });
+
+  const meetingsQuery = useQuery({
+    queryKey: ['employee-dashboard-meetings', todayStr],
+    queryFn: () => api<MeetingsPayload>(`/api/v1/meetings?from=${istDate(-1)}&to=${istDate(14)}&timezone=Asia%2FKolkata`),
+  });
+
+  const notificationsQuery = useQuery({
+    queryKey: ['employee-dashboard-notifications'],
+    queryFn: () => api<NotificationsPayload>('/api/v1/notifications?per_page=8'),
+  });
+
+  const presenceQuery = useQuery({
+    queryKey: ['employee-dashboard-desktop-presence'],
+    queryFn: () => api<{ data?: { device_name?: string; connection_state?: string; work_state?: string; today_active_seconds?: number; today_idle_seconds?: number; today_productivity_percent?: number | null; last_heartbeat_at_utc?: string | null }[] }>('/api/v1/desktop/presence?per_page=5'),
+    refetchInterval: (q) => (q.state.error instanceof ApiError && q.state.error.status === 426 ? false : 15_000),
+    retry: false,
+  });
+
+  const sections = dashboardQuery.data?.data?.sections ?? {};
+  const profile = asRecord(isSectionAvailable(sections.profile) ? sections.profile?.data : null);
+  const attendanceToday = asRecord(isSectionAvailable(sections.attendance_today) ? sections.attendance_today?.data : null);
+  const workState = asRecord(isSectionAvailable(sections.current_work_state) ? sections.current_work_state?.data : null);
+  const breakSummary = asRecord(isSectionAvailable(sections.break_summary) ? sections.break_summary?.data : null);
+  const activitySummary = asRecord(isSectionAvailable(sections.activity_summary) ? sections.activity_summary?.data : null);
+  const taskTimeDay = asRecord(isSectionAvailable(sections.task_time_day) ? sections.task_time_day?.data : null);
+  const tcrData = asRecord(isSectionAvailable(sections.tcr) ? sections.tcr?.data : null);
+  const pendingReqData = asRecord(isSectionAvailable(sections.pending_requests) ? sections.pending_requests?.data : null);
+
+  const days = useMemo(() => attendanceDaysFromResponse(daysQuery.data?.data), [daysQuery.data?.data]);
+  const todayRecord = useMemo(() => days.find((d) => d.work_date === todayStr) ?? null, [days, todayStr]);
+  const activeSession = useMemo(
+    () => days.flatMap((d) => d.sessions).find((s) => s.check_in_at_utc !== null && s.check_out_at_utc === null) ?? null,
+    [days],
+  );
+  const latestSession = activeSession ?? todayRecord?.sessions[todayRecord.sessions.length - 1] ?? null;
+  const activeBreak = useMemo(
+    () => activeSession?.breaks.find((b) => b.ended_at_utc === null) ?? null,
+    [activeSession],
+  );
+
+  const workSummaryQuery = useQuery({
+    queryKey: ['employee-work-summary-draft', latestSession?.id ?? null],
+    enabled: Boolean(latestSession?.id),
+    queryFn: async () => {
+      try {
+        const res = await api<{ data?: { completed_work?: string; version?: number } }>(
+          `/api/v1/attendance/me/work-sessions/${latestSession!.id}/work-summary`,
+        );
+        return res.data ?? {};
+      } catch {
+        return {};
+      }
+    },
+  });
+
+  const summaryText = summaryDraft ?? String(workSummaryQuery.data?.completed_work ?? '');
+  const summaryVersion = summaryVersionOverride ?? Number(workSummaryQuery.data?.version ?? 0);
+
+  // Live timer clock
+  const activeTimer = timerQuery.data?.data ?? null;
+  const rawStarted = typeof activeTimer?.started_at_utc === 'string' ? activeTimer.started_at_utc.trim() : '';
+  const startedIso = rawStarted ? (rawStarted.includes('T') ? rawStarted : `${rawStarted.replace(' ', 'T')}Z`) : '';
+  const startedAtMs = startedIso ? Date.parse(startedIso) : Number.NaN;
+  const isTimerRunning = Boolean(activeTimer && !activeTimer.ended_at_utc && Number.isFinite(startedAtMs));
+
+  useEffect(() => {
+    if (!isTimerRunning) return;
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [isTimerRunning, startedAtMs]);
+
+  const recordedTaskSeconds = Number(taskTimeDay.recorded_task_seconds ?? 0);
+  const runningExtraSeconds = isTimerRunning ? Math.max(0, Math.floor((nowMs - startedAtMs) / 1000)) : 0;
+  const totalElapsedSeconds = recordedTaskSeconds + runningExtraSeconds;
+  const targetTaskSeconds = Math.max(28800, Number(taskTimeDay.eligible_work_seconds ?? 0) || 28800);
+  const timerProgressRatio = Math.min(1, totalElapsedSeconds / targetTaskSeconds);
+  const ringCircumference = 326.7;
+
+  const projectMap = useMemo(() => {
+    const list = projectsQuery.data?.data?.projects ?? [];
+    return new Map(list.map((p) => [Number(p.project_id ?? 0), p.name ?? p.project_code ?? 'Assigned Project']));
+  }, [projectsQuery.data]);
+  const pendingTasks = useMemo(() => projectsQuery.data?.data?.pending_tasks ?? [], [projectsQuery.data]);
+  const activeTaskObj = pendingTasks.find((t) => Number(t.id ?? 0) === Number(activeTimer?.project_task_id ?? 0));
+  const activeProjectName = activeTimer?.project_id
+    ? projectMap.get(Number(activeTimer.project_id)) ?? `Project #${activeTimer.project_id}`
+    : pendingTasks[0]?.project_id
+      ? projectMap.get(Number(pendingTasks[0].project_id)) ?? 'Assigned Project'
+      : 'No active project';
+  const activeTaskName = activeTaskObj?.title ?? (activeTimer?.project_task_id ? `Task #${activeTimer.project_task_id}` : pendingTasks[0]?.title ?? 'Select a task in Tasks');
+
+  const refreshAll = async () => {
+    await Promise.all([
+      dashboardQuery.refetch(),
+      daysQuery.refetch(),
+      timerQuery.refetch(),
+      queryClient.invalidateQueries({ queryKey: ['employee-attendance-option-days'] }),
+    ]);
+  };
+
+  const getGeoLocation = async () => {
+    if (!navigator.geolocation) {
+      throw new Error('Location services are unavailable in this browser. Use the Attendance page for full options.');
+    }
+    const pos = await new Promise<GeolocationPosition>((resolve, reject) =>
+      navigator.geolocation.getCurrentPosition(resolve, reject, { enableHighAccuracy: true, timeout: 10_000, maximumAge: 0 }),
+    );
+    return {
+      latitude: pos.coords.latitude,
+      longitude: pos.coords.longitude,
+      accuracy_meters: pos.coords.accuracy,
+      captured_at: new Date(pos.timestamp).toISOString(),
+    };
+  };
+
+  const sessionActionMutation = useMutation({
+    mutationFn: async (kind: 'checkin' | 'checkout' | 'break-start' | 'break-end') => {
+      if (kind === 'checkin') {
+        const loc = await getGeoLocation();
+        return api('/api/v1/attendance/work-sessions', {
+          method: 'POST',
+          body: JSON.stringify({ work_mode: workModeChoice, location: loc }),
+        });
+      }
+      if (!activeSession) throw new Error('No active session is open right now.');
+      if (kind === 'checkout') {
+        const loc = await getGeoLocation();
+        return api(`/api/v1/attendance/work-sessions/${activeSession.id}/end`, {
+          method: 'POST',
+          body: JSON.stringify({ location: loc }),
+        });
+      }
+      if (kind === 'break-start') {
+        return api(`/api/v1/attendance/work-sessions/${activeSession.id}/breaks`, {
+          method: 'POST',
+          body: JSON.stringify({ break_type: 'unscheduled' }),
+        });
+      }
+      if (!activeBreak) throw new Error('No active break is open.');
+      return api(`/api/v1/attendance/work-sessions/${activeSession.id}/breaks/${activeBreak.id}/end`, {
+        method: 'POST',
+        body: '{}',
+      });
+    },
+    onSuccess: async (_, kind) => {
+      const label = kind === 'checkin' ? 'Checked in successfully.' : kind === 'checkout' ? 'Checked out successfully.' : kind === 'break-start' ? 'Break started.' : 'Break ended.';
+      setActionNotice({ text: label });
+      await refreshAll();
+    },
+    onError: (err) => {
+      setActionNotice({ text: err instanceof ApiError ? err.message : err instanceof Error ? err.message : 'Action could not be completed.', error: true });
+    },
+  });
+
+  const timerMutation = useMutation({
+    mutationFn: async (action: 'pause' | 'stop') => {
+      if (!activeTimer?.project_id || !activeTimer?.project_task_id) {
+        throw new Error('No running task timer found. Start one from the Tasks page.');
+      }
+      return api(`/api/v1/projects/${activeTimer.project_id}/tasks/${activeTimer.project_task_id}/task-time/${action}`, {
+        method: 'POST',
+        body: JSON.stringify({ event_id: crypto.randomUUID() }),
+      });
+    },
+    onSuccess: async (_, action) => {
+      setActionNotice({ text: action === 'pause' ? 'Task timer paused.' : 'Task timer stopped.' });
+      await refreshAll();
+    },
+    onError: (err) => {
+      setActionNotice({ text: err instanceof ApiError ? err.message : err instanceof Error ? err.message : 'Timer update failed.', error: true });
+    },
+  });
+
+  const workModeMutation = useMutation({
+    mutationFn: async (nextMode: 'SYSTEM_WORK' | 'NON_SYSTEM_WORK') => {
+      setActivityMode(nextMode);
+      if (!activeSession) return null;
+      return api(`/api/v1/attendance/work-sessions/${activeSession.id}/work-mode`, {
+        method: 'POST',
+        body: JSON.stringify({
+          mode: nextMode,
+          ...(nextMode === 'NON_SYSTEM_WORK' ? { non_system_category: 'meeting_offline', description: 'Non-system work logged from dashboard' } : {}),
+        }),
+      });
+    },
+    onSuccess: async (res, nextMode) => {
+      if (res) {
+        setActionNotice({ text: `Work activity mode switched to ${nextMode === 'SYSTEM_WORK' ? 'System Work' : 'Non-System Work'}.` });
+        await refreshAll();
+      } else {
+        setActionNotice({ text: 'Preference noted. Check in on Attendance to apply live session tracking.' });
+      }
+    },
+    onError: (err) => {
+      setActionNotice({ text: err instanceof ApiError ? err.message : 'Work mode switch failed.', error: true });
+    },
+  });
+
+  const workSummaryMutation = useMutation({
+    mutationFn: async (submit: boolean) => {
+      const sid = latestSession?.id;
+      if (!sid) throw new Error('No attendance session found today for saving a work summary.');
+      return api(`/api/v1/attendance/me/work-sessions/${sid}/work-summary${submit ? '/submit' : ''}`, {
+        method: submit ? 'POST' : 'PUT',
+        body: JSON.stringify({
+          version: summaryVersion,
+          completed_work: summaryText,
+          pending_work: '',
+          progress_outcome: '',
+          challenges: '',
+          remarks: '',
+          regular_minutes: 0,
+          after_hours_minutes: 0,
+        }),
+      });
+    },
+    onSuccess: async (_, submit) => {
+      setSummaryVersionOverride((v) => (v ?? Number(workSummaryQuery.data?.version ?? 0)) + 1);
+      setActionNotice({ text: submit ? 'Work summary submitted.' : 'Work summary draft saved.' });
+      await workSummaryQuery.refetch();
+      await refreshAll();
+    },
+    onError: (err) => {
+      setActionNotice({ text: err instanceof ApiError ? err.message : err instanceof Error ? err.message : 'Summary could not be saved.', error: true });
+    },
+  });
+
+  // Derive greeting + status
+  const hour = new Date().getHours();
+  const greeting = hour < 12 ? 'Good Morning' : hour < 17 ? 'Good Afternoon' : 'Good Evening';
+  const firstName = name.trim().split(/\s+/)[0] || 'Employee';
+  const formattedTodayLabel = new Intl.DateTimeFormat('en-US', {
+    weekday: 'short', month: 'short', day: 'numeric', year: 'numeric',
+  }).format(new Date());
+
+  const workStateCode = String(workState.state ?? 'no_recorded_session');
+  const statusPill = activeBreak || workStateCode === 'on_break'
+    ? { label: 'On Break', color: '#2f80c4' }
+    : activeSession || workStateCode === 'in_session'
+      ? { label: 'Present', color: '#1f9d63' }
+      : { label: 'Offline', color: '#7d8f89' };
+
+  const reconciliation = asRecord(attendanceToday.reconciliation);
+  const biometricStatus = reconciliation.biometric_status ? formatEnumText(String(reconciliation.biometric_status)) : 'Pending / Portal';
+  const breakRecorded = Number(breakSummary.recorded_minutes ?? 0);
+  const breakAllowed = Number(breakSummary.scheduled_allowance_minutes ?? 45) || 45;
+  const breakPercent = Math.min(100, Math.round((breakRecorded / breakAllowed) * 100));
+
+  // Live & completed activity breakdown (prefer real-time live_activity so mid-shift Electron input/idle reflects immediately)
+  const classification = asRecord(activitySummary.classification);
+  const completedAct = asRecord(activitySummary.activity);
+  const liveAct = asRecord(activitySummary.live_activity);
+  const actSource = Object.keys(liveAct).length > 0 ? liveAct : completedAct;
+  const presenceDevice = presenceQuery.data?.data?.[0];
+
+  const sysSec = Number(actSource.system_active_seconds ?? presenceDevice?.today_active_seconds ?? (Number(actSource.active_minutes ?? 0) * 60));
+  const idleSec = Number(actSource.system_idle_seconds ?? presenceDevice?.today_idle_seconds ?? (Number(actSource.idle_minutes ?? 0) * 60));
+  const nonSysSec = Number(actSource.declared_non_system_seconds ?? (Number(classification.non_system_work_minutes ?? 0) * 60));
+  const brkSec = Number(actSource.break_seconds ?? (Number(classification.break_minutes ?? breakRecorded ?? 0) * 60));
+  const offSec = Number(actSource.offline_seconds ?? 0) + Number(actSource.unknown_or_unverified_seconds ?? 0);
+  const totalBreakDownSec = sysSec + idleSec + nonSysSec + brkSec + offSec;
+  const pctOf = (v: number) => (totalBreakDownSec > 0 ? Math.round((v / totalBreakDownSec) * 100) : 0);
+  const fmtSecOrMin = (s: number) => (s > 0 && s < 60 ? `${s}s` : formatMinutesCompact(Math.round(s / 60)));
+  const liveProductivityPct = (sysSec + idleSec) > 0
+    ? Math.round((sysSec / (sysSec + idleSec)) * 100)
+    : (presenceDevice?.today_productivity_percent ?? null);
+
+  // Weekly attendance bar data from real /api/v1/attendance/me/days
+  const weeklyBars = useMemo(() => {
+    const dayMap = new Map<string, number>();
+    days.forEach((d) => {
+      const totalMins = d.sessions.reduce((acc, s) => {
+        if (!s.check_in_at_utc) return acc;
+        const start = Date.parse(s.check_in_at_utc);
+        const end = s.check_out_at_utc ? Date.parse(s.check_out_at_utc) : Date.now();
+        if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return acc;
+        return acc + (end - start) / 60_000;
+      }, 0);
+      dayMap.set(d.work_date, Math.round(totalMins));
+    });
+    const list: { label: string; hours: number; caption: string; active: boolean }[] = [];
+    for (let i = -4; i <= 0; i++) {
+      const iso = istDate(i);
+      const dt = new Date(`${iso}T12:00:00Z`);
+      const label = dt.toLocaleDateString('en-US', { weekday: 'short' });
+      const mins = dayMap.get(iso) ?? 0;
+      list.push({
+        label,
+        hours: Math.round((mins / 60) * 100) / 100,
+        caption: mins > 0 ? formatMinutesCompact(mins) : '0h 00m',
+        active: i === 0,
+      });
+    }
+    return list;
+  }, [days]);
+  const weeklyTotalMins = weeklyBars.reduce((acc, b) => acc + Math.round(b.hours * 60), 0);
+
+  const allocatedMin = Math.round(recordedTaskSeconds / 60);
+  const unallocatedMin = Math.round(Number(taskTimeDay.unallocated_work_seconds ?? 0) / 60);
+  const tcrStatusCounts = asRecord(tcrData.status_counts);
+  const tcrStatusLabel = Object.keys(tcrStatusCounts)[0] ? formatEnumText(Object.keys(tcrStatusCounts)[0]) : 'Not Filed';
+  const meetingsList = meetingsQuery.data?.data ?? [];
+  const notificationsList = notificationsQuery.data?.data ?? [];
+  const pendingReqItems = [
+    { label: 'WFH requests pending', count: Number(pendingReqData.wfh ?? 0), color: '#2f80c4' },
+    { label: 'Overtime requests pending', count: Number(pendingReqData.overtime ?? 0), color: '#d98a1f' },
+    { label: 'Official duty requests pending', count: Number(pendingReqData.official_duty ?? 0), color: '#8b6fd1' },
+    { label: 'Attendance corrections pending', count: Number(pendingReqData.attendance_corrections ?? 0), color: '#c0392b' },
+  ].filter((x) => x.count > 0);
+
+  return (
+    <div>
+      {/* Greeting Row */}
+      <div className="gr">
+        <div>
+          <span className="lv" style={{ '--c': statusPill.color } as CSSProperties}>
+            <i />
+            <span>{statusPill.label}</span>
+            {profile.designation ? <span>· {String(profile.designation)}</span> : null}
+          </span>
+          <h1>
+            {greeting}, <span style={{ color: 'var(--a)' }}>{firstName}</span>
+          </h1>
+          <small>Stay focused, complete your tasks, and keep your work updated.</small>
+        </div>
+        <div className="bt">
+          <span className="gh">
+            <PortalIcon name="cal" size={16} />
+            <span>{formattedTodayLabel}</span>
+          </span>
+          {activeSession ? (
+            <button
+              type="button"
+              className="bk"
+              disabled={sessionActionMutation.isPending}
+              onClick={() => sessionActionMutation.mutate('checkout')}
+            >
+              Clock out
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="bk"
+              disabled={sessionActionMutation.isPending}
+              onClick={() => sessionActionMutation.mutate('checkin')}
+            >
+              Clock in
+            </button>
+          )}
+        </div>
+      </div>
+
+      {dashboardQuery.isPending && <p role="status" className="status">Loading your workspace metrics…</p>}
+      {dashboardQuery.isError && (
+        <div className="bn2" role="alert" style={{ borderColor: '#c0392b' }}>
+          <span>
+            {dashboardQuery.error instanceof ApiError && dashboardQuery.error.status === 403
+              ? 'Your account is not authorized for the Employee dashboard.'
+              : 'Live dashboard metrics could not be loaded right now.'}
+          </span>
+          <button type="button" className="gh" onClick={() => void dashboardQuery.refetch()}>Retry</button>
+        </div>
+      )}
+      {actionNotice && (
+        <div className="bn2" role={actionNotice.error ? 'alert' : 'status'} style={actionNotice.error ? { borderColor: '#e8735a', padding: '12px 18px' } : { padding: '12px 18px' }}>
+          <span className="f1">{actionNotice.text}</span>
+          <button type="button" className="chp" onClick={() => setActionNotice(null)}>Dismiss</button>
+        </div>
+      )}
+
+      {/* Row 1: Attendance Status | Active Task Timer | Break | Work Activity Mode */}
+      <div className="e4">
+        <section className="c">
+          <div className="hd">
+            <h3>
+              <span style={{ display: 'inline-flex', gap: 9, alignItems: 'center' }}>
+                <span style={{ color: 'var(--a)', display: 'inline-flex' }}><PortalIcon name="cal" size={20} /></span>
+                Attendance Status
+              </span>
+            </h3>
+            <span className="pill" style={{ '--c': statusPill.color } as CSSProperties}><i />{statusPill.label}</span>
+          </div>
+          <div className="er">
+            <span className="kt2" style={{ width: 34, height: 34 }}><PortalIcon name="ok" size={17} /></span>
+            <span className="f1"><b>Check-in</b><small>{profile.current_office ? String(profile.current_office) : 'Portal'}</small></span>
+            <b>{formatTimeShort(latestSession?.check_in_at_utc)}</b>
+          </div>
+          <div className="er">
+            <span className="kt2" style={{ width: 34, height: 34 }}><PortalIcon name="clock" size={17} /></span>
+            <span className="f1"><b>Check-out</b></span>
+            <b>{formatTimeShort(latestSession?.check_out_at_utc)}</b>
+          </div>
+          <div className="er">
+            <span className="kt2" style={{ width: 34, height: 34 }}><PortalIcon name="shield" size={17} /></span>
+            <span className="f1"><b>Biometric Status</b></span>
+            <b style={{ color: '#5ee0a0' }}>{biometricStatus}</b>
+          </div>
+          <div className="er">
+            <span className="kt2" style={{ width: 34, height: 34 }}><PortalIcon name="mon" size={17} /></span>
+            <span className="f1"><b>Portal Status</b></span>
+            <b style={{ color: activeSession ? '#5ee0a0' : 'var(--mu)' }}>{activeSession ? 'Active ✓' : 'Idle'}</b>
+          </div>
+          <div className="er" style={{ borderTop: '1px solid var(--ln)', flexWrap: 'wrap', gap: 8 }}>
+            <b style={{ marginRight: 'auto', whiteSpace: 'nowrap' }}>Work Mode:</b>
+            <button type="button" className={`chp ${workModeChoice === 'office' ? 'on' : ''}`} onClick={() => setWorkModeChoice('office')}>
+              <PortalIcon name="brief" size={14} /> Office
+            </button>
+            <button type="button" className={`chp ${workModeChoice === 'remote' ? 'on' : ''}`} onClick={() => setWorkModeChoice('remote')}>
+              <PortalIcon name="home" size={14} /> WFH
+            </button>
+          </div>
+        </section>
+
+        <section className="c">
+          <div className="hd">
+            <h3>
+              <span style={{ display: 'inline-flex', gap: 9, alignItems: 'center' }}>
+                <span style={{ color: 'var(--a)', display: 'inline-flex' }}><PortalIcon name="clock" size={20} /></span>
+                Active Task Timer
+              </span>
+            </h3>
+            <span className="pill" style={{ '--c': isTimerRunning ? '#1f9d63' : '#d98a1f' } as CSSProperties}>
+              <i />{isTimerRunning ? 'Working' : 'Paused'}
+            </span>
+          </div>
+          <div style={{ display: 'flex', gap: 14, alignItems: 'center', flexWrap: 'wrap' }}>
+            <div className="dn" style={{ margin: 0, width: 124, height: 124, flex: 'none' }}>
+              <svg viewBox="0 0 120 120" width="100%" height="100%">
+                <circle cx="60" cy="60" r="52" fill="none" stroke="var(--tk)" strokeWidth="9" />
+                <circle
+                  cx="60"
+                  cy="60"
+                  r="52"
+                  fill="none"
+                  stroke="var(--a)"
+                  strokeWidth="9"
+                  strokeLinecap="round"
+                  strokeDasharray={`${(ringCircumference * timerProgressRatio).toFixed(1)} ${ringCircumference}`}
+                />
+              </svg>
+              <div className="dc">
+                <small>Elapsed Time</small>
+                <b style={{ fontSize: 17 }}>{formatSecondsClock(totalElapsedSeconds)}</b>
+                <small>of {formatSecondsClock(targetTaskSeconds)}</small>
+              </div>
+            </div>
+            <div className="f1" style={{ minWidth: 118 }}>
+              <small>Project</small>
+              <b style={{ display: 'block', marginBottom: 8 }}>{activeProjectName}</b>
+              <small>Current Task</small>
+              <b style={{ display: 'block' }}>{activeTaskName}</b>
+            </div>
+          </div>
+          <div className="etb">
+            <button
+              type="button"
+              className="xb"
+              disabled={!isTimerRunning || timerMutation.isPending}
+              onClick={() => timerMutation.mutate('pause')}
+            >
+              Pause
+            </button>
+            <Link className="xb" to="/tasks">Switch Task</Link>
+            <button
+              type="button"
+              className="xb"
+              disabled={!isTimerRunning || timerMutation.isPending}
+              onClick={() => timerMutation.mutate('stop')}
+            >
+              Stop
+            </button>
+            <button
+              type="button"
+              className="xb d"
+              disabled={!activeSession || sessionActionMutation.isPending}
+              onClick={() => sessionActionMutation.mutate('checkout')}
+            >
+              <PortalIcon name="ok" size={15} /> End Work
+            </button>
+          </div>
+        </section>
+
+        <section className="c">
+          <div className="hd">
+            <h3>
+              <span style={{ display: 'inline-flex', gap: 9, alignItems: 'center' }}>
+                <span style={{ color: 'var(--a)', display: 'inline-flex' }}><PortalIcon name="cup" size={20} /></span>
+                Break
+              </span>
+            </h3>
+            {activeBreak && <span className="pill" style={{ '--c': '#2f80c4' } as CSSProperties}><i />Active</span>}
+          </div>
+          <div className="gv" style={{ margin: '10px 0 14px' }}>
+            <small>Break Time</small>
+            <b style={{ fontSize: 28 }}>{breakRecorded}m / {breakAllowed}m</b>
+          </div>
+          <span className="bar"><i style={{ width: `${breakPercent}%` }} /></span>
+          <div className="etb" style={{ gridTemplateColumns: '1fr', marginTop: 18 }}>
+            <button
+              type="button"
+              className="xb p"
+              disabled={!activeSession || Boolean(activeBreak) || sessionActionMutation.isPending}
+              onClick={() => sessionActionMutation.mutate('break-start')}
+            >
+              Start Break
+            </button>
+            <button
+              type="button"
+              className="xb"
+              disabled={!activeBreak || sessionActionMutation.isPending}
+              onClick={() => sessionActionMutation.mutate('break-end')}
+            >
+              End Break
+            </button>
+          </div>
+        </section>
+
+        <section className="c">
+          <div className="hd">
+            <h3>
+              <span style={{ display: 'inline-flex', gap: 9, alignItems: 'center' }}>
+                <span style={{ color: 'var(--a)', display: 'inline-flex' }}><PortalIcon name="cal" size={20} /></span>
+                Work Activity Mode
+              </span>
+            </h3>
+          </div>
+          <div className="etb" style={{ marginTop: 0 }}>
+            <button
+              type="button"
+              className={`xt ${activityMode === 'SYSTEM_WORK' ? 'on' : ''}`}
+              disabled={workModeMutation.isPending}
+              onClick={() => workModeMutation.mutate('SYSTEM_WORK')}
+            >
+              <PortalIcon name="mon" size={22} />
+              <div>System Work</div>
+              <small>(Tracked)</small>
+            </button>
+            <button
+              type="button"
+              className={`xt ${activityMode === 'NON_SYSTEM_WORK' ? 'on' : ''}`}
+              disabled={workModeMutation.isPending}
+              onClick={() => workModeMutation.mutate('NON_SYSTEM_WORK')}
+            >
+              <PortalIcon name="clip" size={22} />
+              <div>Non-System Work</div>
+              <small>(Manual)</small>
+            </button>
+          </div>
+          <div className="ch" style={{ marginTop: 12, fontSize: 12, borderRadius: 14 }}>
+            {presenceDevice ? (
+              <div>
+                <b>Desktop ({presenceDevice.device_name ?? 'Companion'})</b>: {formatEnumText(String(presenceDevice.connection_state ?? 'unknown'))} · {formatEnumText(String(presenceDevice.work_state ?? 'unknown'))}
+                {liveProductivityPct !== null ? <span style={{ color: '#5ee0a0', fontWeight: 700 }}> · {liveProductivityPct}% productive</span> : null}
+              </div>
+            ) : activityMode === 'SYSTEM_WORK'
+              ? 'System Work captures desktop companion keyboard/mouse activity during your active portal session.'
+              : 'Non-System Work records verified offline/meeting intervals for reconciliation.'}
+          </div>
+        </section>
+      </div>
+
+      {/* Row 2: Work Summary | TCR | Activity Breakdown | Weekly Hours */}
+      <div className="e4">
+        <section className="c">
+          <div className="hd">
+            <h3>
+              <span style={{ display: 'inline-flex', gap: 9, alignItems: 'center' }}>
+                <span style={{ color: 'var(--a)', display: 'inline-flex' }}><PortalIcon name="doc" size={20} /></span>
+                Work Summary <small>(End of Day)</small>
+              </span>
+            </h3>
+          </div>
+          <textarea
+            className="esum"
+            maxLength={1000}
+            placeholder="Summarize completed work, pending tasks, and blockers for today…"
+            value={summaryText}
+            onChange={(e) => setSummaryDraft(e.target.value)}
+          />
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 10, gap: 8, flexWrap: 'wrap' }}>
+            <small>{summaryText.length} / 1,000</small>
+            <span style={{ display: 'flex', gap: 8 }}>
+              <button
+                type="button"
+                className="xb"
+                disabled={!latestSession || workSummaryMutation.isPending}
+                onClick={() => workSummaryMutation.mutate(false)}
+              >
+                <PortalIcon name="doc" size={14} /> Save Draft
+              </button>
+              <button
+                type="button"
+                className="xb p"
+                disabled={!latestSession || workSummaryMutation.isPending || summaryText.trim().length === 0}
+                onClick={() => workSummaryMutation.mutate(true)}
+              >
+                <PortalIcon name="plane" size={14} /> Submit
+              </button>
+            </span>
+          </div>
+        </section>
+
+        <section className="c">
+          <div className="hd">
+            <h3>
+              <span style={{ display: 'inline-flex', gap: 9, alignItems: 'center' }}>
+                <span style={{ color: 'var(--a)', display: 'inline-flex' }}><PortalIcon name="doc" size={20} /></span>
+                TCR – Daily Work Log
+              </span>
+            </h3>
+          </div>
+          <div className="er">
+            <span className="kt2" style={{ width: 34, height: 34 }}><PortalIcon name="clock" size={17} /></span>
+            <span className="f1"><b>Allocated Time</b></span>
+            <b>{formatMinutesCompact(allocatedMin)}</b>
+          </div>
+          <div className="er">
+            <span className="kt2" style={{ width: 34, height: 34 }}><PortalIcon name="clock" size={17} /></span>
+            <span className="f1"><b>Unallocated Time</b></span>
+            <b>{formatMinutesCompact(unallocatedMin)}</b>
+          </div>
+          <div className="er">
+            <b className="f1">TCR Status</b>
+            <span className="pill" style={{ '--c': '#d98a1f' } as CSSProperties}><i />{tcrStatusLabel}</span>
+          </div>
+          <div className="etb">
+            <Link className="xb" to="/tcr"><PortalIcon name="doc" size={14} /> Edit TCR</Link>
+            <Link className="xb p" to="/tcr"><PortalIcon name="plane" size={14} /> Open TCR</Link>
+          </div>
+        </section>
+
+        <section className="c">
+          <div className="hd">
+            <div>
+              <h3>
+                <span style={{ display: 'inline-flex', gap: 9, alignItems: 'center' }}>
+                  <span style={{ color: 'var(--a)', display: 'inline-flex' }}><PortalIcon name="bars" size={20} /></span>
+                  <span>Activity Breakdown</span>
+                </span>
+              </h3>
+              <small>Today&apos;s desktop &amp; session breakdown</small>
+            </div>
+            {liveProductivityPct !== null && (
+              <span className="pill" style={{ '--c': liveProductivityPct >= 75 ? '#1f9d63' : '#d98a1f' } as CSSProperties}>
+                <i />{liveProductivityPct}% Productive
+              </span>
+            )}
+          </div>
+          <DonutChart
+            compact
+            totalLabel={fmtSecOrMin(totalBreakDownSec)}
+            subtitle="Total Tracked"
+            segments={[
+              { label: 'System Active', value: sysSec, color: '#1fb89a', displayValue: `${pctOf(sysSec)}% · ${fmtSecOrMin(sysSec)}` },
+              { label: 'Idle', value: idleSec, color: '#d98a1f', displayValue: `${pctOf(idleSec)}% · ${fmtSecOrMin(idleSec)}` },
+              { label: 'Non-System', value: nonSysSec, color: '#2f80c4', displayValue: `${pctOf(nonSysSec)}% · ${fmtSecOrMin(nonSysSec)}` },
+              { label: 'Break', value: brkSec, color: '#e0644b', displayValue: `${pctOf(brkSec)}% · ${fmtSecOrMin(brkSec)}` },
+              { label: 'Offline/Unverified', value: offSec, color: '#7d8f89', displayValue: `${pctOf(offSec)}% · ${fmtSecOrMin(offSec)}` },
+            ]}
+          />
+        </section>
+
+        <section className="c">
+          <div className="hd">
+            <h3>
+              <span style={{ display: 'inline-flex', gap: 9, alignItems: 'center' }}>
+                <span style={{ color: 'var(--a)', display: 'inline-flex' }}><PortalIcon name="cal" size={20} /></span>
+                Weekly Hours / Attendance
+              </span>
+            </h3>
+            <small>Total: <b>{formatMinutesCompact(weeklyTotalMins)}</b></small>
+          </div>
+          <WeeklyHoursBars days={weeklyBars} />
+        </section>
+      </div>
+
+      {/* Row 3: Quick Actions | Meetings & Tasks Queue | Notifications & Approval Updates */}
+      <div className="e3">
+        <section className="c">
+          <div className="hd">
+            <h3>
+              <span style={{ display: 'inline-flex', gap: 9, alignItems: 'center' }}>
+                <span style={{ color: 'var(--a)', display: 'inline-flex' }}><PortalIcon name="bolt" size={20} /></span>
+                Quick Actions
+              </span>
+            </h3>
+          </div>
+          <div className="r" style={{ gridTemplateColumns: 'repeat(2,minmax(0,1fr))', margin: 0 }}>
+            {[
+              { label: 'Leave Request', icon: 'cal' as const, to: '/leave' },
+              { label: 'Overtime Request', icon: 'clock' as const, to: '/overtime' },
+              { label: 'Official Duty', icon: 'brief' as const, to: '/on-duty' },
+              { label: 'WFH Request', icon: 'home' as const, to: '/wfh' },
+            ].map((q) => (
+              <Link
+                key={q.label}
+                to={q.to}
+                className="qa"
+                style={{ flexDirection: 'column', textAlign: 'center', justifyContent: 'center', gap: 8 }}
+              >
+                <span className="ic"><PortalIcon name={q.icon} size={20} /></span>
+                <b>{q.label}</b>
+              </Link>
+            ))}
+          </div>
+        </section>
+
+        <section className="c">
+          <div className="hd">
+            <h3>
+              <span style={{ display: 'inline-flex', gap: 9, alignItems: 'center' }}>
+                <span style={{ color: 'var(--a)', display: 'inline-flex' }}><PortalIcon name="cal" size={20} /></span>
+                Meetings &amp; Tasks Queue
+              </span>
+            </h3>
+            <Link className="vd-link" to={queueTab === 'meetings' ? '/meetings' : '/tasks'}>View All →</Link>
+          </div>
+          <div className="sg" style={{ marginBottom: 10, width: '100%' }}>
+            <button type="button" style={{ flex: 1 }} className={queueTab === 'meetings' ? 'on' : ''} onClick={() => setQueueTab('meetings')}>
+              Meetings ({meetingsList.length})
+            </button>
+            <button type="button" style={{ flex: 1 }} className={queueTab === 'tasks' ? 'on' : ''} onClick={() => setQueueTab('tasks')}>
+              Tasks ({pendingTasks.length})
+            </button>
+          </div>
+          {queueTab === 'meetings' ? (
+            meetingsList.length === 0 ? (
+              <p className="dashboard-empty">No upcoming or recent meetings scheduled in this window.</p>
+            ) : (
+              meetingsList.slice(0, 4).map((m, i) => (
+                <div className="li" key={`${m.title ?? 'meeting'}-${i}`} style={{ gridTemplateColumns: 'auto 1fr auto' }}>
+                  <span className="kt2" style={{ width: 34, height: 34 }}><PortalIcon name="cal" size={16} /></span>
+                  <span>
+                    <b>{m.title ?? 'Scheduled meeting'}</b>
+                    <small>{m.starts_at_utc ? formatTimestamp(m.starts_at_utc) : 'Time scheduled'}</small>
+                  </span>
+                  <Link className="chp" to="/meetings">Open</Link>
+                </div>
+              ))
+            )
+          ) : pendingTasks.length === 0 ? (
+            <p className="dashboard-empty">No pending assigned project tasks at the moment.</p>
+          ) : (
+            pendingTasks.slice(0, 4).map((t, i) => (
+              <div className="li" key={`${t.id ?? i}`} style={{ gridTemplateColumns: 'auto 1fr auto' }}>
+                <span className="kt2" style={{ width: 34, height: 34 }}><PortalIcon name="task" size={16} /></span>
+                <span>
+                  <b>{t.title ?? 'Assigned task'}</b>
+                  <small>{projectMap.get(Number(t.project_id ?? 0)) ?? 'Project'} · {formatEnumText(String(t.effective_status ?? 'open'))}</small>
+                </span>
+                <Link className="chp" to="/tasks">Open</Link>
+              </div>
+            ))
+          )}
+        </section>
+
+        <section className="c">
+          <div className="hd">
+            <h3>
+              <span style={{ display: 'inline-flex', gap: 9, alignItems: 'center' }}>
+                <span style={{ color: 'var(--a)', display: 'inline-flex' }}><PortalIcon name="bell" size={20} /></span>
+                Notifications &amp; Updates
+              </span>
+            </h3>
+            <Link className="vd-link" to="/notifications">View All →</Link>
+          </div>
+          {notificationsList.length === 0 && pendingReqItems.length === 0 ? (
+            <p className="dashboard-empty">
+              {unread > 0 ? `${unread} unread update(s) in Notifications.` : 'You are all caught up — no pending alerts.'}
+            </p>
+          ) : (
+            <>
+              {pendingReqItems.map((req) => (
+                <div className="li" key={req.label} style={{ '--c': req.color } as CSSProperties}>
+                  <span className="dot"><i /></span>
+                  <span><b>{req.label}</b></span>
+                  <span className="cnt">{req.count}</span>
+                </div>
+              ))}
+              {notificationsList.slice(0, 4).map((n, idx) => {
+                const payloadData = asRecord(n.data);
+                const msg = String(n.title ?? payloadData.title ?? n.message ?? payloadData.message ?? n.body ?? 'Workspace notification');
+                return (
+                  <div className="li" key={`${n.id ?? idx}`} style={{ '--c': n.read_at ? '#7d8f89' : '#1f9d63' } as CSSProperties}>
+                    <span className="dot"><i /></span>
+                    <span>
+                      <b>{msg}</b>
+                      {n.created_at ? <small>{formatTimestamp(n.created_at)}</small> : null}
+                    </span>
+                    <small>{n.read_at ? 'Read' : 'New'}</small>
+                  </div>
+                );
+              })}
+            </>
+          )}
+        </section>
+      </div>
+    </div>
+  );
 }
