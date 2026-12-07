@@ -4,7 +4,8 @@ param(
     [switch]$TrustRootHere,
     [switch]$OpenLanFirewall,
     [switch]$RestartReviewServices,
-    [switch]$RestoreLanSetup
+    [switch]$RestoreLanSetup,
+    [switch]$StopLanPortal
 )
 
 $ErrorActionPreference = 'Stop'
@@ -52,6 +53,32 @@ if ($RestoreLanSetup) {
     return
 }
 
+if ($StopLanPortal) {
+    $viteProcesses = Get-CimInstance Win32_Process | Where-Object {
+        $_.Name -eq 'node.exe' -and $_.CommandLine -like "*$repositoryPath*" -and $_.CommandLine -match 'vite.*5175'
+    }
+    foreach ($process in $viteProcesses) { Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue }
+    $deadline = (Get-Date).AddSeconds(10)
+    do {
+        $listener = Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue
+        if (!$listener) { break }
+        Start-Sleep -Milliseconds 250
+    } while ((Get-Date) -lt $deadline)
+    if ($listener) { throw 'LAN portal is still listening.' }
+    $rootPath = Join-Path $tlsRoot 'review-root.cer'
+    $rootTrustedRemoved = $false
+    if (Test-Path -LiteralPath $rootPath) {
+        $rootCert = [Security.Cryptography.X509Certificates.X509Certificate2]::new($rootPath)
+        $trustedRoot = Get-ChildItem Cert:\CurrentUser\Root -ErrorAction SilentlyContinue | Where-Object Thumbprint -eq $rootCert.Thumbprint
+        if ($trustedRoot) {
+            $trustedRoot | Remove-Item -Force -ErrorAction SilentlyContinue
+            $rootTrustedRemoved = $true
+        }
+    }
+    [pscustomobject]@{ PortalStopped = $true; TemporaryRootTrustRemoved = $rootTrustedRemoved }
+    return
+}
+
 if (!(Test-Path -LiteralPath $startReview -PathType Leaf)) { throw 'The private local review launcher is missing.' }
 $network = Get-NetIPConfiguration -InterfaceAlias $InterfaceAlias -ErrorAction Stop | Where-Object { $_.NetAdapter.Status -eq 'Up' -and $_.IPv4Address } | Select-Object -First 1
 if (!$network) { throw "No active IPv4 address found on $InterfaceAlias." }
@@ -89,10 +116,17 @@ if (!$leaf) {
 $pfxPath = Join-Path $tlsRoot 'review-server.pfx'
 $passPath = Join-Path $tlsRoot 'review-server.pass.dpapi'
 $caPath = Join-Path $tlsRoot 'review-root.cer'
-Add-Type -AssemblyName System.Security.Cryptography.ProtectedData -ErrorAction Stop
+if (-not ('System.Security.Cryptography.ProtectedData' -as [type])) {
+    try { Add-Type -AssemblyName System.Security.Cryptography.ProtectedData -ErrorAction Stop }
+    catch { Add-Type -AssemblyName System.Security -ErrorAction Stop }
+}
 $protectionScope = [Security.Cryptography.DataProtectionScope]::CurrentUser
 if (!(Test-Path $passPath)) {
-    $pass = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+    $randomBytes = New-Object byte[] 32
+    $randomGenerator = [Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $randomGenerator.GetBytes($randomBytes) } finally { $randomGenerator.Dispose() }
+    $pass = [BitConverter]::ToString($randomBytes).Replace('-', '').ToLowerInvariant()
+    [Array]::Clear($randomBytes, 0, $randomBytes.Length)
     $passBytes = [Text.Encoding]::UTF8.GetBytes($pass)
     $protectedPass = [Security.Cryptography.ProtectedData]::Protect($passBytes, $null, $protectionScope)
     [IO.File]::WriteAllBytes($passPath, $protectedPass)
@@ -215,8 +249,8 @@ try {
     WifiSubnet = $remoteCidr
     RootCertificate = $distributionCert
     RootTrustedOnThisDevice = [bool]$TrustRootHere
-    FirewallRuleCreated = [bool]$OpenLanFirewall
+    FirewallRuleCreated = [bool](Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue)
     BroadNodeRulesTemporarilyDisabled = [bool]($OpenLanFirewall -and $broadNodeRules.Count -gt 0)
     CloudflareOrPublicTunnel = 'Not used'
-    NextStep = 'Install the public root certificate on every test device before opening the HTTPS portal or Electron app. Run this script with -RestoreLanSetup after testing.'
+    NextStep = 'Install the public root certificate on every test device before opening the HTTPS portal or Electron app. Stop with -StopLanPortal, then run Set-EevReviewLanFirewall.ps1 -Restore as Administrator after testing.'
 }
