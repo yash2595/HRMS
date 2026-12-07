@@ -144,6 +144,13 @@ class WorkspaceContext
             return null;
         }
 
+        if (DB::transactionLevel() === 0) {
+            $cachedName = $request->attributes->get('workspace.role_name');
+            if (is_string($cachedName) && $cachedName !== '') {
+                return $cachedName;
+            }
+        }
+
         $query = $user->roles()
             ->whereKey((int) $roleId)
             ->where('roles.guard_name', 'web');
@@ -165,8 +172,22 @@ class WorkspaceContext
             (int) $contextUserId !== (int) $user->getKey()
             || ! is_numeric($roleId)
             || ($guardName !== null && $guardName !== 'web')
-            || ! $this->isAssignedRole($user, (int) $roleId, $lock)
         ) {
+            return false;
+        }
+
+        $roleIdInt = (int) $roleId;
+        if (! $lock) {
+            $assignKey = 'workspace.assigned.'.$user->getKey().'.'.$roleIdInt;
+            $assigned = $request->attributes->get($assignKey);
+            if ($assigned === null) {
+                $assigned = $this->isAssignedRole($user, $roleIdInt, false);
+                $request->attributes->set($assignKey, $assigned);
+            }
+            if (! $assigned) {
+                return false;
+            }
+        } elseif (! $this->isAssignedRole($user, $roleIdInt, true)) {
             return false;
         }
 
@@ -196,20 +217,28 @@ class WorkspaceContext
             return false;
         }
 
+        if (! $lock) {
+            $permKey = 'workspace.perms.'.$roleIdInt;
+            $permMap = $request->attributes->get($permKey);
+            if (! is_array($permMap)) {
+                $names = $this->permissionsByRole([$roleIdInt])[$roleIdInt] ?? [];
+                $permMap = array_fill_keys($names, true);
+                $request->attributes->set($permKey, $permMap);
+            }
+
+            return isset($permMap[$permission]);
+        }
+
         $query = DB::table($tables['role_has_permissions'].' as role_permissions')
             ->join($tables['permissions'].' as permissions', 'permissions.id', '=', 'role_permissions.'.$permissionPivot)
-            ->where('role_permissions.'.$rolePivot, (int) $roleId)
+            ->where('role_permissions.'.$rolePivot, $roleIdInt)
             ->where('permissions.guard_name', $guardName)
             ->where('permissions.name', $permission)
             ->select('role_permissions.'.$rolePivot);
 
-        if ($lock) {
-            $query->lockForUpdate();
+        $query->lockForUpdate();
 
-            return $query->first() !== null;
-        }
-
-        return $query->exists();
+        return $query->first() !== null;
     }
 
     /** @return array{id: int, name: string, permissions: list<string>} */
@@ -389,6 +418,7 @@ class WorkspaceContext
         $request->attributes->set('workspace.user_id', (int) $user->getKey());
         $request->attributes->set('workspace.role_id', (int) $role->getKey());
         $request->attributes->set('workspace.role_name', (string) $role->name);
+        $request->attributes->set('workspace.assigned.'.$user->getKey().'.'.(int) $role->getKey(), true);
         $request->attributes->set('workspace.invalidated', false);
     }
 

@@ -11,6 +11,7 @@ use App\Services\Projects\ProjectAccess;
 use App\Services\Projects\ProjectFinanceService;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
 class WorkspaceDashboardService
@@ -30,19 +31,27 @@ class WorkspaceDashboardService
     /** @return array<string, mixed> */
     public function forWorkspace(User $actor, string $workspace, string $from, string $to): array
     {
-        $sections = match ($workspace) {
-            'Employee' => $this->employee($actor, $from, $to),
-            'Team Leader', 'Manager' => $this->team($actor, $workspace, $from, $to),
-            'HR', 'Admin' => $this->organization($actor, $workspace, $from, $to),
-            default => abort(403),
+        $build = function () use ($actor, $workspace, $from, $to): array {
+            $sections = match ($workspace) {
+                'Employee' => $this->employee($actor, $from, $to),
+                'Team Leader', 'Manager' => $this->team($actor, $workspace, $from, $to),
+                'HR', 'Admin' => $this->organization($actor, $workspace, $from, $to),
+                default => abort(403),
+            };
+
+            return [
+                'workspace' => $workspace,
+                'range' => ['from' => $from, 'to' => $to, 'basis' => 'attendance_work_date'],
+                'generated_at_utc' => CarbonImmutable::now('UTC')->toIso8601String(),
+                'sections' => $sections,
+            ];
         };
 
-        return [
-            'workspace' => $workspace,
-            'range' => ['from' => $from, 'to' => $to, 'basis' => 'attendance_work_date'],
-            'generated_at_utc' => CarbonImmutable::now('UTC')->toIso8601String(),
-            'sections' => $sections,
-        ];
+        if (app()->isProduction()) {
+            return Cache::remember("ws-dash:{$actor->getKey()}:{$workspace}:{$from}:{$to}", 15, $build);
+        }
+
+        return $build();
     }
 
     /** @return array<string, mixed> */
@@ -483,10 +492,15 @@ class WorkspaceDashboardService
         } else {
             $salaryQuery->whereIn('employee_id', (clone $employees)->select('employees.id'));
         }
-        $salary = $salaryPermission !== null && $this->scope->hasPermission($actor, $salaryPermission)
-            ? $this->ready(['slip_status_counts' => $this->groupedCounts($salaryQuery, 'status'),
-                'available_slip_count' => (clone $salaryQuery)->where('status', 'available')->count()], '/api/v1/salary/history')
-            : $this->unavailable('permission_required');
+        if ($salaryPermission !== null && $this->scope->hasPermission($actor, $salaryPermission)) {
+            $salaryCounts = $this->groupedCounts($salaryQuery, 'status');
+            $salary = $this->ready([
+                'slip_status_counts' => $salaryCounts,
+                'available_slip_count' => (int) ($salaryCounts['available'] ?? 0),
+            ], '/api/v1/salary/history');
+        } else {
+            $salary = $this->unavailable('permission_required');
+        }
 
         $incentivePermission = match ($workspace) {
             'Manager', 'Team Leader' => 'incentives.request.team',
@@ -512,24 +526,33 @@ class WorkspaceDashboardService
                     'asset_clearance_counts' => $this->groupedCounts($exitQuery, 'asset_clearance_status')])
                 : $this->unavailable('permission_required');
 
-        $imports = in_array($workspace, ['HR', 'Admin'], true)
-            && $this->scope->hasPermission($actor, 'employees.import.confirm')
-                ? $this->ready(['status_counts' => $this->groupedCounts(
-                    DB::table('employee_import_batches')->whereBetween('created_at', [$from.' 00:00:00', $to.' 23:59:59']),
-                    'status',
-                ), 'recent_batch_count' => DB::table('employee_import_batches')
-                    ->whereBetween('created_at', [$from.' 00:00:00', $to.' 23:59:59'])->count()],
-                    '/api/v1/employee-imports/{batch}')
-                : $this->unavailable('permission_required');
+        if (in_array($workspace, ['HR', 'Admin'], true) && $this->scope->hasPermission($actor, 'employees.import.confirm')) {
+            $importCounts = $this->groupedCounts(
+                DB::table('employee_import_batches')->whereBetween('created_at', [$from.' 00:00:00', $to.' 23:59:59']),
+                'status',
+            );
+            $imports = $this->ready([
+                'status_counts' => $importCounts,
+                'recent_batch_count' => array_sum($importCounts),
+            ], '/api/v1/employee-imports/{batch}');
+        } else {
+            $imports = $this->unavailable('permission_required');
+        }
 
-        return [
-            'tcr' => $tcrAllowed ? $this->ready([
-                'report_count' => (clone $tcrQuery)->count(),
-                'status_counts' => $this->groupedCounts($tcrQuery, 'status'),
+        $tcrSection = $this->unavailable('permission_required');
+        if ($tcrAllowed) {
+            $tcrCounts = $this->groupedCounts($tcrQuery, 'status');
+            $tcrSection = $this->ready([
+                'report_count' => array_sum($tcrCounts),
+                'status_counts' => $tcrCounts,
                 'pending_review_count' => in_array($workspace, ['Manager', 'Team Leader'], true)
                     ? (int) ($this->approvals->counts($actor)['by_category']['tcr'] ?? 0) : null,
                 'evidence_basis' => 'attendance, approved duty, task timer and submitted work summaries',
-            ], '/api/v1/tcr/history') : $this->unavailable('permission_required'),
+            ], '/api/v1/tcr/history');
+        }
+
+        return [
+            'tcr' => $tcrSection,
             'leave' => $leave, 'meetings' => $meetings, 'performance' => $performance, 'assets' => $assets,
             'salary' => $salary, 'incentives' => $incentives, 'employee_exits' => $exits, 'employee_imports' => $imports,
         ];

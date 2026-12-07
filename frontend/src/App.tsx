@@ -466,8 +466,9 @@ export function App() {
     queryKey: ['portal-access', user?.id, workspace?.id],
     queryFn: () => api<{ data: { unread: number } }>('/api/v1/notifications/counts'),
     enabled: Boolean(user && !user.initial_setup_required && role && onboardingAllowed),
-    staleTime: 0,
-    refetchInterval: 15_000,
+    staleTime: 30_000,
+    refetchInterval: 30_000,
+    refetchOnWindowFocus: false,
   });
   const desktopPresenceQuery = useQuery({
     queryKey: ['topbar-desktop-presence', user?.id, workspace?.id],
@@ -613,14 +614,14 @@ export function App() {
   if (!role) return <div className="auth-app" style={style}><WorkspaceSelection user={user} busy={changeWorkspace.isPending} onSelect={(id) => changeWorkspace.mutate(id)} />
     {switchError && <p className="form-error" role="alert">{switchError}</p>}<button className="text-button" onClick={() => void signOut()}>Sign out</button></div>;
 
-  if (onboardingQuery.isPending) return <div className="app-loading" style={style}>Verifying onboarding and account eligibility…</div>;
-  if (onboardingQuery.isError) return <div className="auth-app" style={style}><AuthPanel title="Access is restricted" description="The server could not verify your onboarding status. Regular workspace data remains closed.">
+  if (onboardingQuery.isPending && !onboardingQuery.data) return <div className="app-loading" style={style}>Verifying onboarding and account eligibility…</div>;
+  if (onboardingQuery.isError && (!onboardingQuery.data || (onboardingQuery.error instanceof ApiError && (onboardingQuery.error.status === 401 || onboardingQuery.error.status === 403)))) return <div className="auth-app" style={style}><AuthPanel title="Access is restricted" description="The server could not verify your onboarding status. Regular workspace data remains closed.">
     <button className="primary-button" onClick={() => void onboardingQuery.refetch()}>Retry verification</button><button className="text-button" onClick={() => void signOut()}>Sign out</button>
   </AuthPanel></div>;
   if (!onboardingAllowed) return <div className="auth-app" style={style}><OnboardingWorkflow role={role} employeeId={user.employee?.id ?? null} /><button className="text-button" onClick={() => void signOut()}>Sign out</button></div>;
 
-  if (accessQuery.isPending) return <div className="app-loading" style={style}>Verifying start date and workspace access…</div>;
-  if (accessQuery.isError) {
+  if (accessQuery.isPending && !accessQuery.data) return <div className="app-loading" style={style}>Verifying start date and workspace access…</div>;
+  if (accessQuery.isError && (!accessQuery.data || (accessQuery.error instanceof ApiError && (accessQuery.error.status === 401 || accessQuery.error.status === 403)))) {
     if (accessQuery.error instanceof ApiError && accessQuery.error.code === 'employment_not_started') {
       return <div className="auth-app" style={style}><AuthPanel title="Your joining date has not started" description="The server has not enabled regular workspace access yet. No client-side setting can change this date.">
         <button className="primary-button" onClick={() => void accessQuery.refetch()}>Check eligibility again</button><button className="text-button" onClick={() => void signOut()}>Sign out</button>
