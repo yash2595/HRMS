@@ -23,7 +23,7 @@ const https = httpsPfxPath
 export default defineConfig({
   plugins: [react()],
   server: {
-    host: lanReview ? '0.0.0.0' : '127.0.0.1',
+    host: lanReview ? lanHostname! : '127.0.0.1',
     strictPort: true,
     ...(lanReview ? { allowedHosts: [lanHostname!] } : {}),
     ...(https ? { https } : {}),
