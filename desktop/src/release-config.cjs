@@ -15,26 +15,21 @@ function httpsUrl(value, label, originOnly = false) {
 }
 
 function createWindowsBuildConfiguration(env = process.env) {
-  const apiOrigin = httpsUrl(env.EEV_API_BASE_URL, 'EEV_API_BASE_URL', true);
-  const updateUrl = httpsUrl(env.EEV_DESKTOP_UPDATE_URL, 'EEV_DESKTOP_UPDATE_URL');
-  const publisherName = typeof env.EEV_DESKTOP_PUBLISHER_NAME === 'string' ? env.EEV_DESKTOP_PUBLISHER_NAME.trim() : '';
-  if (!publisherName || publisherName.length > 256) throw new Error('EEV_DESKTOP_PUBLISHER_NAME must match the Windows code-signing certificate subject.');
-  if (!(env.CSC_LINK || env.CSC_NAME)) throw new Error('A trusted Windows signing certificate is required; unsigned release installers are blocked.');
-
-  const productName = 'EEV Workforce';
-  return {
+  const mode = env.EEV_DESKTOP_BUILD_MODE || 'production';
+  if (!['production', 'review'].includes(mode)) throw new Error('EEV_DESKTOP_BUILD_MODE must be production or review.');
+  const apiOrigin = trustedApiOrigin(env.EEV_API_BASE_URL, mode === 'review');
+  const productName = mode === 'review' ? 'EEV Workforce Local Review' : 'EEV Workforce';
+  const artifactName = mode === 'review'
+    ? 'EEV-Workforce-Setup-LOCAL-REVIEW-UNSIGNED.${ext}'
+    : 'EEV-Workforce-Setup.${ext}';
+  const base = {
     ...packageJson.build,
     appId: 'com.eev.workforce.companion',
     productName,
-    artifactName: `${productName} Setup.` + '${ext}',
-    extraMetadata: { eevApiBaseUrl: apiOrigin },
+    artifactName,
+    extraMetadata: { eevApiBaseUrl: apiOrigin, eevBuildMode: mode },
     directories: { output: path.join(__dirname, '..', 'dist') },
-    win: {
-      ...packageJson.build.win,
-      publisherName,
-      verifyUpdateCodeSignature: true,
-      target: [{ target: 'nsis', arch: ['x64'] }],
-    },
+    win: { ...packageJson.build.win, target: [{ target: 'nsis', arch: ['x64'] }] },
     nsis: {
       ...packageJson.build.nsis,
       oneClick: false,
@@ -43,8 +38,32 @@ function createWindowsBuildConfiguration(env = process.env) {
       createDesktopShortcut: true,
       createStartMenuShortcut: true,
     },
+  };
+
+  if (mode === 'review') return base;
+
+  const updateUrl = httpsUrl(env.EEV_DESKTOP_UPDATE_URL, 'EEV_DESKTOP_UPDATE_URL');
+  const publisherName = typeof env.EEV_DESKTOP_PUBLISHER_NAME === 'string' ? env.EEV_DESKTOP_PUBLISHER_NAME.trim() : '';
+  if (!publisherName || publisherName.length > 256) throw new Error('EEV_DESKTOP_PUBLISHER_NAME must match the Windows code-signing certificate subject.');
+  if (!(env.CSC_LINK || env.CSC_NAME)) throw new Error('A trusted Windows signing certificate is required; unsigned release installers are blocked.');
+
+  return {
+    ...base,
+    productName: 'EEV Workforce',
+    win: { ...base.win, publisherName, verifyUpdateCodeSignature: true },
     publish: [{ provider: 'generic', url: updateUrl, channel: 'latest' }],
   };
+}
+
+function trustedApiOrigin(value, allowLoopbackHttp) {
+  if (allowLoopbackHttp && typeof value === 'string') {
+    let parsed;
+    try { parsed = new URL(value); } catch { parsed = null; }
+    const loopback = parsed && ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
+    if (loopback && parsed.protocol === 'http:' && !parsed.username && !parsed.password
+      && !parsed.search && !parsed.hash && ['', '/'].includes(parsed.pathname)) return parsed.origin;
+  }
+  return httpsUrl(value, 'EEV_API_BASE_URL', true);
 }
 
 function validateWindowsBuild(env = process.env) {

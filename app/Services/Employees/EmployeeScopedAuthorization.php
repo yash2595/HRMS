@@ -34,7 +34,10 @@ class EmployeeScopedAuthorization
      */
     public function employees(User $actor, string $permission, array $scopes): Builder
     {
-        $query = Employee::query()->active()->whereNull('employees.employment_ended_at');
+        $query = Employee::query()
+            ->where('employees.status', 'active')
+            ->whereNull('employees.archived_at')
+            ->whereNull('employees.employment_ended_at');
         $allowedScopes = ['self', 'direct_reports', 'indirect_reports', 'shared_teams', 'organization'];
 
         if (! $this->hasPermission($actor, $permission)

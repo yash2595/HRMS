@@ -7,6 +7,7 @@ export type DocumentItem = {
 };
 export type PolicyItem = {
   id: number; policy_type: string; version: string; title?: string | null; sha256: string;
+  media_type: 'pdf' | 'mp4'; original_filename?: string | null; size_bytes?: number;
   mandatory: boolean; accepted: boolean; read_completed: boolean; content_url: string;
 };
 export type Orientation = {

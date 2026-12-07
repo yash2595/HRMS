@@ -85,7 +85,7 @@ class ProjectTaskAttachmentService
         if (! $disk->exists($attachment->storage_key)) {
             throw new ServiceUnavailableHttpException(null, 'Private document storage is unavailable.');
         }
-        $this->scanner->assertClean($disk->path($attachment->storage_key));
+        $this->scanner->assertCleanStoredFile($disk->path($attachment->storage_key), $attachment->file_sha256);
         $bytes = $disk->get($attachment->storage_key);
         if (hash('sha256', $bytes) !== $attachment->file_sha256) {
             throw new ServiceUnavailableHttpException(null, 'Private document storage is unavailable.');

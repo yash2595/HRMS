@@ -57,6 +57,8 @@ $requirements = [
 return [
     'photo' => ['max_bytes' => 2 * 1024 * 1024, 'min_width' => 300, 'min_height' => 400, 'min_ratio' => 0.65, 'max_ratio' => 0.85],
     'max_bytes' => 5 * 1024 * 1024,
+    'max_policy_video_bytes' => 40 * 1024 * 1024,
+    'policy_video_scanner_timeout' => 120,
     'types' => array_merge([
         'identity', 'pan_card', 'masked_aadhaar', 'passport_identity', 'voter_identity', 'driving_licence',
         'address_proof', 'education_certificate', 'education_marksheet', 'passport_photo', 'bank_account_proof',
@@ -78,5 +80,5 @@ return [
     // Fail closed until an operator installs ClamAV and keeps its signatures current.
     'scanner_binary' => env('EMPLOYEE_DOCUMENT_SCANNER_BINARY'),
     'scanner_database' => env('EMPLOYEE_DOCUMENT_SCANNER_DATABASE'),
-    'scanner_timeout' => 30,
+    'scanner_timeout' => (float) env('EMPLOYEE_DOCUMENT_SCANNER_TIMEOUT', 60),
 ];

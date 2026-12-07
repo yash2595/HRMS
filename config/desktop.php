@@ -2,6 +2,8 @@
 
 return [
     'api_base_url' => env('EEV_API_BASE_URL'),
+    'allow_loopback_http' => env('EEV_DESKTOP_ALLOW_LOOPBACK_HTTP', false) === true
+        || env('EEV_DESKTOP_ALLOW_LOOPBACK_HTTP', false) === 'true',
     'enrollment_ttl_minutes' => 5,
     'credential_ttl_days' => 30,
     'offline_authorization_minutes' => 5,

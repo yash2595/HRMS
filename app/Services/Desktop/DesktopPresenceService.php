@@ -83,7 +83,7 @@ class DesktopPresenceService
             $totalTracked = $stat['active_seconds'] + $stat['idle_seconds'];
             $productivity = $totalTracked > 0 ? (int) round(($stat['active_seconds'] / $totalTracked) * 100) : null;
             $emp = $device->employee;
-            $empName = $emp ? (trim(($emp->first_name ?? '') . ' ' . ($emp->last_name ?? '')) ?: $emp->user?->name) : null;
+            $empName = $emp ? (trim(($emp->first_name ?? '') . ' ' . ($emp->last_name ?? '')) ?: $emp->user?->name) : 'Employee';
 
             return [
                 'employee_id' => $eid,

@@ -318,7 +318,8 @@ function PasswordRecovery({ reset = false }: { reset?: boolean }) {
 }
 
 function PublicAuthentication({ onAuthenticated, expiredMessage, shutdownUrl }: { onAuthenticated: (response: AuthenticationResponse) => Promise<void>; expiredMessage?: string; shutdownUrl?: string | null }) {
-  const desktopDownloadUrl = safeDesktopDownloadUrl(import.meta.env.VITE_EEV_DESKTOP_DOWNLOAD_URL);
+  const desktopDownloadUrl = safeDesktopDownloadUrl(import.meta.env.VITE_EEV_DESKTOP_DOWNLOAD_URL
+    || (import.meta.env.DEV ? '/downloads/EEV-Workforce-Setup-LOCAL-REVIEW-UNSIGNED.exe' : '/downloads/EEV-Workforce-Setup.exe'));
   return <><div className="public-desktop-download">{desktopDownloadUrl
     ? <a href={desktopDownloadUrl} target="_blank" rel="noopener noreferrer">Download EEV Workforce for Windows</a>
     : <small>Desktop installer download is not configured by your organization.</small>}</div><Routes>
@@ -349,7 +350,14 @@ function DesktopHandoffNotice({ handoff, onRefresh, onHandoffReady, refreshing, 
   const [pairingError, setPairingError] = useState('');
   const [creatingEnrollment, setCreatingEnrollment] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState('');
-  const desktopDownloadUrl = safeDesktopDownloadUrl(import.meta.env.VITE_EEV_DESKTOP_DOWNLOAD_URL);
+  const [handoffClock, setHandoffClock] = useState(Date.now);
+  useEffect(() => {
+    if (handoff?.status !== 'launch_ready') return;
+    const timer = window.setInterval(() => setHandoffClock(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [handoff]);
+  const desktopDownloadUrl = safeDesktopDownloadUrl(import.meta.env.VITE_EEV_DESKTOP_DOWNLOAD_URL
+    || (import.meta.env.DEV ? '/downloads/EEV-Workforce-Setup-LOCAL-REVIEW-UNSIGNED.exe' : '/downloads/EEV-Workforce-Setup.exe'));
   const copyLink = async (value: string, label: string) => {
     try {
       await navigator.clipboard.writeText(value);
@@ -394,11 +402,14 @@ function DesktopHandoffNotice({ handoff, onRefresh, onHandoffReady, refreshing, 
   }, [enrollment, onHandoffReady]);
 
   if (!handoff) return null;
-  const launchUrl = safeDesktopLaunchUrl(handoff.launch_url);
+  const handoffExpiry = Date.parse(handoff.expires_at_utc ?? '');
+  const handoffExpired = handoff.status === 'launch_ready' && (!Number.isFinite(handoffExpiry) || handoffExpiry <= handoffClock);
+  const launchUrl = handoffExpired ? null : safeDesktopLaunchUrl(handoff.launch_url);
   let message = 'Desktop status could not be confirmed. You can continue in the browser.';
+  if (handoff.status === 'checking') message = 'Checking your paired desktop devices…';
   if (handoff.status === 'not_paired') message = 'No active desktop device is paired. Pair this Windows desktop from your signed-in account.';
   if (handoff.status === 'device_selection_required') message = 'Choose one of your paired devices to prepare a one-time desktop handoff.';
-  if (handoff.status === 'launch_ready') message = launchUrl ? 'A short-lived desktop handoff is ready. It is not a connection confirmation.' : 'The server returned an invalid desktop handoff. Request a fresh one or continue in the browser.';
+  if (handoff.status === 'launch_ready') message = handoffExpired ? 'The session link expired. Choose Check desktop availability below to create a fresh link.' : launchUrl ? 'Your desktop is paired. Choose Open desktop companion below and allow Windows to link this signed-in session. No new sign-in is needed.' : 'The server returned an invalid desktop handoff. Request a fresh one or continue in the browser.';
   if (handoff.status === 'unavailable') message = 'Desktop handoff is unavailable. Browser access remains active.';
   return <section className="desktop-handoff" aria-label="Desktop companion status">
     <div><strong>Desktop companion</strong><p role="status">{message}</p></div>
@@ -467,6 +478,19 @@ export function App() {
   });
   const style = useMemo(() => themeStyles(theme), [theme]);
   const flatDark = useMemo(() => isFlatDarkTheme(theme), [theme]);
+  const desktopDevicesQuery = useQuery({
+    queryKey: ['desktop-devices', user?.id, workspace?.id],
+    queryFn: ownDesktopDevices,
+    enabled: Boolean(accessQuery.isSuccess && workspace?.permissions.includes('desktop.devices.manage-own')),
+    staleTime: 0,
+  });
+  const activeDesktopDevices = desktopDevicesQuery.data?.filter((device) => device.status === 'active') ?? [];
+  const restoredDesktopHandoff: DesktopHandoff = desktopDevicesQuery.isSuccess
+    ? activeDesktopDevices.length === 0 ? { status: 'not_paired' } : {
+      status: 'device_selection_required',
+      devices: activeDesktopDevices.map((device) => ({ id: device.id, name: `${device.device_name} (Device ${device.id})` })),
+    }
+    : { status: desktopDevicesQuery.isFetching ? 'checking' : 'unavailable' };
   useEffect(() => { saveTheme(theme); }, [theme]);
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -824,7 +848,7 @@ export function App() {
       </header>
       {(switchError || logoutError) && <p className="inline-error" role="alert">{switchError || logoutError}</p>}
       <main className="content-panel">
-        {desktopHandoff && <DesktopHandoffNotice handoff={desktopHandoff} refreshing={refreshDesktop.isPending} onRefresh={(id) => refreshDesktop.mutate(id)} onHandoffReady={setDesktopHandoff} canPair={workspace!.permissions.includes('desktop.devices.manage-own')} />}
+        <DesktopHandoffNotice handoff={desktopHandoff ?? restoredDesktopHandoff} refreshing={refreshDesktop.isPending || desktopDevicesQuery.isFetching} onRefresh={(id) => refreshDesktop.mutate(id)} onHandoffReady={setDesktopHandoff} canPair={workspace!.permissions.includes('desktop.devices.manage-own')} />
         <Suspense fallback={<p role="status" className="status">Loading workspace page…</p>}>
           <Routes><Route path="/onboarding" element={role === 'HR' ? <RoleWorkspacePage role={role} item={{ label: 'Onboarding review', path: '/onboarding' }} /> : <OnboardingWorkflow role={role} employeeId={user.employee?.id ?? null} />} />
             <Route path="/" element={<Dashboard user={user} role={role} unread={accessQuery.data?.data.unread} />} />

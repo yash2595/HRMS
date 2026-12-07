@@ -48,8 +48,55 @@ class EmployeeDocumentValidator
         return ['extension' => $extension, 'mime' => $mime, 'bytes' => $bytes, 'hash' => hash('sha256', $content)];
     }
 
+    /** @return array{extension: string, mime: string, bytes: int, hash: string, media_type: string, original_filename: string} */
+    public function inspectPolicyMedia(UploadedFile $file): array
+    {
+        $name = $file->getClientOriginalName();
+        $extension = strtolower(pathinfo($name, PATHINFO_EXTENSION));
+        if ($extension === 'pdf') {
+            $info = $this->inspect($file);
+
+            return [...$info, 'media_type' => 'pdf', 'original_filename' => $name];
+        }
+
+        $bytes = $file->getSize();
+        $mime = $file->getMimeType();
+        $maxBytes = (int) config('employee-documents.max_policy_video_bytes', 40 * 1024 * 1024);
+        if (! $file->isValid() || $extension !== 'mp4' || ! in_array($mime, ['video/mp4', 'application/mp4'], true)
+            || ! is_int($bytes) || $bytes < 12 || $bytes > $maxBytes
+            || preg_match('/^[a-zA-Z0-9][a-zA-Z0-9 _-]{0,160}\.mp4$/iD', $name) !== 1) {
+            $this->rejectPolicyMedia();
+        }
+
+        $path = $file->getRealPath();
+        if (! is_string($path)) {
+            $this->rejectPolicyMedia();
+        }
+        $handle = @fopen($path, 'rb');
+        if ($handle === false) {
+            $this->rejectPolicyMedia();
+        }
+        try {
+            $header = fread($handle, 12);
+        } finally {
+            fclose($handle);
+        }
+        $hash = hash_file('sha256', $path);
+        if (! is_string($header) || strlen($header) !== 12 || substr($header, 4, 4) !== 'ftyp' || ! is_string($hash)) {
+            $this->rejectPolicyMedia();
+        }
+
+        return ['extension' => 'mp4', 'mime' => 'video/mp4', 'bytes' => $bytes,
+            'hash' => $hash, 'media_type' => 'mp4', 'original_filename' => $name];
+    }
+
     private function reject(): never
     {
         throw ValidationException::withMessages(['file' => 'Upload a valid PDF, PNG or JPEG document within the allowed size.']);
+    }
+
+    private function rejectPolicyMedia(): never
+    {
+        throw ValidationException::withMessages(['file' => 'Upload a valid PDF up to 5 MB or MP4 video up to 40 MB.']);
     }
 }

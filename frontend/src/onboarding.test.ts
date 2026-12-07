@@ -52,7 +52,7 @@ describe('candidate onboarding contracts', () => {
 
   it('enforces sequential password -> policies -> video -> profile step locking', () => {
     const unaccepted: PolicyItem[] = [{
-      id: 1, policy_type: 'nda', version: 'v1', sha256: 'a'.repeat(64),
+      id: 1, policy_type: 'nda', version: 'v1', media_type: 'pdf', sha256: 'a'.repeat(64),
       mandatory: true, accepted: false, read_completed: false, content_url: '/api/v1/onboarding/policies/1/content',
     }];
     const accepted: PolicyItem[] = [{ ...unaccepted[0], accepted: true, read_completed: true }];

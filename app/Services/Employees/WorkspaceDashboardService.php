@@ -183,6 +183,9 @@ class WorkspaceDashboardService
                     ->whereBetween('days.work_date', [$from, $to])->where('summaries.status', 'submitted')->count(),
             ]),
             'activity_reports' => $this->ready(null, '/api/v1/attendance/employees/{employee}/activity-report'),
+            'desktop_connectivity' => $this->scope->hasPermission($actor, $workspace === 'Manager'
+                ? 'desktop.presence.view.department' : 'desktop.presence.view.team')
+                ? $this->ready(null, '/api/v1/desktop/presence') : $this->unavailable('permission_required'),
         ];
         $sections['project_finance'] = $workspace === 'Manager' && $this->scope->hasPermission($actor, 'finance.project.view')
             ? $this->ready(null, '/api/v1/projects/{project}/finance') : $this->unavailable('permission_required');

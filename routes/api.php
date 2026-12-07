@@ -182,10 +182,11 @@ Route::prefix('v1')
         Route::get('/onboarding/review-queue', [EmployeeOnboardingController::class, 'reviewQueue'])
             ->middleware('throttle:30,1')->name('api.v1.onboarding.review-queue');
 
-        Route::get('/onboarding/policies/manage', [OnboardingPolicyController::class, 'manage'])->name('api.v1.onboarding.policies.manage');
-        Route::get('/onboarding/policies/manage/{policy}/content', [OnboardingPolicyController::class, 'manageContent'])
-            ->whereNumber('policy')->middleware('throttle:20,1')->name('api.v1.onboarding.policies.manage.content');
         Route::get('/onboarding/policies', [OnboardingPolicyController::class, 'index'])->name('api.v1.onboarding.policies.index');
+        Route::get('/onboarding/policies/manage', [OnboardingPolicyController::class, 'manage'])
+            ->middleware('throttle:30,1')->name('api.v1.onboarding.policies.manage');
+        Route::get('/onboarding/policies/manage/{policy}/content', [OnboardingPolicyController::class, 'manageContent'])
+            ->whereNumber('policy')->middleware('throttle:20,1')->name('api.v1.onboarding.policies.manage-content');
         Route::get('/onboarding/policies/{policy}/content', [OnboardingPolicyController::class, 'content'])
             ->whereNumber('policy')->middleware('throttle:20,1')->name('api.v1.onboarding.policies.content');
         Route::post('/onboarding/policies/{policy}/read', [OnboardingPolicyController::class, 'read'])

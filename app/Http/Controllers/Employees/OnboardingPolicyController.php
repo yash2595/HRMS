@@ -7,6 +7,7 @@ use App\Services\Employees\OnboardingPolicyService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
+use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\ServiceUnavailableHttpException;
 
 class OnboardingPolicyController extends Controller
@@ -18,55 +19,20 @@ class OnboardingPolicyController extends Controller
 
     public function manage(Request $request, OnboardingPolicyService $service): JsonResponse
     {
-        return response()->json(['data' => $service->manageList($request->user())])->header('Cache-Control', 'no-store');
-    }
-
-    public function manageContent(Request $request, int $policy, OnboardingPolicyService $service)
-    {
-        return $this->streamPdf($service->manageContent($request->user(), $policy));
+        return response()->json(['data' => $service->manage($request->user())])->header('Cache-Control', 'no-store');
     }
 
     public function content(Request $request, int $policy, OnboardingPolicyService $service)
     {
-        $path = $service->content($request->user(), $policy);
-        $stream = @fopen($path, 'rb');
-        if ($stream === false) {
-            throw new ServiceUnavailableHttpException(null, 'Policy document storage is unavailable.');
-        }
-        try {
-            $service->rememberContentOpened($request->user(), $policy, $request);
-        } catch (\Throwable $exception) {
-            fclose($stream);
-            throw $exception;
-        }
+        $file = $service->streamContent($request->user(), $policy);
+        $service->rememberContentOpened($request->user(), $policy, $request);
 
-        return $this->streamOpenHandle($stream);
+        return $this->privateFile($file);
     }
 
-    private function streamPdf(string $path)
+    public function manageContent(Request $request, int $policy, OnboardingPolicyService $service)
     {
-        $stream = @fopen($path, 'rb');
-        if ($stream === false) {
-            throw new ServiceUnavailableHttpException(null, 'Policy document storage is unavailable.');
-        }
-
-        return $this->streamOpenHandle($stream);
-    }
-
-    /** @param resource $stream */
-    private function streamOpenHandle($stream)
-    {
-        return response()->stream(static function () use ($stream): void {
-            try {
-                fpassthru($stream);
-            } finally {
-                fclose($stream);
-            }
-        }, 200, [
-            'Content-Type' => 'application/pdf', 'Content-Disposition' => 'inline; filename="onboarding-policy.pdf"',
-            'Cache-Control' => 'private, no-store, max-age=0', 'X-Content-Type-Options' => 'nosniff',
-            'Content-Security-Policy' => "default-src 'none'; sandbox",
-        ]);
+        return $this->privateFile($service->managementContent($request->user(), $policy));
     }
 
     public function read(Request $request, int $policy, OnboardingPolicyService $service): JsonResponse
@@ -83,10 +49,11 @@ class OnboardingPolicyController extends Controller
 
     public function upload(Request $request, OnboardingPolicyService $service): JsonResponse
     {
+        $service->assertCanManage($request->user());
         if (array_diff(array_keys($request->all()), ['policy_type', 'version', 'title', 'mandatory', 'file', '_token']) !== []) {
-            throw ValidationException::withMessages(['policy' => 'Provide only the approved policy metadata and PDF.']);
+            throw ValidationException::withMessages(['policy' => 'Provide only the approved policy metadata and a PDF or MP4 file.']);
         }
-        $request->validate(['file' => ['required', 'file', 'max:5120']]);
+        $request->validate(['file' => ['required', 'file', 'max:40960']]);
         $data = $service->upload($request->user(), $request->only(['policy_type', 'version', 'title', 'mandatory']), $request->file('file'));
 
         return response()->json(['data' => $data], 201)->header('Cache-Control', 'no-store');
@@ -113,5 +80,41 @@ class OnboardingPolicyController extends Controller
         return response()->json([
             'data' => $service->update($request->user(), $policy, $request->only(['title', 'mandatory', 'version']), $request->file('file')),
         ])->header('Cache-Control', 'no-store');
+    }
+
+    /** @param array{path: string, media_type: string, filename: string} $file */
+    private function privateFile(array $file): Response
+    {
+        $filename = preg_match('/^[a-zA-Z0-9][a-zA-Z0-9 _-]{0,160}\.(pdf|mp4)$/iD', $file['filename']) === 1
+            ? $file['filename'] : 'company-policy.'.$file['media_type'];
+        $contentType = $file['media_type'] === 'mp4' ? 'video/mp4' : 'application/pdf';
+        $headers = [
+            'Content-Type' => $contentType,
+            'Content-Disposition' => 'inline; filename="'.$filename.'"',
+            'Cache-Control' => 'private, no-store, max-age=0',
+            'X-Content-Type-Options' => 'nosniff',
+            'Cross-Origin-Resource-Policy' => 'same-origin',
+            'Content-Security-Policy' => "default-src 'none'; sandbox",
+        ];
+        if ($file['media_type'] === 'pdf') {
+            $stream = @fopen($file['path'], 'rb');
+            if ($stream === false) {
+                throw new ServiceUnavailableHttpException(null, 'Policy document storage is unavailable.');
+            }
+
+            return response()->stream(static function () use ($stream): void {
+                try {
+                    fpassthru($stream);
+                } finally {
+                    fclose($stream);
+                }
+            }, 200, $headers);
+        }
+
+        $headers['Accept-Ranges'] = 'bytes';
+        $response = response()->file($file['path'], $headers);
+        $response->setPrivate();
+
+        return $response;
     }
 }

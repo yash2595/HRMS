@@ -16,6 +16,7 @@ import {
   isSensitiveKey,
   notificationSelectOption,
 } from './format';
+import { EmployeePolicyLibrary } from './PolicyLibrary';
 
 type PageItem = { label: string; path: string };
 type PageData = { data?: unknown; meta?: Record<string, unknown> };
@@ -123,7 +124,7 @@ export function employeeWorkspaceEndpoints(path: string, employeeId?: number): s
     case '/work-summary': return [`/api/v1/attendance/me/days/${date()}/work-summary`, attendanceHistoryEndpoint()];
     case '/tcr': return [`/api/v1/tcr/daily/${date()}`, `/api/v1/tcr/history?from=${dateOffset(-90)}&to=${date()}&per_page=30`];
     case '/notifications': return ['/api/v1/notifications?per_page=30', '/api/v1/notifications/counts'];
-    case '/policies': return ['/api/v1/onboarding/policies', '/api/v1/notices'];
+    case '/policies': return ['/api/v1/notices'];
     case '/salary': return ['/api/v1/salary/history', ...(id ? [`/api/v1/employees/${id}/salary-documents`] : [])];
     case '/assets': return ['/api/v1/assets'];
     case '/profile': return id ? [`/api/v1/employees/${id}/profile`, `/api/v1/employees/${id}/addresses`, `/api/v1/employees/${id}/emergency-contacts`] : [];
@@ -358,6 +359,7 @@ export function EmployeeWorkspacePage({ item, user }: { item: PageItem; user: Cu
   return <main className="employee-module"><header className="hero compact"><div><div className="hero-kicker">Employee workspace</div><h1>{item.label}</h1><p>Live records are loaded from permission-scoped APIs.</p></div><label className="employee-filter">Filter rows<input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Search visible results" /></label></header>
     {queries.isPending && <p role="status">Loading current records…</p>}{queries.isError && <div role="alert" className="inline-error">{queries.error instanceof ApiError && queries.error.status === 403 ? 'This account cannot access these records in the active workspace.' : 'The service is unavailable. Your current page data was not changed.'}<button onClick={() => void queries.refetch()}>Retry</button></div>}
     {cardPaths.map(({ path, payload }) => <DataCard key={path} path={path} value={payload} filter={filter} />)}
+    {item.path === '/policies' && <EmployeePolicyLibrary />}
     {item.path === '/notifications' && <NotificationActions notifications={notificationList} onChanged={() => void queries.refetch()} />}
     {item.path === '/profile' && user.employee?.id && <ProfileEditor employeeId={user.employee.id} onSaved={() => void queries.refetch()} />}
     {item.path === '/salary' && user.employee?.id && <SalaryDocumentDownloads employeeId={user.employee.id} documents={queries.data?.find(({ path }) => path.includes('/salary-documents'))?.payload.data} />}

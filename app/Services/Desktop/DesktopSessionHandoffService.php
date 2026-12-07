@@ -100,7 +100,7 @@ class DesktopSessionHandoffService
                 'status' => 'device_selection_required',
                 'devices' => $devices->map(static fn (DesktopDevice $device): array => [
                     'id' => (int) $device->getKey(),
-                    'name' => $device->device_name,
+                    'name' => $device->device_name.' (Device '.$device->getKey().')',
                 ])->all(),
             ];
         }
