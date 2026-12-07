@@ -457,10 +457,10 @@ export function App() {
   const [searchTerm, setSearchTerm] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
-  const userQuery = useQuery({ queryKey: ['me'], queryFn: currentUser, staleTime: 0 });
+  const userQuery = useQuery({ queryKey: ['me'], queryFn: currentUser, staleTime: 60_000, refetchOnWindowFocus: false });
   const user = userQuery.data; const workspace = user?.active_workspace ?? null;
   const role = roleFromWorkspace(workspace); const items = role ? navigation[role] : [];
-  const onboardingQuery = useQuery({ queryKey: ['onboarding'], queryFn: onboardingStatus, enabled: Boolean(user && !user.initial_setup_required), staleTime: 0 });
+  const onboardingQuery = useQuery({ queryKey: ['onboarding'], queryFn: onboardingStatus, enabled: Boolean(user && !user.initial_setup_required), staleTime: 60_000, refetchOnWindowFocus: false });
   const onboardingAllowed = onboardingDashboardAllowed(onboardingQuery.data?.stage ?? '');
   const accessQuery = useQuery({
     queryKey: ['portal-access', user?.id, workspace?.id],
@@ -599,8 +599,10 @@ export function App() {
     return <div className="auth-app" style={style}><PublicAuthentication onAuthenticated={completeAuthentication}
       expiredMessage={authNotice || undefined} shutdownUrl={desktopShutdownUrl} /></div>;
   }
-  if (userQuery.isPending) return <div className="app-loading" style={style}>Checking your secure session…</div>;
-  if (userQuery.isError) return <div className="app-loading" style={style}><div><p role="alert">Unable to verify your session. No dashboard data was opened.</p><button onClick={() => void userQuery.refetch()}>Retry</button></div></div>;
+  if (userQuery.isPending && !user) return <div className="app-loading" style={style}>Checking your secure session…</div>;
+  if (userQuery.isError && (!user || (userQuery.error instanceof ApiError && (userQuery.error.status === 401 || userQuery.error.status === 403)))) {
+    return <div className="app-loading" style={style}><div><p role="alert">Unable to verify your session. No dashboard data was opened.</p><button onClick={() => void userQuery.refetch()}>Retry</button></div></div>;
+  }
   if (!user) return <div className="app-loading" style={style}><p role="alert">No authenticated user was returned.</p></div>;
 
   if (user.initial_setup_required) return <Suspense fallback={<div className="app-loading" style={style}>Loading secure organization setup…</div>}>
