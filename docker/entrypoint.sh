@@ -78,6 +78,7 @@ if [ "${1:-}" = "apache2-foreground" ]; then
 
     if [ "${EEV_RUN_MIGRATIONS:-true}" = "true" ]; then
         php artisan migrate --force --no-interaction
+        php artisan eev:bootstrap-admin --no-interaction
     fi
 fi
 
