@@ -10,6 +10,20 @@ export class LocationCaptureError extends Error {
   }
 }
 
+export function formatLocationCaptureError(error: unknown): string {
+  if (!(error instanceof LocationCaptureError)) {
+    return error instanceof Error ? error.message : 'Location could not be captured.';
+  }
+  if (error.reason === 'denied') return 'Location permission was denied. Allow browser location access to verify the office geofence.';
+  if (error.reason === 'unsupported') return 'Location services are unavailable in this browser.';
+  if (error.reason === 'inaccurate') {
+    const acc = error.accuracyMeters ? ` (±${Math.round(error.accuracyMeters)} m)` : '';
+    return `Location accuracy${acc} is outside the 100 m limit required for office geofence verification.`;
+  }
+  if (error.reason === 'timeout') return 'Location capture timed out before an accurate reading was obtained.';
+  return 'A valid location reading could not be obtained from this browser.';
+}
+
 type GeolocationSource = Pick<Geolocation, 'watchPosition' | 'clearWatch'>;
 
 // This is only a client-side capture target. The server remains authoritative for policy.

@@ -131,7 +131,7 @@ function Empty({ label }: { label: string }) {
 }
 
 function Dashboard({ user, role, unread }: { user: CurrentUser; role: Role; unread?: number }) {
-  if (role === 'Employee') return <EmployeeWorkspaceDashboard name={user.name} unread={unread} />;
+  if (role === 'Employee') return <EmployeeWorkspaceDashboard name={user.name} unread={unread} officeId={user.employee?.office_id ?? null} />;
   return <RoleWorkspaceDashboard role={role} name={user.name.split(' ')[0]} unread={unread} />;
 }
 

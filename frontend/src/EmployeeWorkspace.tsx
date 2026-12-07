@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { ApiError, api } from './api';
+import { captureLoginLocation, formatLocationCaptureError } from './auth';
 import { attendanceDaysFromResponse } from './EmployeeWorkspacePages';
 import {
   DonutChart,
@@ -57,7 +58,7 @@ function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
 
-export function EmployeeWorkspaceDashboard({ name = 'Employee', unread = 0 }: { name?: string; unread?: number }) {
+export function EmployeeWorkspaceDashboard({ name = 'Employee', unread = 0, officeId = null }: { name?: string; unread?: number; officeId?: number | null }) {
   const queryClient = useQueryClient();
   const todayStr = istDate(0);
   const weekFrom = istDate(-6);
@@ -193,27 +194,27 @@ export function EmployeeWorkspaceDashboard({ name = 'Employee', unread = 0 }: { 
   };
 
   const getGeoLocation = async () => {
-    if (!navigator.geolocation) {
-      throw new Error('Location services are unavailable in this browser. Use the Attendance page for full options.');
+    try {
+      return await captureLoginLocation();
+    } catch (error) {
+      throw new Error(formatLocationCaptureError(error), { cause: error });
     }
-    const pos = await new Promise<GeolocationPosition>((resolve, reject) =>
-      navigator.geolocation.getCurrentPosition(resolve, reject, { enableHighAccuracy: true, timeout: 10_000, maximumAge: 0 }),
-    );
-    return {
-      latitude: pos.coords.latitude,
-      longitude: pos.coords.longitude,
-      accuracy_meters: pos.coords.accuracy,
-      captured_at: new Date(pos.timestamp).toISOString(),
-    };
   };
 
   const sessionActionMutation = useMutation({
     mutationFn: async (kind: 'checkin' | 'checkout' | 'break-start' | 'break-end') => {
       if (kind === 'checkin') {
+        if (workModeChoice === 'office' && !officeId) {
+          throw new Error('No active office is assigned to this employee.');
+        }
         const loc = await getGeoLocation();
         return api('/api/v1/attendance/work-sessions', {
           method: 'POST',
-          body: JSON.stringify({ work_mode: workModeChoice, location: loc }),
+          body: JSON.stringify({
+            work_mode: workModeChoice,
+            ...(workModeChoice === 'office' && officeId ? { office_id: officeId } : {}),
+            location: loc,
+          }),
         });
       }
       if (!activeSession) throw new Error('No active session is open right now.');

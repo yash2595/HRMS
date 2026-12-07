@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, api, apiBlob, type CurrentUser } from './api';
+import { captureLoginLocation, formatLocationCaptureError } from './auth';
 import {
   cleanRecordFields,
   extractRowTitle,
@@ -479,9 +480,11 @@ function AttendanceControls({ assignedOfficeId, assignedOfficeName, onChanged }:
   const selectedSession = activeSessions.find((session) => String(session.id) === sessionId);
   const activeBreaks = selectedSession?.breaks.filter((item) => item.ended_at_utc === null) ?? [];
   async function location() {
-    if (!navigator.geolocation) throw new Error('Location services are unavailable in this browser.');
-    const position = await new Promise<GeolocationPosition>((resolve, reject) => navigator.geolocation.getCurrentPosition(resolve, reject, { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 }));
-    return { latitude: position.coords.latitude, longitude: position.coords.longitude, accuracy_meters: position.coords.accuracy, captured_at: new Date(position.timestamp).toISOString() };
+    try {
+      return await captureLoginLocation();
+    } catch (error) {
+      throw new Error(formatLocationCaptureError(error), { cause: error });
+    }
   }
   async function act(action: 'start'|'end'|'break'|'end-break') {
     setBusy(true); setNotice('');
