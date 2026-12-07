@@ -1,0 +1,125 @@
+<?php
+
+namespace App\Services\Biometrics;
+
+use App\Models\AttendanceDay;
+use App\Models\AttendanceSession;
+use App\Models\BiometricAttendancePunch;
+use App\Models\BiometricDevice;
+use App\Models\Employee;
+use App\Services\Attendance\AttendanceScheduleContextResolver;
+use App\Services\Employees\EmployeeOfficeAssignmentResolver;
+use Carbon\CarbonImmutable;
+use Illuminate\Support\Facades\DB;
+use Throwable;
+
+class BiometricAttendanceSessionSyncService
+{
+    public function __construct(
+        private readonly AttendanceScheduleContextResolver $scheduleContext,
+        private readonly EmployeeOfficeAssignmentResolver $officeAssignments,
+    ) {}
+
+    public function syncAcceptedPunch(
+        BiometricAttendancePunch $punch,
+        BiometricDevice $device,
+        Employee $employee,
+        CarbonImmutable $occurredAtUtc,
+        ?string $eventType,
+    ): void {
+        try {
+            $context = $this->scheduleContext->forInstant($employee, $occurredAtUtc);
+            $timezone = (string) ($context['schedule']['timezone'] ?? $device->source_timezone ?? config('app.business_timezone', 'Asia/Kolkata'));
+            $workDate = (string) ($context['work_date'] ?? $occurredAtUtc->setTimezone($timezone)->toDateString());
+            $shiftId = $context['shift']['id'] ?? null;
+        } catch (Throwable) {
+            $timezone = (string) ($device->source_timezone ?: config('app.business_timezone', 'Asia/Kolkata'));
+            $workDate = $occurredAtUtc->setTimezone($timezone)->toDateString();
+            $shiftId = null;
+        }
+
+        $day = AttendanceDay::query()
+            ->where('employee_id', $employee->getKey())
+            ->whereDate('work_date', $workDate)
+            ->lockForUpdate()
+            ->first();
+
+        if ($day === null) {
+            $day = AttendanceDay::query()->create([
+                'employee_id' => $employee->getKey(),
+                'shift_id' => $shiftId,
+                'office_id' => $this->officeAssignments->officeIdAt($employee, $occurredAtUtc) ?? $device->office_id,
+                'work_date' => $workDate,
+                'work_timezone' => $timezone,
+            ]);
+        }
+
+        if (in_array($day->status, ['finalized', 'void'], true)) {
+            return;
+        }
+
+        if (DB::table('attendance_work_summaries')->where('attendance_day_id', $day->getKey())->where('status', 'submitted')->exists()) {
+            return;
+        }
+
+        $openSession = AttendanceSession::query()
+            ->where('employee_id', $employee->getKey())
+            ->where('attendance_day_id', $day->getKey())
+            ->where('status', 'active')
+            ->whereNull('check_out_at_utc')
+            ->orderByDesc('id')
+            ->lockForUpdate()
+            ->first();
+
+        $normalizedType = strtolower((string) ($eventType ?? ''));
+        $isExplicitCheckOut = in_array($normalizedType, ['check_out', 'checkout', 'out', '1', '5'], true);
+        $isExplicitCheckIn = in_array($normalizedType, ['check_in', 'checkin', 'in', '0', '4'], true);
+
+        if ($openSession !== null && ($isExplicitCheckOut || ! $isExplicitCheckIn)) {
+            if ($openSession->check_in_at_utc !== null && $occurredAtUtc->greaterThan($openSession->check_in_at_utc)) {
+                $openSession->check_out_at_utc = $occurredAtUtc;
+                $openSession->check_out_source = 'biometric';
+                $openSession->check_out_punch_id = $punch->getKey();
+                $openSession->save();
+            } elseif ($openSession->check_in_punch_id === null) {
+                $openSession->check_in_punch_id = $punch->getKey();
+                $openSession->save();
+            }
+
+            return;
+        }
+
+        if ($openSession !== null) {
+            return;
+        }
+
+        $hasOverlap = AttendanceSession::query()
+            ->where('employee_id', $employee->getKey())
+            ->where('status', 'active')
+            ->where('check_in_at_utc', '<=', $occurredAtUtc->format('Y-m-d H:i:s.u'))
+            ->where(function ($query) use ($occurredAtUtc): void {
+                $query->whereNull('check_out_at_utc')
+                    ->orWhere('check_out_at_utc', '>', $occurredAtUtc->format('Y-m-d H:i:s.u'));
+            })
+            ->exists();
+
+        if ($hasOverlap) {
+            return;
+        }
+
+        $sessionNumber = (int) AttendanceSession::query()
+            ->where('attendance_day_id', $day->getKey())
+            ->max('session_number') + 1;
+
+        AttendanceSession::query()->create([
+            'attendance_day_id' => $day->getKey(),
+            'employee_id' => $employee->getKey(),
+            'session_number' => $sessionNumber,
+            'check_in_at_utc' => $occurredAtUtc,
+            'check_in_source' => 'biometric',
+            'check_in_punch_id' => $punch->getKey(),
+            'work_mode' => 'office',
+            'office_id' => $device->office_id ?? $day->office_id,
+        ]);
+    }
+}

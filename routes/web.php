@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\Api\V1\AdmsController;
 use App\Http\Controllers\Api\V1\MfaController;
 use App\Http\Controllers\Api\V1\PasswordRecoveryController;
 use App\Http\Controllers\Auth\AuthenticatedSessionController as SecureAuthenticatedSessionController;
@@ -15,6 +16,11 @@ Route::post('/two-factor-challenge', [MfaController::class, 'challenge'])
 
 Route::post('/forgot-password', [PasswordRecoveryController::class, 'forgot'])->middleware('throttle:5,1');
 Route::post('/reset-password', [PasswordRecoveryController::class, 'reset'])->middleware('throttle:10,1');
+
+Route::get('/iclock/cdata', [AdmsController::class, 'handshake'])->name('adms.handshake');
+Route::post('/iclock/cdata', [AdmsController::class, 'cdata'])->name('adms.cdata');
+Route::get('/iclock/getrequest', [AdmsController::class, 'getrequest'])->name('adms.getrequest');
+Route::post('/iclock/devicecmd', [AdmsController::class, 'devicecmd'])->name('adms.devicecmd');
 
 Route::get('/', function () {
     return view('welcome');

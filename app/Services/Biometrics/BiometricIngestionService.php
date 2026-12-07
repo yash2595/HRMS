@@ -39,6 +39,7 @@ class BiometricIngestionService
         private readonly BiometricAuthorizationService $authorization,
         private readonly BiometricTimestampNormalizer $timestamps,
         private readonly EmployeeOfficeAssignmentResolver $officeAssignments,
+        private readonly BiometricAttendanceSessionSyncService $attendanceSync,
     ) {}
 
     public function ingestManualBatch(User $actor, int $deviceId, string $idempotencyKey, array $records): BiometricIngestionBatch
@@ -447,7 +448,7 @@ class BiometricIngestionService
         ]);
 
         if (in_array($result, ['accepted', 'unmapped', 'ambiguous_duplicate'], true)) {
-            BiometricAttendancePunch::query()->forceCreate([
+            $punch = BiometricAttendancePunch::query()->forceCreate([
                 'ingestion_record_id' => $record->id,
                 'device_id' => $device->id,
                 'employee_id' => $employee?->id,
@@ -458,6 +459,16 @@ class BiometricIngestionService
                 'possible_duplicate_of_punch_id' => $possibleDuplicatePunch?->id,
                 'created_at' => CarbonImmutable::now('UTC')->format('Y-m-d H:i:s.u'),
             ]);
+
+            if ($result === 'accepted' && $employee !== null && $occurredAt !== null) {
+                $this->attendanceSync->syncAcceptedPunch(
+                    $punch,
+                    $device,
+                    $employee,
+                    $occurredAt,
+                    $data['source_event_type'],
+                );
+            }
         }
 
         $counts[$result]++;
