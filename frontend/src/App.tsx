@@ -425,7 +425,7 @@ export function App() {
   const restoredDesktopHandoff: DesktopHandoff = desktopDevicesQuery.isSuccess
     ? activeDesktopDevices.length === 0 ? { status: 'not_paired' } : {
       status: 'device_selection_required',
-      devices: activeDesktopDevices.map((device) => ({ id: device.id, name: device.device_name })),
+      devices: activeDesktopDevices.map((device) => ({ id: device.id, name: `${device.device_name} (Device ${device.id})` })),
     }
     : { status: desktopDevicesQuery.isFetching ? 'checking' : 'unavailable' };
   useEffect(() => { saveTheme(theme); }, [theme]);
