@@ -12,8 +12,11 @@ RUN npm run build
 # on the same origin.
 FROM php:8.3-apache-bookworm AS application
 
+# Render mounts Docker secret files for group 1000; Apache reads them as www-data.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends libonig-dev libxml2-dev unzip \
+    && (getent group 1000 >/dev/null || groupadd --gid 1000 render-secrets) \
+    && usermod --append --groups 1000 www-data \
     && docker-php-ext-install -j"$(nproc)" bcmath mbstring pdo_mysql xml \
     && a2enmod rewrite headers setenvif \
     && mkdir -p /usr/local/share/eev \
