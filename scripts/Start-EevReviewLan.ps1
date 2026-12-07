@@ -3,7 +3,8 @@ param(
     [string]$InterfaceAlias = 'Wi-Fi',
     [switch]$TrustRootHere,
     [switch]$OpenLanFirewall,
-    [switch]$RestartReviewServices
+    [switch]$RestartReviewServices,
+    [switch]$RestoreLanSetup
 )
 
 $ErrorActionPreference = 'Stop'
@@ -12,7 +13,44 @@ $reviewRoot = Join-Path $env:LOCALAPPDATA 'EEV-Workforce-Review-MySQL-8.4.13'
 $secretRoot = Join-Path $reviewRoot 'secrets'
 $tlsRoot = Join-Path $reviewRoot 'lan-tls'
 $startReview = Join-Path $secretRoot 'Start-EevReviewApp.ps1'
+$firewallStatePath = Join-Path $tlsRoot 'firewall-state.json'
 $port = 5175
+
+if ($OpenLanFirewall -or $RestoreLanSetup) {
+    $principal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+    if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        throw 'Run this LAN firewall operation from an elevated PowerShell window.'
+    }
+}
+
+if ($RestoreLanSetup) {
+    if (!(Test-Path -LiteralPath $firewallStatePath -PathType Leaf)) { throw 'No saved LAN firewall state was found.' }
+    $firewallState = Get-Content -LiteralPath $firewallStatePath -Raw | ConvertFrom-Json
+    $viteProcesses = Get-CimInstance Win32_Process | Where-Object {
+        $_.Name -eq 'node.exe' -and $_.CommandLine -like "*$repositoryPath*" -and $_.CommandLine -match 'vite.*5175'
+    }
+    foreach ($process in $viteProcesses) { Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue }
+    $deadline = (Get-Date).AddSeconds(10)
+    do {
+        $listener = Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue
+        if (!$listener) { break }
+        Start-Sleep -Milliseconds 250
+    } while ((Get-Date) -lt $deadline)
+    if ($listener) { throw 'LAN portal is still listening; firewall rules were left in place.' }
+
+    Get-NetFirewallRule -DisplayName $firewallState.RuleDisplayName -ErrorAction SilentlyContinue |
+        Remove-NetFirewallRule -ErrorAction Stop
+    foreach ($ruleName in @($firewallState.DisabledRuleNames)) {
+        Set-NetFirewallRule -Name $ruleName -Enabled True -ErrorAction Stop
+    }
+    if ($firewallState.RootTrusted -and $firewallState.RootThumbprint) {
+        Get-ChildItem Cert:\CurrentUser\Root | Where-Object Thumbprint -eq $firewallState.RootThumbprint |
+            Remove-Item -Force -ErrorAction SilentlyContinue
+    }
+    Remove-Item -LiteralPath $firewallStatePath -Force
+    [pscustomobject]@{ PortalStopped = $true; FirewallRulesRestored = $true; TemporaryRootTrustRemoved = [bool]$firewallState.RootTrusted }
+    return
+}
 
 if (!(Test-Path -LiteralPath $startReview -PathType Leaf)) { throw 'The private local review launcher is missing.' }
 $network = Get-NetIPConfiguration -InterfaceAlias $InterfaceAlias -ErrorAction Stop | Where-Object { $_.NetAdapter.Status -eq 'Up' -and $_.IPv4Address } | Select-Object -First 1
@@ -26,6 +64,11 @@ $mask = [uint32]::MaxValue -shl (32 - $prefix)
 $ipValue = ([uint32]$bytes[0] -shl 24) -bor ([uint32]$bytes[1] -shl 16) -bor ([uint32]$bytes[2] -shl 8) -bor [uint32]$bytes[3]
 $networkValue = $ipValue -band $mask
 $remoteCidr = '{0}.{1}.{2}.{3}/{4}' -f (($networkValue -shr 24) -band 255), (($networkValue -shr 16) -band 255), (($networkValue -shr 8) -band 255), ($networkValue -band 255), $prefix
+if ($OpenLanFirewall -and (Test-Path -LiteralPath $firewallStatePath)) { throw 'A temporary LAN setup is already active. Restore it with -RestoreLanSetup first.' }
+$ruleName = "EEV Workforce local review HTTPS $remoteCidr"
+if ($OpenLanFirewall -and (Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue)) {
+    throw 'The temporary LAN firewall rule already exists without a saved restore state.'
+}
 
 New-Item -ItemType Directory -Path $tlsRoot -Force | Out-Null
 $caSubject = 'CN=EEV Local Review Wi-Fi Test Root'
@@ -46,33 +89,86 @@ if (!$leaf) {
 $pfxPath = Join-Path $tlsRoot 'review-server.pfx'
 $passPath = Join-Path $tlsRoot 'review-server.pass.dpapi'
 $caPath = Join-Path $tlsRoot 'review-root.cer'
+Add-Type -AssemblyName System.Security.Cryptography.ProtectedData -ErrorAction Stop
+$protectionScope = [Security.Cryptography.DataProtectionScope]::CurrentUser
 if (!(Test-Path $passPath)) {
     $pass = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
-    $securePass = ConvertTo-SecureString $pass -AsPlainText -Force
-    $protectedPass = ConvertFrom-SecureString $securePass
-    [IO.File]::WriteAllText($passPath, $protectedPass, [Text.Encoding]::ASCII)
+    $passBytes = [Text.Encoding]::UTF8.GetBytes($pass)
+    $protectedPass = [Security.Cryptography.ProtectedData]::Protect($passBytes, $null, $protectionScope)
+    [IO.File]::WriteAllBytes($passPath, $protectedPass)
+    [Array]::Clear($passBytes, 0, $passBytes.Length)
 } else {
-    $securePass = ConvertTo-SecureString ([IO.File]::ReadAllText($passPath))
-    $ptr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($securePass)
-    try { $pass = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr) }
+    $protectedPass = [IO.File]::ReadAllBytes($passPath)
+    $passBytes = [Security.Cryptography.ProtectedData]::Unprotect($protectedPass, $null, $protectionScope)
+    $pass = [Text.Encoding]::UTF8.GetString($passBytes)
+    [Array]::Clear($passBytes, 0, $passBytes.Length)
 }
-$pfxPassword = ConvertTo-SecureString $pass -AsPlainText -Force
-Export-PfxCertificate -Cert $leaf -FilePath $pfxPath -Password $pfxPassword -ChainOption EndEntityCertOnly -Force | Out-Null
-Export-Certificate -Cert $ca -FilePath $caPath -Type CERT -Force | Out-Null
+$pfxBytes = $leaf.Export([Security.Cryptography.X509Certificates.X509ContentType]::Pfx, $pass)
+[IO.File]::WriteAllBytes($pfxPath, $pfxBytes)
+[Array]::Clear($pfxBytes, 0, $pfxBytes.Length)
+[IO.File]::WriteAllBytes($caPath, $ca.Export([Security.Cryptography.X509Certificates.X509ContentType]::Cert))
 $distributionCert = Join-Path $repositoryPath 'desktop\dist\EEV-Workforce-Review-LAN-Root.cer'
 Copy-Item -LiteralPath $caPath -Destination $distributionCert -Force
 
-if ($TrustRootHere) {
-    $rootStore = [System.Security.Cryptography.X509Certificates.X509Store]::new('Root', 'CurrentUser')
-    $rootStore.Open('ReadWrite')
-    try { $rootStore.Add($ca) } finally { $rootStore.Close() }
-}
-
-$ruleName = "EEV Workforce local review HTTPS $remoteCidr"
-if ($OpenLanFirewall -and !(Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue)) {
+$broadNodeRules = @()
+try {
+    if ($OpenLanFirewall) {
     $nodePath = (Get-Command node.exe -ErrorAction Stop).Source
+    $nodePath = [IO.Path]::GetFullPath($nodePath)
+    $broadNodeRules = @(
+        Get-NetFirewallRule -PolicyStore ActiveStore -Direction Inbound -Action Allow -Enabled True -ErrorAction SilentlyContinue |
+            Where-Object {
+                $rule = $_
+                $app = Get-NetFirewallApplicationFilter -AssociatedNetFirewallRule $rule -ErrorAction SilentlyContinue
+                $ports = Get-NetFirewallPortFilter -AssociatedNetFirewallRule $rule -ErrorAction SilentlyContinue
+                $addresses = Get-NetFirewallAddressFilter -AssociatedNetFirewallRule $rule -ErrorAction SilentlyContinue
+                $profiles = @($rule.Profile | ForEach-Object { "$_" })
+                $program = [string]$app.Program
+                $sameProgram = $false
+                if ($program -and $program -ne 'Any') {
+                    try { $sameProgram = [string]::Equals([IO.Path]::GetFullPath($program), $nodePath, [StringComparison]::OrdinalIgnoreCase) } catch { $sameProgram = $false }
+                }
+                $sameProgram -and ($profiles -contains 'Any' -or $profiles -contains 'Public') `
+                    -and (@($ports.LocalPort) -contains 'Any') -and (@($addresses.RemoteAddress) -contains 'Any')
+            }
+    )
+    $disabledNames = @($broadNodeRules | ForEach-Object { $_.Name })
+    $firewallState = [ordered]@{
+        RuleDisplayName = $ruleName
+        DisabledRuleNames = $disabledNames
+        RootThumbprint = $ca.Thumbprint
+        RootTrusted = [bool]$TrustRootHere
+        WifiAddress = $address.IPAddressToString
+        RemoteCidr = $remoteCidr
+    }
+    $firewallState | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $firewallStatePath -Encoding ascii
+    foreach ($firewallRule in $broadNodeRules) {
+        Set-NetFirewallRule -Name $firewallRule.Name -Enabled False -ErrorAction Stop
+    }
     New-NetFirewallRule -DisplayName $ruleName -Direction Inbound -Action Allow -Protocol TCP -LocalPort $port `
-        -RemoteAddress $remoteCidr -Profile Public -Program $nodePath -Description 'Temporary EEV review portal, limited to this Wi-Fi subnet.' | Out-Null
+        -LocalAddress $address.IPAddressToString -RemoteAddress $remoteCidr -Profile Public -Program $nodePath `
+        -Description 'Temporary EEV review portal, limited to this Wi-Fi IP and subnet.' | Out-Null
+    }
+    if ($TrustRootHere) {
+        $rootStore = [System.Security.Cryptography.X509Certificates.X509Store]::new('Root', 'CurrentUser')
+        $rootStore.Open('ReadWrite')
+        try { $rootStore.Add($ca) } finally { $rootStore.Close() }
+    }
+} catch {
+    if ($OpenLanFirewall -and (Test-Path -LiteralPath $firewallStatePath)) {
+        Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue |
+            Remove-NetFirewallRule -ErrorAction SilentlyContinue
+        $savedState = Get-Content -LiteralPath $firewallStatePath -Raw | ConvertFrom-Json
+        foreach ($disabledRuleName in @($savedState.DisabledRuleNames)) {
+            Set-NetFirewallRule -Name $disabledRuleName -Enabled True -ErrorAction SilentlyContinue
+        }
+        Remove-Item -LiteralPath $firewallStatePath -Force -ErrorAction SilentlyContinue
+    }
+    if ($TrustRootHere) {
+        Get-ChildItem Cert:\CurrentUser\Root -ErrorAction SilentlyContinue | Where-Object Thumbprint -eq $ca.Thumbprint |
+            Remove-Item -Force -ErrorAction SilentlyContinue
+    }
+    throw
 }
 
 $origin = "https://$($address.IPAddressToString):$port"
@@ -86,15 +182,32 @@ if ($listener) {
     Start-Sleep -Seconds 2
 }
 
-$env:EEV_REVIEW_PUBLIC_ORIGIN = $origin
-$env:EEV_REVIEW_LAN_BIND = 'true'
-$env:EEV_REVIEW_LAN_HOST = $address.IPAddressToString
-$env:EEV_VITE_HTTPS_PFX_PATH = $pfxPath
-$env:EEV_VITE_HTTPS_PFX_PASSPHRASE = $pass
-$env:EEV_API_BASE_URL = $origin
-$env:EEV_DESKTOP_BUILD_MODE = 'review'
-& $startReview -RepositoryPath $repositoryPath
-if ($LASTEXITCODE -ne 0) { throw 'Review application failed to start in LAN HTTPS mode.' }
+$environmentNames = @(
+    'EEV_REVIEW_PUBLIC_ORIGIN', 'EEV_REVIEW_LAN_BIND', 'EEV_REVIEW_LAN_HOST',
+    'EEV_VITE_HTTPS_PFX_PATH', 'EEV_VITE_HTTPS_PFX_PASSPHRASE', 'EEV_API_BASE_URL', 'EEV_DESKTOP_BUILD_MODE'
+)
+$previousEnvironment = @{}
+foreach ($name in $environmentNames) { $previousEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
+try {
+    [Environment]::SetEnvironmentVariable('EEV_REVIEW_PUBLIC_ORIGIN', $origin, 'Process')
+    [Environment]::SetEnvironmentVariable('EEV_REVIEW_LAN_BIND', 'true', 'Process')
+    [Environment]::SetEnvironmentVariable('EEV_REVIEW_LAN_HOST', $address.IPAddressToString, 'Process')
+    [Environment]::SetEnvironmentVariable('EEV_VITE_HTTPS_PFX_PATH', $pfxPath, 'Process')
+    [Environment]::SetEnvironmentVariable('EEV_VITE_HTTPS_PFX_PASSPHRASE', $pass, 'Process')
+    [Environment]::SetEnvironmentVariable('EEV_API_BASE_URL', $origin, 'Process')
+    [Environment]::SetEnvironmentVariable('EEV_DESKTOP_BUILD_MODE', 'review', 'Process')
+    & $startReview -RepositoryPath $repositoryPath
+    if ($LASTEXITCODE -ne 0) { throw 'Review application failed to start in LAN HTTPS mode.' }
+} catch {
+    if ($OpenLanFirewall -and (Test-Path -LiteralPath $firewallStatePath)) {
+        & $PSCommandPath -RestoreLanSetup
+    }
+    throw
+} finally {
+    foreach ($name in $environmentNames) {
+        [Environment]::SetEnvironmentVariable($name, $previousEnvironment[$name], 'Process')
+    }
+}
 
 [pscustomobject]@{
     Portal = $origin
@@ -103,6 +216,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Review application failed to start in LAN HTTP
     RootCertificate = $distributionCert
     RootTrustedOnThisDevice = [bool]$TrustRootHere
     FirewallRuleCreated = [bool]$OpenLanFirewall
+    BroadNodeRulesTemporarilyDisabled = [bool]($OpenLanFirewall -and $broadNodeRules.Count -gt 0)
     CloudflareOrPublicTunnel = 'Not used'
-    NextStep = 'Install the public root certificate on every test device before opening the HTTPS portal or Electron app.'
+    NextStep = 'Install the public root certificate on every test device before opening the HTTPS portal or Electron app. Run this script with -RestoreLanSetup after testing.'
 }
