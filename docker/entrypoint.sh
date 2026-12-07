@@ -80,6 +80,11 @@ if [ "${1:-}" = "apache2-foreground" ]; then
         php artisan migrate --force --no-interaction
         php artisan eev:bootstrap-admin --no-interaction
     fi
+
+    php artisan config:cache --no-interaction
+    php artisan route:cache --no-interaction
+    php artisan view:cache --no-interaction
+    chown -R www-data:www-data bootstrap/cache storage/framework
 fi
 
 exec "$@"

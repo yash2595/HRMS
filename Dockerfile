@@ -14,11 +14,12 @@ FROM php:8.3-apache-bookworm AS application
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends libonig-dev libxml2-dev unzip \
-    && docker-php-ext-install -j"$(nproc)" bcmath mbstring pdo_mysql xml \
+    && docker-php-ext-install -j"$(nproc)" bcmath mbstring opcache pdo_mysql xml \
     && a2enmod rewrite headers setenvif \
     && mkdir -p /usr/local/share/eev \
     && printf 'Listen __PORT__\n' > /usr/local/share/eev/ports.conf.template \
     && mv "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini" \
+    && printf "opcache.enable=1\nopcache.validate_timestamps=0\nopcache.memory_consumption=128\nopcache.interned_strings_buffer=16\nopcache.max_accelerated_files=20000\n" > "$PHP_INI_DIR/conf.d/opcache-prod.ini" \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer
@@ -26,6 +27,7 @@ COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer
 ENV APP_ENV=production \
     APP_DEBUG=false \
     LOG_CHANNEL=stderr \
+    DB_PERSISTENT=true \
     SESSION_DRIVER=database \
     SESSION_SECURE_COOKIE=true \
     CACHE_STORE=database \
