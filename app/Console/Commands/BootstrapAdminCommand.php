@@ -23,20 +23,22 @@ class BootstrapAdminCommand extends Command
 
     public function handle(): int
     {
-        Artisan::call('db:seed', ['--class' => DatabaseSeeder::class, '--force' => true]);
-
-        $email = trim((string) env('EEV_BOOTSTRAP_ADMIN_EMAIL', ''));
+        $email = strtolower(trim((string) env('EEV_BOOTSTRAP_ADMIN_EMAIL', '')));
         $password = (string) env('EEV_BOOTSTRAP_ADMIN_PASSWORD', '');
         $name = trim((string) env('EEV_BOOTSTRAP_ADMIN_NAME', 'Portal Administrator'));
 
-        if ($email === '' || $password === '') {
-            $this->info('Roles seeded. No EEV_BOOTSTRAP_ADMIN_EMAIL/PASSWORD configured.');
+        if ($email !== '' && User::query()->where('email', $email)->exists()) {
+            $this->info("Admin user {$email} already exists.");
 
             return self::SUCCESS;
         }
 
-        if (User::query()->where('email', $email)->exists()) {
-            $this->info("Admin user {$email} already exists.");
+        if (Role::query()->count() < 5) {
+            Artisan::call('db:seed', ['--class' => DatabaseSeeder::class, '--force' => true]);
+        }
+
+        if ($email === '' || $password === '') {
+            $this->info('Roles verified. No EEV_BOOTSTRAP_ADMIN_EMAIL/PASSWORD configured.');
 
             return self::SUCCESS;
         }
