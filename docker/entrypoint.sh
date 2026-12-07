@@ -75,6 +75,10 @@ if [ "${1:-}" = "apache2-foreground" ]; then
     sed "s/__PORT__/${PORT}/g" /usr/local/share/eev/ports.conf.template > /etc/apache2/ports.conf
     sed "s/__PORT__/${PORT}/g" /usr/local/share/eev/apache.conf.template > /etc/apache2/sites-available/000-default.conf
     apache2ctl configtest
+
+    if [ "${EEV_RUN_MIGRATIONS:-true}" = "true" ]; then
+        php artisan migrate --force --no-interaction
+    fi
 fi
 
 exec "$@"
