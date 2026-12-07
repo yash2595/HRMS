@@ -206,14 +206,40 @@ try {
 }
 
 $origin = "https://$($address.IPAddressToString):$port"
-$listener = Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue
-if ($listener) {
-    if (!$RestartReviewServices) { throw 'Port 5175 is in use. Pass -RestartReviewServices to restart the existing local review server.' }
-    $npmProcesses = Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'vite.*--port 5175|npm-cli\.js.*--port 5175' }
-    foreach ($process in $npmProcesses) { Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue }
-    $serveProcesses = Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'php.exe' -and $_.CommandLine -match 'artisan serve --host=127\.0\.0\.1 --port=8001' }
-    foreach ($process in $serveProcesses) { Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue }
-    Start-Sleep -Seconds 2
+$apiPort = 8001
+$occupiedReviewPorts = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue |
+    Where-Object { $_.LocalPort -in @($port, $apiPort) })
+if ($occupiedReviewPorts.Count -gt 0 -and !$RestartReviewServices) {
+    $busyPorts = ($occupiedReviewPorts.LocalPort | Sort-Object -Unique) -join ', '
+    throw "Review service port(s) $busyPorts are already in use. Pass -RestartReviewServices to restart the local review services."
+}
+if ($RestartReviewServices) {
+    $processes = @(Get-CimInstance Win32_Process)
+    $viteProcesses = $processes | Where-Object {
+        $_.Name -eq 'node.exe' -and $_.CommandLine -like "*$repositoryPath*" -and
+        $_.CommandLine -match 'vite.*--port 5175'
+    }
+    foreach ($process in $viteProcesses) { Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue }
+
+    $reviewApiProcesses = $processes | Where-Object {
+        $_.Name -eq 'php.exe' -and (
+            ($_.CommandLine -match 'artisan serve --host=127\.0\.0\.1 --port=8001') -or
+            ($_.CommandLine -like "*$repositoryPath*" -and $_.CommandLine -match 'server\.php')
+        )
+    }
+    foreach ($process in $reviewApiProcesses) { Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue }
+
+    $deadline = (Get-Date).AddSeconds(10)
+    do {
+        $remainingListeners = Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue |
+            Where-Object { $_.LocalPort -in @($port, $apiPort) }
+        if (!$remainingListeners) { break }
+        Start-Sleep -Milliseconds 250
+    } while ((Get-Date) -lt $deadline)
+    if ($remainingListeners) {
+        $busyPorts = ($remainingListeners.LocalPort | Sort-Object -Unique) -join ', '
+        throw "Review service port(s) $busyPorts are still listening after the targeted restart."
+    }
 }
 
 $environmentNames = @(
