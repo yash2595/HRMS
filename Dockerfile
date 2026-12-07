@@ -33,7 +33,7 @@ ENV APP_ENV=production \
     DB_PERSISTENT=true \
     SESSION_DRIVER=database \
     SESSION_SECURE_COOKIE=true \
-    CACHE_STORE=database \
+    CACHE_STORE=file \
     QUEUE_CONNECTION=database \
     PORT=10000
 

@@ -14,6 +14,7 @@ use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Spatie\Permission\Models\Role;
+use Spatie\Permission\PermissionRegistrar;
 
 class BootstrapAdminCommand extends Command
 {
@@ -27,14 +28,19 @@ class BootstrapAdminCommand extends Command
         $password = (string) env('EEV_BOOTSTRAP_ADMIN_PASSWORD', '');
         $name = trim((string) env('EEV_BOOTSTRAP_ADMIN_NAME', 'Portal Administrator'));
 
-        if ($email !== '' && User::query()->where('email', $email)->exists()) {
-            $this->info("Admin user {$email} already exists.");
-
-            return self::SUCCESS;
+        $adminRole = Role::query()->where('name', 'Admin')->where('guard_name', 'web')->first();
+        if (Role::query()->count() < 5 || $adminRole === null || $adminRole->permissions()->count() < 50) {
+            Artisan::call('db:seed', ['--class' => DatabaseSeeder::class, '--force' => true]);
+            app(PermissionRegistrar::class)->forgetCachedPermissions();
         }
 
-        if (Role::query()->count() < 5) {
-            Artisan::call('db:seed', ['--class' => DatabaseSeeder::class, '--force' => true]);
+        if ($email !== '' && ($existingUser = User::query()->where('email', $email)->first()) !== null) {
+            if (! $existingUser->hasRole('Admin')) {
+                $existingUser->assignRole(Role::findByName('Admin', 'web'));
+            }
+            $this->info("Admin user {$email} verified.");
+
+            return self::SUCCESS;
         }
 
         if ($email === '' || $password === '') {

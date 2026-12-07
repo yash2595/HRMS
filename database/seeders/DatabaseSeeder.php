@@ -331,14 +331,15 @@ class DatabaseSeeder extends Seeder
                 'calendar.view.own',
             ], $permissionNames);
 
-            foreach ($permissionNames as $permissionName) {
-                $permission = Permission::query()->firstOrCreate([
-                    'name' => $permissionName,
-                    'guard_name' => 'web',
-                ]);
-
-                $roles[$roleName]->givePermissionTo($permission);
-            }
+            $allNames = array_values(array_unique($permissionNames));
+            $nowPerm = CarbonImmutable::now('UTC');
+            Permission::query()->insertOrIgnore(array_map(static fn (string $perm): array => [
+                'name' => $perm,
+                'guard_name' => 'web',
+                'created_at' => $nowPerm,
+                'updated_at' => $nowPerm,
+            ], $allNames));
+            $roles[$roleName]->syncPermissions($allNames);
         }
 
         foreach (['Employee', 'Team Leader', 'Manager', 'HR'] as $roleName) {

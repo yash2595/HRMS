@@ -28,10 +28,13 @@ esac
     echo "SESSION_DRIVER must use the shared database store." >&2
     exit 1
 }
-[ "${CACHE_STORE:-}" = "database" ] || {
-    echo "CACHE_STORE must use the shared database store." >&2
-    exit 1
-}
+case "${CACHE_STORE:-}" in
+    database|file) ;;
+    *)
+        echo "CACHE_STORE must be database or file." >&2
+        exit 1
+        ;;
+esac
 [ "${QUEUE_CONNECTION:-}" = "database" ] || {
     echo "QUEUE_CONNECTION must use the database queue configured for this project." >&2
     exit 1
