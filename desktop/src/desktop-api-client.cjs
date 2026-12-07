@@ -1,10 +1,12 @@
 class DesktopApiClient {
-  constructor(baseUrl, { fetchImpl = globalThis.fetch } = {}) {
+  constructor(baseUrl, { fetchImpl = globalThis.fetch, allowLoopbackHttp = false } = {}) {
     let parsed;
     try { parsed = new URL(baseUrl); } catch { throw new Error('Configure a valid HTTPS HRMS API origin.'); }
-    if (parsed.protocol !== 'https:' || !parsed.hostname || parsed.username || parsed.password
+    const loopback = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' || parsed.hostname === '[::1]';
+    const trustedProtocol = parsed.protocol === 'https:' || (allowLoopbackHttp === true && loopback && parsed.protocol === 'http:');
+    if (!trustedProtocol || !parsed.hostname || parsed.username || parsed.password
       || parsed.search || parsed.hash || !['', '/'].includes(parsed.pathname)) {
-      throw new Error('The HRMS API must use a trusted HTTPS origin without embedded credentials or paths.');
+      throw new Error('The HRMS API must use a trusted HTTPS origin; HTTP is allowed only for an explicitly enabled loopback review build.');
     }
     if (typeof fetchImpl !== 'function') throw new Error('A secure HTTP client is unavailable.');
     this.origin = parsed.origin;

@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { api, ApiError } from './api';
+import { DesktopPresencePanel } from './DesktopPresencePanel';
 
 type DashboardData = { data?: { sections?: Record<string, { status?: string; data?: unknown; endpoint?: string }> } };
 
@@ -19,13 +20,14 @@ function printable(value: unknown): string {
 }
 
 export function EmployeeWorkspaceDashboard() {
-  const query = useQuery({ queryKey: ['workspace-dashboard', 'Employee'], queryFn: () => api<DashboardData>('/api/v1/dashboard') });
+  const query = useQuery({ queryKey: ['workspace-dashboard', 'Employee'], queryFn: () => api<DashboardData>('/api/v1/dashboard'), refetchInterval: 15000, refetchIntervalInBackground: false });
   return <div className="employee-live-dashboard">
     {query.isPending && <p role="status">Loading your authorized workspace data…</p>}
     {query.isError && <p role="alert" className="status error">{query.error instanceof ApiError && query.error.status === 403 ? 'Your account is not authorized for this workspace.' : 'Dashboard data is unavailable. Retry to load current records.'}</p>}
     {query.isError && <button className="secondary-button" onClick={() => void query.refetch()}>Retry</button>}
     {query.data && sections.map(([title, key]) => {
       const section = query.data.data?.sections?.[key];
+      if (key === 'desktop_presence') return <DesktopPresencePanel key={key} enabled={section?.status === 'ready'} />;
       return <section className="glass-card employee-live-card" key={key}><h2>{title}</h2>
         {!section || section.status !== 'ready' ? <p className="status">This data is unavailable for the current account or backend contract.</p>
           : <p>{printable(section.data)}</p>}</section>;

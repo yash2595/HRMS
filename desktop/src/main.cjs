@@ -52,6 +52,7 @@ let shutdownPromise;
 let allowQuit = false;
 let pendingUpdateInstall = false;
 let updateState = { status: 'unavailable', version: null, percent: null };
+let reviewBuild = false;
 let leaseExpiryTimer;
 let sessionGeneration = 0;
 const pendingDeepLinks = [];
@@ -91,13 +92,15 @@ function utcMicros(value) {
 function api() {
   if (!apiClient) {
     let baseUrl = process.env.EEV_API_BASE_URL;
+    let allowLoopbackHttp = process.env.EEV_DESKTOP_ALLOW_LOOPBACK_HTTP === 'true';
     if (app.isPackaged) {
       try {
         const packageMetadata = JSON.parse(fs.readFileSync(path.join(app.getAppPath(), 'package.json'), 'utf8'));
         baseUrl = packageMetadata.eevApiBaseUrl;
+        allowLoopbackHttp = packageMetadata.eevBuildMode === 'review';
       } catch { baseUrl = undefined; }
     }
-    apiClient = new DesktopApiClient(baseUrl);
+    apiClient = new DesktopApiClient(baseUrl, { allowLoopbackHttp });
   }
   return apiClient;
 }
@@ -570,6 +573,7 @@ function registerIpc() {
   });
   ipcMain.handle('desktop:update-check', async (event) => {
     if (!isTrustedRenderer(event)) throw new Error('Untrusted renderer.');
+    if (reviewBuild) throw new Error('Signed updates are disabled in the local review build.');
     if (!app.isPackaged) throw new Error('Signed updates are available in the installed desktop application.');
     try {
       updateState = { status: 'checking', version: null, percent: null };
@@ -584,6 +588,7 @@ function registerIpc() {
   });
   ipcMain.handle('desktop:update-download', async (event) => {
     if (!isTrustedRenderer(event)) throw new Error('Untrusted renderer.');
+    if (reviewBuild) throw new Error('Signed updates are disabled in the local review build.');
     if (!app.isPackaged || updateState.status !== 'available') throw new Error('No verified update is available to download.');
     try {
       updateState = { ...updateState, status: 'downloading', percent: 0 };
@@ -598,6 +603,7 @@ function registerIpc() {
   });
   ipcMain.handle('desktop:update-install', (event) => {
     if (!isTrustedRenderer(event)) throw new Error('Untrusted renderer.');
+    if (reviewBuild) throw new Error('Signed updates are disabled in the local review build.');
     const blocked = updateInstallBlockReason({
       isPackaged: app.isPackaged,
       downloaded: updateState.status === 'downloaded',
@@ -653,6 +659,13 @@ function registerIpc() {
 
 if (protocolRegistration.primary) {
   app.whenReady().then(() => {
+    if (app.isPackaged) {
+      try {
+        const packageMetadata = JSON.parse(fs.readFileSync(path.join(app.getAppPath(), 'package.json'), 'utf8'));
+        reviewBuild = packageMetadata.eevBuildMode === 'review';
+        if (reviewBuild) updateState = { status: 'review', version: null, percent: null };
+      } catch {}
+    }
     enableWindowsSignInStartup(app);
     const userData = app.getPath('userData');
     store = new ActivityStore(path.join(userData, 'work-mode-activity.sqlite'));
@@ -726,6 +739,11 @@ if (protocolRegistration.primary) {
 
 function configureSignedUpdates() {
   if (!app.isPackaged) return;
+  if (reviewBuild) {
+    updateState = { status: 'review', version: null, percent: null };
+    publish();
+    return;
+  }
   autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = false;
   autoUpdater.allowPrerelease = false;

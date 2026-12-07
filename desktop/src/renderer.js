@@ -31,7 +31,10 @@ function render(status) {
     : update.status === 'downloading' ? `Downloading signed update (${Math.round(update.percent ?? 0)}%).`
       : update.status === 'downloaded' ? `Signed update ${update.version ?? ''} is ready. Sign out before installing.`
         : update.status === 'current' ? 'This desktop has the latest available version.'
-          : update.status === 'checking' ? 'Checking for a signed update…' : 'Signed update status is not available.';
+          : update.status === 'checking' ? 'Checking for a signed update…'
+            : update.status === 'review' ? 'Local review build. Signed updates are disabled; install a production-signed release to receive updates.'
+              : 'Signed update status is not available.';
+  document.querySelector('#check-updates').hidden = update.status === 'review';
   downloadUpdate.hidden = update.status !== 'available';
   downloadUpdate.disabled = update.status !== 'available';
   installUpdate.hidden = update.status !== 'downloaded';

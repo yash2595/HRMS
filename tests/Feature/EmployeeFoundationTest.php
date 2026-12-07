@@ -1208,7 +1208,6 @@ class EmployeeFoundationTest extends TestCase
         } catch (HttpException $exception) {
             $this->assertSame(503, $exception->getStatusCode());
             $this->assertStringContainsString('INVITATION_URL', $exception->getMessage());
-            $this->assertStringContainsString('MAIL_MAILER', $exception->getMessage());
             $this->assertStringContainsString('No employee record was created', $exception->getMessage());
         }
 

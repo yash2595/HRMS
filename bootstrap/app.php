@@ -19,6 +19,7 @@ return Application::configure(basePath: dirname(__DIR__))
     )
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->statefulApi();
+        $middleware->api(prepend: [App\Http\Middleware\ForceJsonApiResponses::class]);
         $middleware->alias([
             'account.eligible' => EnsureAccountIsEligible::class,
             'workspace.context' => EnsureWorkspaceContext::class,

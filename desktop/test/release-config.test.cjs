@@ -12,7 +12,7 @@ const validEnvironment = {
 test('release configuration embeds only a trusted API origin and branded per-user NSIS setup', () => {
   const config = createWindowsBuildConfiguration(validEnvironment);
   assert.equal(config.productName, 'EEV Workforce');
-  assert.equal(config.artifactName, 'EEV Workforce Setup.${ext}');
+  assert.equal(config.artifactName, 'EEV-Workforce-Setup.${ext}');
   assert.equal(config.extraMetadata.eevApiBaseUrl, 'https://hrms.example.com');
   assert.equal(config.nsis.oneClick, false);
   assert.equal(config.nsis.perMachine, false);
@@ -20,6 +20,18 @@ test('release configuration embeds only a trusted API origin and branded per-use
   assert.equal(config.win.verifyUpdateCodeSignature, true);
   assert.equal(config.win.publisherName, validEnvironment.EEV_DESKTOP_PUBLISHER_NAME);
   assert.equal(config.publish[0].url, `${validEnvironment.EEV_DESKTOP_UPDATE_URL}/`);
+});
+
+test('local review build is visibly unsigned, loopback-only, per-user and has no update channel', () => {
+  const config = createWindowsBuildConfiguration({ EEV_DESKTOP_BUILD_MODE: 'review', EEV_API_BASE_URL: 'http://127.0.0.1:8001' });
+  assert.equal(config.productName, 'EEV Workforce Local Review');
+  assert.equal(config.artifactName, 'EEV-Workforce-Setup-LOCAL-REVIEW-UNSIGNED.${ext}');
+  assert.deepEqual(config.extraMetadata, { eevApiBaseUrl: 'http://127.0.0.1:8001', eevBuildMode: 'review' });
+  assert.equal(config.nsis.oneClick, false);
+  assert.equal(config.nsis.perMachine, false);
+  assert.equal(config.nsis.allowElevation, false);
+  assert.equal(config.win.verifyUpdateCodeSignature, undefined);
+  assert.equal(config.publish, undefined);
 });
 
 test('release configuration fails closed for missing origin, signing certificate or update host', () => {
@@ -31,4 +43,10 @@ test('release configuration fails closed for missing origin, signing certificate
     { ...validEnvironment, CSC_NAME: '' },
     { ...validEnvironment, EEV_DESKTOP_PUBLISHER_NAME: '' },
   ]) assert.throws(() => createWindowsBuildConfiguration(environment));
+});
+
+test('review build still rejects remote HTTP, URL credentials and non-loopback hosts', () => {
+  for (const url of ['http://hrms.example.com', 'http://localhost.evil.test', 'http://user:pass@localhost:8000', 'http://127.0.0.1:8000/api']) {
+    assert.throws(() => createWindowsBuildConfiguration({ EEV_DESKTOP_BUILD_MODE: 'review', EEV_API_BASE_URL: url }));
+  }
 });

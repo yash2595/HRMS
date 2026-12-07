@@ -27,6 +27,7 @@ class DesktopPresenceService
         $now = CarbonImmutable::now('UTC');
 
         return DesktopDevice::query()
+            ->with('employee:id,user_id', 'employee.user:id,name')
             ->whereIn('employee_id', $employees->select('employees.id'))
             ->where('status', 'active')
             ->orderByRaw('last_heartbeat_at_utc IS NULL')
@@ -47,6 +48,7 @@ class DesktopPresenceService
 
                 return [
                     'employee_id' => (int) $device->employee_id,
+                    'employee_name' => $device->employee?->user?->name ?? 'Employee',
                     'device_id' => (int) $device->getKey(),
                     'device_name' => $device->device_name,
                     'connection_state' => $connectionState,

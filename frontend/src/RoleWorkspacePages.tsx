@@ -3,6 +3,8 @@ import { useMemo, useRef, useState, type FormEvent } from 'react';
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { ApiError, api, apiBlob } from './api';
+import { DesktopPresencePanel } from './DesktopPresencePanel';
+import { PolicyManagement } from './PolicyLibrary';
 import { activeProvisioningRows, buildEmployeeProvisioningPayload, changeProvisioningDepartment, changeProvisioningOffice, employeeEmploymentTypeOptions, provisioningDesignations, provisioningTeams } from './employeeProvisioning';
 import type { Role } from './workspace';
 
@@ -97,7 +99,10 @@ export function roleWorkspacePanels(role: Role, path: string): Panel[] {
   if (path === '/assets') return [];
   if (path === '/exit') return [];
   if (path === '/import') return [];
-  if (path === '/policies') return [{ title: 'Policies', endpoint: '/api/v1/onboarding/policies?per_page=50' }, { title: 'Notices', endpoint: '/api/v1/hr/notices?per_page=50' }];
+  if (path === '/policies') return [
+    ...(['Admin', 'HR'].includes(role) ? [] : [{ title: 'Policies', endpoint: '/api/v1/onboarding/policies?per_page=50' }]),
+    { title: 'Notices', endpoint: '/api/v1/hr/notices?per_page=50' },
+  ];
   if (path === '/notices') return [{ title: 'Notices', endpoint: '/api/v1/hr/notices?per_page=50' }];
   if (path === '/reports') return role === 'Admin'
     ? [{ title: 'Finance report', endpoint: '/api/v1/finance/reports' }, { title: 'Attendance discrepancy report', endpoint: `/api/v1/attendance/discrepancies?${period}&per_page=50` }]
@@ -341,6 +346,7 @@ function DashboardSectionCard({ sectionKey, section }: { sectionKey: string; sec
   if (section.status !== undefined && section.status !== 'ready') {
     return <section className="glass-card employee-data-card role-dashboard-card"><h2>{title}</h2><p className="dashboard-empty">This information is not available in the active workspace.</p></section>;
   }
+  if (sectionKey === 'desktop_presence' || sectionKey === 'desktop_connectivity') return <DesktopPresencePanel />;
   const presentation = dashboardPresentation(sectionKey, section.data);
   const emptyCopy: Record<string, string> = {
     attendance_trend: 'No attendance was recorded in this reporting period.',
@@ -1253,6 +1259,7 @@ export function RoleWorkspacePage({ role, item }: { role: Role; item: Item }) {
   return <div className="resource-page role-workspace-page"><div className="hero compact"><div><div className="hero-kicker">{role} workspace</div><h1>{item.label}</h1></div></div>
     {(role === 'HR' || role === 'Admin') && item.path === '/import' && <ImportPreview />}
     {(role === 'HR' || role === 'Admin') && item.path === '/employees' && <EmployeeProvisioning workspace={role} />}
+    {(role === 'HR' || role === 'Admin') && item.path === '/policies' && <PolicyManagement />}
     {role === 'HR' && item.path === '/onboarding' && <OnboardingReviewQueue />}
     {role === 'HR' && item.path === '/onboarding' && <OnboardingDocumentReviewQueue />}
     {(role === 'HR' || role === 'Admin') && item.path === '/assets' && <AssetAssignments />}
@@ -1281,7 +1288,7 @@ export function RoleWorkspacePage({ role, item }: { role: Role; item: Item }) {
 }
 
 export function RoleWorkspaceDashboard({ role, name, unread }: { role: Role; name: string; unread?: number }) {
-  const query = useQuery({ queryKey: ['role-dashboard', role], queryFn: () => api<PagePayload>('/api/v1/dashboard') });
+  const query = useQuery({ queryKey: ['role-dashboard', role], queryFn: () => api<PagePayload>('/api/v1/dashboard'), refetchInterval: 15000, refetchIntervalInBackground: false });
   const payload = query.data?.data && typeof query.data.data === 'object' ? query.data.data as Record<string, unknown> : {};
   const sections = payload.sections && typeof payload.sections === 'object' ? Object.entries(payload.sections as Record<string, unknown>) : [];
   const sectionMap = Object.fromEntries(sections) as Record<string, unknown>;
@@ -1315,7 +1322,7 @@ export function RoleWorkspaceDashboard({ role, name, unread }: { role: Role; nam
     return <DashboardSectionCard key={key} sectionKey={key} section={value as Record<string, unknown>} />;
   };
   if (role === 'HR') {
-    const featured = ['workforce', 'attendance_trend', 'approvals', 'onboarding', 'leave', 'tcr'];
+    const featured = ['workforce', 'attendance_trend', 'approvals', 'onboarding', 'leave', 'tcr', 'desktop_connectivity'];
     return <div className="role-dashboard role-dashboard-hr">
       <div className="hero hr-hero"><div><div className="hero-kicker">Human Resources</div><h1><span>HR</span> Dashboard</h1><p>Manage people, policies and workforce operations.</p></div>
         <svg className="hr-hero-art" viewBox="0 0 240 110" aria-hidden="true"><path d="M0 105h240M48 105V51l54-9v63M102 105V20l55-14v99M157 105V37l47 12v56" fill="none" stroke="currentColor" strokeWidth="2"/><path d="M116 38h30M116 55h30M116 72h30M61 69h29M61 84h29M169 57h23M169 74h23" fill="none" stroke="currentColor" strokeWidth="2"/></svg>

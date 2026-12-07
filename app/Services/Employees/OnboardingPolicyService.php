@@ -24,7 +24,7 @@ class OnboardingPolicyService
 {
     private const TYPES = [
         'offer_letter', 'nda', 'privacy_policy', 'employee_handbook', 'code_of_conduct',
-        'leave_policy', 'attendance_tcr_policy', 'it_asset_usage_policy', 'disciplinary_policy',
+        'leave_policy', 'attendance_tcr_policy', 'it_asset_usage_policy', 'disciplinary_policy', 'company_policy',
     ];
 
     public function __construct(
@@ -50,20 +50,59 @@ class OnboardingPolicyService
 
         return ['policies' => $policies->map(fn (object $policy): array => [
             'id' => (int) $policy->id, 'policy_type' => $policy->policy_type, 'version' => $policy->version,
-            'title' => $policy->title, 'sha256' => $policy->sha256, 'mandatory' => (bool) $policy->mandatory,
+            'title' => $policy->title, 'media_type' => $policy->media_type ?? 'pdf',
+            'original_filename' => $policy->original_filename, 'size_bytes' => (int) ($policy->size_bytes ?? 0),
+            'sha256' => $policy->sha256, 'mandatory' => (bool) $policy->mandatory,
             'accepted' => in_array((int) $policy->id, $accepted, true),
             'read_completed' => $this->hasReadCompleted($request, (int) $employee->id, (int) $policy->id, (string) $policy->sha256),
             'content_url' => route('api.v1.onboarding.policies.content', ['policy' => $policy->id]),
         ])->all()];
     }
 
+    public function manage(User $actor): array
+    {
+        $this->assertPolicyManager($actor);
+        $policies = DB::table('policy_documents')->orderByDesc('updated_at')->orderByDesc('id')->get();
+
+        return ['policies' => $policies->map(fn (object $policy): array => [
+            'id' => (int) $policy->id, 'policy_type' => $policy->policy_type, 'version' => $policy->version,
+            'title' => $policy->title, 'media_type' => $policy->media_type ?? 'pdf',
+            'original_filename' => $policy->original_filename, 'size_bytes' => (int) ($policy->size_bytes ?? 0),
+            'mandatory' => (bool) $policy->mandatory, 'status' => $policy->status,
+            'effective_from_utc' => $policy->effective_from_utc,
+            'content_url' => route('api.v1.onboarding.policies.manage-content', ['policy' => $policy->id]),
+        ])->all()];
+    }
+
+    public function managementContent(User $actor, int $policyId): array
+    {
+        $this->assertPolicyManager($actor);
+        $policy = DB::table('policy_documents')->where('id', $policyId)->first();
+        if ($policy === null) {
+            throw new NotFoundHttpException;
+        }
+
+        return $this->contentDetails($policy);
+    }
+
+    public function assertCanManage(User $actor): void
+    {
+        $this->assertPolicyManager($actor);
+    }
+
     public function content(User $actor, int $policyId): string
+    {
+        return $this->streamContent($actor, $policyId)['path'];
+    }
+
+    /** @return array{path: string, media_type: string, filename: string} */
+    public function streamContent(User $actor, int $policyId): array
     {
         $employee = Employee::query()->where('user_id', $actor->id)->firstOrFail();
         Gate::forUser($actor)->authorize('viewProfile', $employee);
         $policy = $this->currentPublishedPolicy($policyId);
 
-        return $this->verifiedPath($policy);
+        return $this->contentDetails($policy);
     }
 
     public function rememberContentOpened(User $actor, int $policyId, Request $request): void
@@ -83,16 +122,17 @@ class OnboardingPolicyService
     /** @return array{policy_id: int, read_completed: bool, read_at_utc: string} */
     public function recordRead(User $actor, int $policyId, array $input, Request $request): array
     {
-        if (array_diff(array_keys($input), ['scroll_acknowledged']) !== []) {
-            throw ValidationException::withMessages(['policy' => 'Provide only the scroll acknowledgement.']);
-        }
-        Validator::make($input, ['scroll_acknowledged' => ['required', 'accepted']])->validate();
         if (! $request->hasSession()) {
             throw new ServiceUnavailableHttpException(null, 'The authenticated onboarding session is unavailable.');
         }
         $employee = Employee::query()->where('user_id', $actor->id)->firstOrFail();
         Gate::forUser($actor)->authorize('viewProfile', $employee);
         $policy = $this->currentPublishedPolicy($policyId);
+        $acknowledgement = ($policy->media_type ?? 'pdf') === 'mp4' ? 'video_completed' : 'scroll_acknowledged';
+        if (count($input) !== 1 || ! array_key_exists($acknowledgement, $input)) {
+            throw ValidationException::withMessages(['policy' => 'Provide only the required policy viewing acknowledgement.']);
+        }
+        Validator::make($input, [$acknowledgement => ['required', 'accepted']])->validate();
         $key = $this->readSessionKey((int) $employee->id, $policyId, (string) $policy->sha256);
         $state = $request->session()->get($key);
         if (! is_array($state) || ! isset($state['opened_at_utc'])) {
@@ -108,7 +148,8 @@ class OnboardingPolicyService
         $request->session()->put($key, $state);
         $this->audit->record($actor, 'onboarding.policy_read_completed', 'policy_document', $policyId, null, [
             'policy_type' => $policy->policy_type, 'version' => $policy->version, 'policy_sha256' => $policy->sha256,
-            'evidence' => 'authenticated_client_scroll_acknowledgement',
+            'evidence' => $acknowledgement === 'video_completed'
+                ? 'authenticated_client_video_completion_acknowledgement' : 'authenticated_client_scroll_acknowledgement',
         ]);
 
         return ['policy_id' => $policyId, 'read_completed' => true, 'read_at_utc' => $readAt->toISOString()];
@@ -184,11 +225,20 @@ class OnboardingPolicyService
             'title' => ['required', 'string', 'max:190'],
             'mandatory' => ['required', 'boolean'],
         ])->validate();
-        $info = $this->validator->inspect($file);
-        if ($info['extension'] !== 'pdf' || $info['mime'] !== 'application/pdf') {
-            throw ValidationException::withMessages(['file' => 'Policy and offer documents must be PDF files.']);
+        $info = $this->validator->inspectPolicyMedia($file);
+        $sourcePath = $file->getRealPath();
+        $sourceHash = is_string($sourcePath) ? hash_file('sha256', $sourcePath) : false;
+        if (! is_string($sourcePath) || ! is_file($sourcePath) || ! is_readable($sourcePath)
+            || ! is_string($sourceHash) || ! hash_equals($info['hash'], $sourceHash)) {
+            throw new ServiceUnavailableHttpException(null, 'Document scanning is unavailable.');
         }
-        $key = 'onboarding/policies/'.Str::uuid().'.pdf';
+        if ($info['media_type'] === 'mp4') {
+            $this->scanner->assertPolicyVideoClean($sourcePath);
+        } else {
+            $this->scanner->assertClean($sourcePath);
+        }
+
+        $key = 'onboarding/policies/'.Str::uuid().'.'.$info['extension'];
         $disk = Storage::disk('private');
         $stored = false;
         try {
@@ -197,8 +247,8 @@ class OnboardingPolicyService
                 throw new ServiceUnavailableHttpException(null, 'Policy document storage is unavailable.');
             }
             $path = $disk->path($key);
-            $this->scanner->assertClean($path);
-            if (! hash_equals($info['hash'], hash_file('sha256', $path))) {
+            $storedHash = hash_file('sha256', $path);
+            if (! is_string($storedHash) || ! hash_equals($info['hash'], $storedHash)) {
                 throw new ServiceUnavailableHttpException(null, 'Policy document storage is unavailable.');
             }
             $policyId = DB::transaction(function () use ($actor, $data, $key, $info): int {
@@ -210,18 +260,21 @@ class OnboardingPolicyService
                 }
                 $id = DB::table('policy_documents')->insertGetId([
                     'policy_type' => $data['policy_type'], 'version' => $data['version'], 'title' => trim($data['title']),
-                    'storage_disk' => 'private', 'storage_key' => $key, 'sha256' => $info['hash'],
+                    'media_type' => $info['media_type'], 'original_filename' => $info['original_filename'],
+                    'size_bytes' => $info['bytes'], 'storage_disk' => 'private', 'storage_key' => $key, 'sha256' => $info['hash'],
                     'mandatory' => (bool) $data['mandatory'], 'status' => 'draft', 'published_by_user_id' => null,
                     'effective_from_utc' => null, 'retired_at_utc' => null, 'created_at' => now('UTC'), 'updated_at' => now('UTC'),
                 ]);
                 $this->audit->record($user, 'onboarding.policy_uploaded', 'policy_document', (int) $id, null, [
-                    'policy_type' => $data['policy_type'], 'version' => $data['version'], 'sha256' => $info['hash'],
+                    'policy_type' => $data['policy_type'], 'version' => $data['version'], 'media_type' => $info['media_type'],
+                    'size_bytes' => $info['bytes'], 'sha256' => $info['hash'],
                 ]);
 
                 return (int) $id;
             }, 3);
 
-            return ['id' => $policyId, 'status' => 'draft', 'policy_type' => $data['policy_type'], 'version' => $data['version']];
+            return ['id' => $policyId, 'status' => 'draft', 'policy_type' => $data['policy_type'],
+                'version' => $data['version'], 'media_type' => $info['media_type'], 'size_bytes' => $info['bytes']];
         } catch (\Throwable $exception) {
             if ($stored) {
                 try {
@@ -306,10 +359,24 @@ class OnboardingPolicyService
         return is_array($state) && ($state['read_completed'] ?? false) === true;
     }
 
+    /** @return array{path: string, media_type: string, filename: string} */
+    private function contentDetails(object $policy): array
+    {
+        $mediaType = $policy->media_type ?? 'pdf';
+        if (! in_array($mediaType, ['pdf', 'mp4'], true)) {
+            throw new NotFoundHttpException;
+        }
+
+        return ['path' => $this->verifiedPath($policy), 'media_type' => $mediaType,
+            'filename' => $policy->original_filename ?: 'company-policy.'.$mediaType];
+    }
+
     private function verifiedPath(object $policy): string
     {
+        $mediaType = $policy->media_type ?? 'pdf';
         if ($policy->storage_disk !== 'private'
-            || preg_match('#^onboarding/policies/[a-f0-9-]{36}\.pdf$#D', $policy->storage_key) !== 1) {
+            || ! in_array($mediaType, ['pdf', 'mp4'], true)
+            || preg_match('#^onboarding/policies/[a-f0-9-]{36}\.'.preg_quote($mediaType, '#').'$#D', $policy->storage_key) !== 1) {
             throw new NotFoundHttpException;
         }
         try {

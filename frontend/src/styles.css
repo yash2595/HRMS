@@ -179,3 +179,12 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .public-desktop-download a { color: #287c66; font-weight: 700; text-decoration: none; }
 .public-desktop-download a:hover { text-decoration: underline; }
 .field-error { display: block; margin-top: 4px; color: #a72535; font-size: .88em; }
+.policy-library-management .employee-action-form { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; align-items: end; }
+.policy-library-management .employee-action-form > label:not(.checkbox-field) { display: grid; gap: 6px; min-width: 0; font-size: 13px; font-weight: 700; }
+.policy-library-management .employee-action-form input:not([type=checkbox]),.policy-library-management .employee-action-form select { width: 100%; min-height: 44px; padding: 9px 11px; border: 1px solid var(--ln); border-radius: 10px; color: var(--ink); background: var(--cd); font: inherit; }
+.policy-library-management .employee-action-form .checkbox-field,.policy-library-management .employee-action-form .form-hint,.policy-library-management .employee-action-form > button { grid-column: 1 / -1; }
+.policy-library-management .checkbox-field { display: flex; align-items: center; gap: 9px; min-height: 44px; }
+.policy-library-management .form-hint { margin: 0; color: var(--mu); font-size: 12px; }
+.policy-library-management .onboarding-actions a,.policy-library-management .onboarding-actions button { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 9px 13px; border-radius: 10px; }
+.policy-library video { display: block; width: min(100%,900px); max-height: 520px; margin-top: 12px; border-radius: 14px; background: #070b0a; }
+@media(max-width:700px) { .policy-library-management .employee-action-form { grid-template-columns: 1fr; }.policy-library-management .employee-action-form .checkbox-field,.policy-library-management .employee-action-form .form-hint,.policy-library-management .employee-action-form > button { grid-column: auto; } }

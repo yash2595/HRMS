@@ -93,6 +93,14 @@ class EmployeeDocumentService
             }
         }
         $info = $this->validator->inspect($file);
+        $sourcePath = $file->getRealPath();
+        $sourceHash = is_string($sourcePath) ? hash_file('sha256', $sourcePath) : false;
+        if (! is_string($sourcePath) || ! is_file($sourcePath) || ! is_readable($sourcePath)
+            || ! is_string($sourceHash) || ! hash_equals($info['hash'], $sourceHash)) {
+            throw new ServiceUnavailableHttpException(null, 'Document scanning is unavailable.');
+        }
+        $this->scanner->assertClean($sourcePath);
+
         $key = 'employees/'.$employee->id.'/'.Str::uuid().'.'.$info['extension'];
         $disk = Storage::disk('private');
         $committed = false;
@@ -101,8 +109,8 @@ class EmployeeDocumentService
             if ($stored !== $key) {
                 throw new ServiceUnavailableHttpException(null, 'Document storage is unavailable.');
             }
-            $this->scanner->assertClean($disk->path($key));
-            if (! hash_equals($info['hash'], hash_file('sha256', $disk->path($key)))) {
+            $storedHash = hash_file('sha256', $disk->path($key));
+            if (! is_string($storedHash) || ! hash_equals($info['hash'], $storedHash)) {
                 throw new ServiceUnavailableHttpException(null, 'Document storage is unavailable.');
             }
             $document = DB::transaction(function () use ($actor, $employee, $type, $key, $info, $employment, $employmentHistoryId, $expectedDocumentId, $employmentEvidencePeriod, $salarySlip, $context, $currentSalaryDocument, $onStored): EmployeeDocument {
@@ -296,7 +304,7 @@ class EmployeeDocumentService
             throw new ConflictHttpException('Reviewed legacy evidence requires an authorized reconciliation workflow.');
         }
         $this->assertAvailableForLink($actor, $employee, $document);
-        $this->scanner->assertClean(Storage::disk('private')->path($document->storage_key));
+        $this->scanner->assertCleanStoredFile(Storage::disk('private')->path($document->storage_key), $document->sha256);
 
         try {
             return DB::transaction(function () use ($actor, $employee, $historyId, $document, $context): EmployeeDocument {
@@ -572,7 +580,7 @@ class EmployeeDocumentService
             throw ValidationException::withMessages(['verification_status' => 'Select an approved review decision.']);
         }
         $this->assertStoredIntegrity($employee, $document);
-        $this->scanner->assertClean(Storage::disk('private')->path($document->storage_key));
+        $this->scanner->assertCleanStoredFile(Storage::disk('private')->path($document->storage_key), $document->sha256);
 
         try {
             return DB::transaction(function () use ($actor, $employee, $document, $status, $reasonCode): EmployeeDocument {
@@ -904,7 +912,7 @@ class EmployeeDocumentService
                 || $disk->size($document->storage_key) !== $document->size_bytes) {
                 throw new ServiceUnavailableHttpException(null, 'Document integrity verification failed.');
             }
-            $this->scanner->assertClean($disk->path($document->storage_key));
+            $this->scanner->assertCleanStoredFile($disk->path($document->storage_key), $document->sha256);
             $content = $disk->get($document->storage_key);
             if (strlen($content) !== $document->size_bytes || ! is_string($document->sha256)
                 || ! hash_equals($document->sha256, hash('sha256', $content))) {

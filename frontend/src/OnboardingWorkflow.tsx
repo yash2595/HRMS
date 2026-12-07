@@ -5,7 +5,7 @@ import { activeProvisioningRows, buildEmployeeProvisioningPayload, changeProvisi
 import {
   apiBlob, buildEmploymentClassification, loadCandidate, loadReviewDetails, loadReviewQueue, openDocument, policyContentPath,
   provisionEmployee, reviewOnboarding, saveJson, uploadDocument,
-  type DocumentItem, type Orientation,
+  type DocumentItem, type Orientation, type PolicyItem,
 } from './onboarding';
 
 type Props = { role: string; employeeId: number | null };
@@ -81,6 +81,7 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
   const [documentType, setDocumentType] = useState(''); const [employmentHistoryId, setEmploymentHistoryId] = useState(''); const [evidencePeriod, setEvidencePeriod] = useState('');
   const [contact, setContact] = useState<RecordValue>({ contact_name: '', relationship: '', phone_number: '', alternate_phone_number: '', is_primary: 'false' });
   const [policyRead, setPolicyRead] = useState<number | null>(null);
+  const [policyVideo, setPolicyVideo] = useState<{ id: number; src: string } | null>(null);
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [videoError, setVideoError] = useState('');
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -109,21 +110,30 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
     return (value: string) => setter({ ...state, [key]: value });
   }
 
-  async function openPolicy(policyId: number, contentUrl: string) {
-    const path = policyContentPath(contentUrl);
+  async function openPolicy(policy: PolicyItem) {
+    const path = policyContentPath(policy.content_url);
     if (!path) { setError('The server returned an untrusted policy content address.'); return; }
+    if (policy.media_type === 'mp4') {
+      await perform('Private policy video loaded. Watch it through to the end before marking it reviewed.', async () => {
+        setPolicyVideo({ id: policy.id, src: path }); setPolicyRead(null);
+      }, false);
+      return;
+    }
     const popup = window.open('about:blank', '_blank');
     if (popup) { popup.opener = null; popup.document.body.textContent = 'Loading the approved private policy…'; }
     await perform('Policy content opened. Review it, then choose “Mark read”.', async () => {
       const blob = await apiBlob(path); const url = URL.createObjectURL(blob);
       if (popup) popup.location.replace(url);
-      setPolicyRead(policyId);
+      setPolicyRead(policy.id);
     }, false);
   }
 
-  async function markPolicyRead(policyId: number) {
-    await perform('Read acknowledgement saved for this login session.', () => saveJson(`/api/v1/onboarding/policies/${policyId}/read`, 'POST', { scroll_acknowledged: true }));
-    setPolicyRead(null);
+  async function markPolicyRead(policy: PolicyItem) {
+    const acknowledgement = policy.media_type === 'mp4' ? { video_completed: true } : { scroll_acknowledged: true };
+    await perform('Policy viewing acknowledgement saved for this login session.',
+      () => saveJson(`/api/v1/onboarding/policies/${policy.id}/read`, 'POST', acknowledgement), true, () => {
+        setPolicyRead(null); setPolicyVideo(null);
+      });
   }
 
   async function deliverVideoProgress(position: number, force = false) {
@@ -305,14 +315,15 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
       }} /></label>
     </Panel>;
 
-    if (section === 5) return <Panel title="Policies and acknowledgements"><p>Open the current version first. The server records that the private document was opened; only then can you acknowledge reading and accept that exact published version.</p>
+    if (section === 5) return <Panel title="Policies and acknowledgements"><p>Open or watch the current private version first. Videos must finish before you can mark them reviewed; then accept that exact published version.</p>
       {snapshot.policies.length === 0 && <p className="status">No current published policies were returned. Onboarding cannot bypass any server-required policy.</p>}
       {snapshot.policies.map((policy) => <div className="onboarding-record" key={policy.id}><strong>{policy.title || policy.policy_type.replaceAll('_', ' ')}</strong>
-        <span>Version {policy.version} · {policy.mandatory ? 'Required' : 'Optional'} · {policy.accepted ? 'Accepted' : policy.read_completed ? 'Read acknowledged' : 'Not read'}</span>
-        <div className="onboarding-actions"><button type="button" className="secondary-button" disabled={busy} onClick={() => void openPolicy(policy.id, policy.content_url)}>Open private policy</button>
-          <button type="button" className="secondary-button" disabled={busy || !policyRead || policyRead !== policy.id} onClick={() => void markPolicyRead(policy.id)}>Mark as read</button>
+        <span>Version {policy.version} · {policy.media_type.toUpperCase()} · {policy.mandatory ? 'Required' : 'Optional'} · {policy.accepted ? 'Accepted' : policy.read_completed ? 'Viewed' : 'Not reviewed'}</span>
+        <div className="onboarding-actions"><button type="button" className="secondary-button" disabled={busy} onClick={() => void openPolicy(policy)}>{policy.media_type === 'mp4' ? 'Load private video' : 'Open private policy'}</button>
+          <button type="button" className="secondary-button" disabled={busy || !policyRead || policyRead !== policy.id} onClick={() => void markPolicyRead(policy)}>{policy.media_type === 'mp4' ? 'Mark video viewed' : 'Mark as read'}</button>
           <button type="button" className="primary-button" disabled={busy || !policy.read_completed || policy.accepted} onClick={() => void perform(`Policy ${policy.version} acceptance saved.`, () => saveJson(`/api/v1/onboarding/policies/${policy.id}/accept`, 'POST', { scroll_acknowledged: true }))}>Accept version {policy.version}</button>
-        </div></div>)}
+        </div>{policyVideo?.id === policy.id && <video className="orientation-video" src={policyVideo.src} controls playsInline preload="metadata" aria-label={`${policy.title ?? 'Company policy'} video`}
+          onEnded={() => setPolicyRead(policy.id)} />}</div>)}
     </Panel>;
 
     if (section === 6) return <Panel title="Required orientation"><p>The backend verifies content version, event order, playback session and server-timed progress. Seeking ahead or offline progress is not accepted.</p>

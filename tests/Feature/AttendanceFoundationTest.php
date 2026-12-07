@@ -655,7 +655,7 @@ class AttendanceFoundationTest extends TestCase
             ->count();
         $this->assertSame(135, $tableCount);
         $migrationCount = $this->testConnection->table('migrations')->count();
-        $this->assertSame(68, $migrationCount);
+        $this->assertSame(69, $migrationCount);
 
         $grants = $this->testConnection->select('SHOW GRANTS');
         $grantText = implode("\n", array_map(static fn (object $grant): string => (string) array_values((array) $grant)[0], $grants));
@@ -3323,6 +3323,52 @@ class AttendanceFoundationTest extends TestCase
         $this->assertSame('closed', $this->testConnection->table('system_access_sessions')
             ->where('id', $accessSessionId)->value('status'));
         $this->assertStringContainsString('eevworkforce://session/end?session_ref=', $logout->json('desktop_companion.shutdown_url'));
+    }
+
+    public function test_multiple_paired_desktops_get_distinct_handoff_targets_for_one_browser_session(): void
+    {
+        $context = $this->createContext();
+        $context['user']->forceFill([
+            'email_verified_at' => CarbonImmutable::now('UTC'),
+            'password_changed_at' => CarbonImmutable::now('UTC'),
+        ])->save();
+        $this->grantWorkspace($context['user'], ['desktop.devices.manage-own']);
+
+        $browserRequest = $this->newBrowserSessionRequest();
+        app(SystemAccessSessionService::class)->recordLogin($context['user'], $browserRequest, null);
+        $this->persistSessionRecordForTest((int) $context['user']->getKey(), $browserRequest->session()->getId());
+
+        $deviceIds = [];
+        $devices = app(DesktopDeviceService::class);
+        foreach ([1, 2] as $index) {
+            $deviceUuid = (string) Str::uuid();
+            $enrollment = $devices->createEnrollment($context['user'], [
+                'client_device_uuid' => $deviceUuid,
+                'device_name' => 'EEV Workforce Windows Desktop',
+                'platform' => 'windows',
+                'app_version' => 'test-'.$index,
+            ]);
+            $credential = $devices->consumeEnrollment($enrollment['pairing_code'], $deviceUuid);
+            $deviceIds[] = (int) $credential['device_id'];
+        }
+
+        $handoffs = app(DesktopSessionHandoffService::class);
+        $selection = $handoffs->issue($context['user'], $browserRequest);
+        $this->assertSame('device_selection_required', $selection['status']);
+        $this->assertSame($deviceIds, array_column($selection['devices'], 'id'));
+        $this->assertSame(
+            array_map(static fn (int $id): string => 'EEV Workforce Windows Desktop (Device '.$id.')', $deviceIds),
+            array_column($selection['devices'], 'name'),
+        );
+
+        $launchUrls = [];
+        foreach ($deviceIds as $deviceId) {
+            $launch = $handoffs->issue($context['user'], $browserRequest, $deviceId);
+            $this->assertSame('launch_ready', $launch['status']);
+            $this->assertSame($deviceId, $launch['device_id']);
+            $launchUrls[] = $launch['launch_url'];
+        }
+        $this->assertNotSame($launchUrls[0], $launchUrls[1]);
     }
 
     public function test_successful_mfa_completion_issues_a_desktop_handoff_after_session_rotation(): void

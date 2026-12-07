@@ -46,6 +46,14 @@ test('API client rejects non-HTTPS, URL credentials, query strings and custom pa
   }
 });
 
+test('loopback HTTP is available only when a review build explicitly enables it', () => {
+  assert.throws(() => new DesktopApiClient('http://127.0.0.1:8000'));
+  assert.throws(() => new DesktopApiClient('http://hrms.example.test', { allowLoopbackHttp: true }));
+  assert.throws(() => new DesktopApiClient('http://127.0.0.1:8000/api', { allowLoopbackHttp: true }));
+  assert.equal(new DesktopApiClient('http://127.0.0.1:8000', { allowLoopbackHttp: true }).origin, 'http://127.0.0.1:8000');
+  assert.equal(new DesktopApiClient('https://hrms.example.test', { allowLoopbackHttp: true }).origin, 'https://hrms.example.test');
+});
+
 test('API requests require HTTPS and refuse redirects while keeping bearer token out of payload', async () => {
   let request;
   const client = new DesktopApiClient('https://hrms.example.test', {

@@ -174,7 +174,7 @@ export async function createDesktopEnrollment(clientDeviceUuid: string): Promise
       client_device_uuid: clientDeviceUuid,
       device_name: 'EEV Workforce Windows Desktop',
       platform: 'windows',
-      app_version: '0.1.0',
+      app_version: import.meta.env.VITE_EEV_DESKTOP_VERSION || '0.1.1',
     }),
   })).data;
 }
@@ -200,6 +200,10 @@ export function safeDesktopPairUrl(value: string | undefined): string | null {
 
 export function safeDesktopDownloadUrl(value: string | undefined): string | null {
   if (!value) return null;
+  if (value.startsWith('/')) {
+    if (value.startsWith('//') || value.includes('\\') || value.includes('?') || value.includes('#')) return null;
+    return /^\/downloads\/EEV-Workforce-Setup(?:-LOCAL-REVIEW-UNSIGNED)?\.exe$/.test(value) ? value : null;
+  }
   try {
     const url = new URL(value);
     if (url.protocol !== 'https:' || !url.hostname || url.username || url.password || url.hash) return null;

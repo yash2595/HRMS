@@ -146,7 +146,10 @@ class HrmsAiAssistantService
     /** @return array<string, mixed> */
     private function answerPolicyQuestion(User $actor, string $question): array
     {
-        $policies = $this->policies->current($actor, request())['policies'];
+        $policies = array_values(array_filter(
+            $this->policies->current($actor, request())['policies'],
+            static fn (array $policy): bool => ($policy['media_type'] ?? 'pdf') === 'pdf',
+        ));
         if ($policies === []) {
             return ['feature' => 'policy_question', 'status' => 'insufficient_evidence', 'answer' => 'No current published policy is available.', 'citations' => []];
         }

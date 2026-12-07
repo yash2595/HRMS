@@ -68,6 +68,7 @@ const navigation: Record<Role, NavItem[]> = {
     { label: 'Organization', path: '/organization', icon: '▣' }, { label: 'Offices', path: '/offices', icon: '▥' },
     { label: 'Devices', path: '/devices', icon: '▤' }, { label: 'Permissions', path: '/permissions', icon: '◇' },
     { label: 'Reports', path: '/reports', icon: '◈' }, { label: 'Settings', path: '/settings', icon: '⚙' },
+    { label: 'Policies', path: '/policies', icon: '▥' },
     { label: 'Shifts', path: '/shifts', icon: '◷' }, { label: 'Automation', path: '/automations', icon: '⚙' },
     { label: 'Notifications', path: '/notifications', icon: '♢', endpoint: '/api/v1/notifications' },
     { label: 'AI Assistant', path: '/assistant', icon: '✧' },
@@ -279,7 +280,8 @@ function PasswordRecovery({ reset = false }: { reset?: boolean }) {
 }
 
 function PublicAuthentication({ onAuthenticated, expiredMessage, shutdownUrl }: { onAuthenticated: (response: AuthenticationResponse) => Promise<void>; expiredMessage?: string; shutdownUrl?: string | null }) {
-  const desktopDownloadUrl = safeDesktopDownloadUrl(import.meta.env.VITE_EEV_DESKTOP_DOWNLOAD_URL);
+  const desktopDownloadUrl = safeDesktopDownloadUrl(import.meta.env.VITE_EEV_DESKTOP_DOWNLOAD_URL
+    || (import.meta.env.DEV ? '/downloads/EEV-Workforce-Setup-LOCAL-REVIEW-UNSIGNED.exe' : '/downloads/EEV-Workforce-Setup.exe'));
   return <><div className="public-desktop-download">{desktopDownloadUrl
     ? <a href={desktopDownloadUrl} target="_blank" rel="noopener noreferrer">Download EEV Workforce for Windows</a>
     : <small>Desktop installer download is not configured by your organization.</small>}</div><Routes>
@@ -309,7 +311,14 @@ function DesktopHandoffNotice({ handoff, onRefresh, onHandoffReady, refreshing, 
   const [pairingMessage, setPairingMessage] = useState('');
   const [pairingError, setPairingError] = useState('');
   const [creatingEnrollment, setCreatingEnrollment] = useState(false);
-  const desktopDownloadUrl = safeDesktopDownloadUrl(import.meta.env.VITE_EEV_DESKTOP_DOWNLOAD_URL);
+  const [handoffClock, setHandoffClock] = useState(Date.now);
+  useEffect(() => {
+    if (handoff?.status !== 'launch_ready') return;
+    const timer = window.setInterval(() => setHandoffClock(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [handoff]);
+  const desktopDownloadUrl = safeDesktopDownloadUrl(import.meta.env.VITE_EEV_DESKTOP_DOWNLOAD_URL
+    || (import.meta.env.DEV ? '/downloads/EEV-Workforce-Setup-LOCAL-REVIEW-UNSIGNED.exe' : '/downloads/EEV-Workforce-Setup.exe'));
 
   useEffect(() => {
     if (!enrollment) return;
@@ -346,11 +355,14 @@ function DesktopHandoffNotice({ handoff, onRefresh, onHandoffReady, refreshing, 
   }, [enrollment, onHandoffReady]);
 
   if (!handoff) return null;
-  const launchUrl = safeDesktopLaunchUrl(handoff.launch_url);
+  const handoffExpiry = Date.parse(handoff.expires_at_utc ?? '');
+  const handoffExpired = handoff.status === 'launch_ready' && (!Number.isFinite(handoffExpiry) || handoffExpiry <= handoffClock);
+  const launchUrl = handoffExpired ? null : safeDesktopLaunchUrl(handoff.launch_url);
   let message = 'Desktop status could not be confirmed. You can continue in the browser.';
+  if (handoff.status === 'checking') message = 'Checking your paired desktop devices…';
   if (handoff.status === 'not_paired') message = 'No active desktop device is paired. Pair this Windows desktop from your signed-in account.';
   if (handoff.status === 'device_selection_required') message = 'Choose one of your paired devices to prepare a one-time desktop handoff.';
-  if (handoff.status === 'launch_ready') message = launchUrl ? 'A short-lived desktop handoff is ready. It is not a connection confirmation.' : 'The server returned an invalid desktop handoff. Request a fresh one or continue in the browser.';
+  if (handoff.status === 'launch_ready') message = handoffExpired ? 'The session link expired. Choose Check desktop availability below to create a fresh link.' : launchUrl ? 'Your desktop is paired. Choose Open desktop companion below and allow Windows to link this signed-in session. No new sign-in is needed.' : 'The server returned an invalid desktop handoff. Request a fresh one or continue in the browser.';
   if (handoff.status === 'unavailable') message = 'Desktop handoff is unavailable. Browser access remains active.';
   return <section className="desktop-handoff" aria-label="Desktop companion status">
     <div><strong>Desktop companion</strong><p role="status">{message}</p></div>
@@ -363,12 +375,12 @@ function DesktopHandoffNotice({ handoff, onRefresh, onHandoffReady, refreshing, 
         const expiresAt = Date.parse(result.expires_at_utc);
         if (!pairUrl || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) throw new Error('Invalid enrollment response.');
         setEnrollment({ clientDeviceUuid, expiresAt, launchUrl: pairUrl });
-        setPairingMessage('Choose Pair this desktop below. Windows may ask permission to open EEV Workforce.');
+        setPairingMessage('Now choose Open EEV Workforce below and allow the Windows prompt to finish pairing.');
       } catch {
         setPairingError('A secure pairing request could not be created. Check account eligibility and try again.');
       } finally { setCreatingEnrollment(false); }
-    }}>{creatingEnrollment ? 'Preparing pairing…' : 'Pair this desktop'}</button>}
-    {enrollment && <div className="desktop-actions"><a className="desktop-launch" href={enrollment.launchUrl}>Pair this desktop</a><small>The one-time pairing link expires shortly. No code is shown or saved in browser storage.</small></div>}
+    }}>{creatingEnrollment ? 'Creating pairing link…' : 'Create pairing link'}</button>}
+    {enrollment && <div className="desktop-actions"><a className="desktop-launch" href={enrollment.launchUrl}>Open EEV Workforce to finish pairing</a><small>Allow the browser and Windows prompts to open EEV Workforce. This one-time link expires shortly.</small></div>}
     {pairingMessage && <p role="status">{pairingMessage}</p>}
     {pairingError && <p className="inline-error" role="alert">{pairingError}</p>}
     {handoff.status === 'not_paired' && desktopDownloadUrl && <a className="desktop-launch" href={desktopDownloadUrl} target="_blank" rel="noopener noreferrer">Download EEV Workforce Windows installer</a>}
@@ -403,6 +415,19 @@ export function App() {
     enabled: Boolean(user && !user.initial_setup_required && role && onboardingAllowed), staleTime: 0,
   });
   const style = useMemo(() => themeStyles(theme), [theme]);
+  const desktopDevicesQuery = useQuery({
+    queryKey: ['desktop-devices', user?.id, workspace?.id],
+    queryFn: ownDesktopDevices,
+    enabled: Boolean(accessQuery.isSuccess && workspace?.permissions.includes('desktop.devices.manage-own')),
+    staleTime: 0,
+  });
+  const activeDesktopDevices = desktopDevicesQuery.data?.filter((device) => device.status === 'active') ?? [];
+  const restoredDesktopHandoff: DesktopHandoff = desktopDevicesQuery.isSuccess
+    ? activeDesktopDevices.length === 0 ? { status: 'not_paired' } : {
+      status: 'device_selection_required',
+      devices: activeDesktopDevices.map((device) => ({ id: device.id, name: `${device.device_name} (Device ${device.id})` })),
+    }
+    : { status: desktopDevicesQuery.isFetching ? 'checking' : 'unavailable' };
   useEffect(() => { saveTheme(theme); }, [theme]);
   useEffect(() => {
     const expired = () => {
@@ -532,7 +557,7 @@ export function App() {
         <button className="signout-button" type="button" onClick={() => void signOut()}>Sign out</button></div></header>
       {(switchError || logoutError) && <p className="inline-error" role="alert">{switchError || logoutError}</p>}
       <main className="content-panel">
-        {desktopHandoff && <DesktopHandoffNotice handoff={desktopHandoff} refreshing={refreshDesktop.isPending} onRefresh={(id) => refreshDesktop.mutate(id)} onHandoffReady={setDesktopHandoff} canPair={workspace!.permissions.includes('desktop.devices.manage-own')} />}
+        <DesktopHandoffNotice handoff={desktopHandoff ?? restoredDesktopHandoff} refreshing={refreshDesktop.isPending || desktopDevicesQuery.isFetching} onRefresh={(id) => refreshDesktop.mutate(id)} onHandoffReady={setDesktopHandoff} canPair={workspace!.permissions.includes('desktop.devices.manage-own')} />
         <Suspense fallback={<p role="status" className="status">Loading workspace page…</p>}>
           <Routes><Route path="/onboarding" element={role === 'HR' ? <RoleWorkspacePage role={role} item={{ label: 'Onboarding review', path: '/onboarding' }} /> : <OnboardingWorkflow role={role} employeeId={user.employee?.id ?? null} />} />
             <Route path="/" element={role === 'Employee' ? <EmployeeWorkspaceDashboard /> : <Dashboard user={user} role={role} unread={accessQuery.data?.data.unread} />} />

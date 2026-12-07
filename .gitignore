@@ -19,6 +19,7 @@
 /public/build/
 /public/hot
 /public/storage
+/public/downloads/*.exe
 
 # Laravel runtime files
 /storage/*.key
