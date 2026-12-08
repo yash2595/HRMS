@@ -54,6 +54,12 @@ function formatTimeShort(iso: string | null | undefined): string {
   }).format(parsed);
 }
 
+function utcMilliseconds(value: string | null | undefined): number {
+  const raw = typeof value === 'string' ? value.trim() : '';
+  if (!raw) return Number.NaN;
+  return Date.parse(raw.includes('T') ? raw : `${raw.replace(' ', 'T')}Z`);
+}
+
 function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
@@ -163,44 +169,48 @@ export function EmployeeWorkspaceDashboard({
   const summaryText = summaryDraft ?? String(workSummaryQuery.data?.completed_work ?? '');
   const summaryVersion = summaryVersionOverride ?? Number(workSummaryQuery.data?.version ?? 0);
 
-  // Live timer clock (starts immediately on Clock in; uses task timer when active)
+  // The workday timer follows the server-recorded attendance session. Task time
+  // remains a separate, task-specific record and starts only after a task is selected.
   const activeTimer = timerQuery.data?.data ?? null;
-  const rawStarted = typeof activeTimer?.started_at_utc === 'string' ? activeTimer.started_at_utc.trim() : '';
-  const startedIso = rawStarted ? (rawStarted.includes('T') ? rawStarted : `${rawStarted.replace(' ', 'T')}Z`) : '';
-  const startedAtMs = startedIso ? Date.parse(startedIso) : Number.NaN;
-  const isTaskTimerRunning = Boolean(activeTimer && !activeTimer.ended_at_utc && Number.isFinite(startedAtMs));
-  const isSessionClockRunning = Boolean(activeSession && !activeBreak);
-  const isTimerRunning = isTaskTimerRunning || isSessionClockRunning;
+  const taskTimerStartedAtMs = utcMilliseconds(activeTimer?.started_at_utc);
+  const isTaskTimerRunning = Boolean(activeTimer && !activeTimer.ended_at_utc && Number.isFinite(taskTimerStartedAtMs));
+  const isWorkdayTimerRunning = Boolean(activeSession && !activeBreak);
 
   useEffect(() => {
-    if (!isTimerRunning) return;
+    if (!isWorkdayTimerRunning) return;
+    setNowMs(Date.now());
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
-  }, [isTimerRunning, startedAtMs, activeSession?.id]);
+  }, [isWorkdayTimerRunning, activeSession?.id]);
 
   const recordedTaskSeconds = Number(taskTimeDay.recorded_task_seconds ?? 0);
-  const runningExtraSeconds = isTaskTimerRunning ? Math.max(0, Math.floor((nowMs - startedAtMs) / 1000)) : 0;
-  const sessionBreakMinutes = Number(breakSummary.recorded_minutes ?? 0);
-  const sessionWorkSeconds = useMemo(() => {
-    const sessions = todayRecord?.sessions ?? (activeSession ? [activeSession] : []);
-    const grossSeconds = sessions.reduce((acc, s) => {
-      if (!s.check_in_at_utc) return acc;
-      const sIso = s.check_in_at_utc.includes('T') ? s.check_in_at_utc : `${s.check_in_at_utc.replace(' ', 'T')}Z`;
-      const start = Date.parse(sIso);
-      const endIso = s.check_out_at_utc
-        ? (s.check_out_at_utc.includes('T') ? s.check_out_at_utc : `${s.check_out_at_utc.replace(' ', 'T')}Z`)
-        : '';
-      const end = endIso ? Date.parse(endIso) : nowMs;
-      if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return acc;
-      return acc + Math.floor((end - start) / 1000);
+  const workdaySessions = useMemo(() => {
+    const sessions = [...(todayRecord?.sessions ?? [])];
+    if (activeSession && !sessions.some((session) => session.id === activeSession.id)) sessions.push(activeSession);
+    return sessions;
+  }, [todayRecord, activeSession]);
+  const workdayElapsedSeconds = useMemo(() => workdaySessions.reduce((total, session) => {
+    const startMs = utcMilliseconds(session.check_in_at_utc);
+    const recordedEndMs = utcMilliseconds(session.check_out_at_utc);
+    const endMs = Number.isFinite(recordedEndMs) ? Math.min(recordedEndMs, nowMs) : nowMs;
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return total;
+
+    const breakSeconds = session.breaks.reduce((seconds, item) => {
+      const breakStartMs = utcMilliseconds(item.started_at_utc);
+      const recordedBreakEndMs = utcMilliseconds(item.ended_at_utc);
+      const breakEndMs = Number.isFinite(recordedBreakEndMs) ? Math.min(recordedBreakEndMs, nowMs) : nowMs;
+      if (!Number.isFinite(breakStartMs) || breakEndMs <= breakStartMs) return seconds;
+      const clippedStart = Math.max(startMs, breakStartMs);
+      const clippedEnd = Math.min(endMs, breakEndMs);
+      return seconds + Math.max(0, Math.floor((clippedEnd - clippedStart) / 1000));
     }, 0);
-    return Math.max(0, grossSeconds - Math.round(sessionBreakMinutes * 60));
-  }, [todayRecord, activeSession, nowMs, sessionBreakMinutes]);
-  const totalElapsedSeconds = isTaskTimerRunning
-    ? recordedTaskSeconds + runningExtraSeconds
-    : (recordedTaskSeconds > 0 ? recordedTaskSeconds : sessionWorkSeconds);
-  const targetTaskSeconds = Math.max(28800, Number(taskTimeDay.eligible_work_seconds ?? 0) || 28800);
-  const timerProgressRatio = Math.min(1, totalElapsedSeconds / targetTaskSeconds);
+
+    return total + Math.max(0, Math.floor((endMs - startMs) / 1000) - breakSeconds);
+  }, 0), [workdaySessions, nowMs]);
+  const targetWorkdaySeconds = Math.max(28800, Number(taskTimeDay.eligible_work_seconds ?? 0) || 28800);
+  const timerProgressRatio = Math.min(1, workdayElapsedSeconds / targetWorkdaySeconds);
+  const workdayTimerStatus = activeSession ? (activeBreak ? 'On break' : 'Working') : (workdayElapsedSeconds > 0 ? 'Clocked out' : 'Not started');
+  const workdayTimerColor = activeSession && !activeBreak ? '#1f9d63' : activeBreak ? '#d98a1f' : '#73818a';
   const ringCircumference = 326.7;
 
   const projectMap = useMemo(() => {
@@ -545,11 +555,11 @@ export function EmployeeWorkspaceDashboard({
             <h3>
               <span style={{ display: 'inline-flex', gap: 9, alignItems: 'center' }}>
                 <span style={{ color: 'var(--a)', display: 'inline-flex' }}><PortalIcon name="clock" size={20} /></span>
-                Active Task Timer
+                Workday Timer
               </span>
             </h3>
-            <span className="pill" style={{ '--c': isTimerRunning ? '#1f9d63' : '#d98a1f' } as CSSProperties}>
-              <i />{isTimerRunning ? 'Working' : 'Paused'}
+            <span className="pill" style={{ '--c': workdayTimerColor } as CSSProperties}>
+              <i />{workdayTimerStatus}
             </span>
           </div>
           <div style={{ display: 'flex', gap: 14, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -569,12 +579,12 @@ export function EmployeeWorkspaceDashboard({
               </svg>
               <div className="dc">
                 <small>Elapsed Time</small>
-                <b style={{ fontSize: 17 }}>{formatSecondsClock(totalElapsedSeconds)}</b>
-                <small>of {formatSecondsClock(targetTaskSeconds)}</small>
+                <b style={{ fontSize: 17 }}>{formatSecondsClock(workdayElapsedSeconds)}</b>
+                <small>of {formatSecondsClock(targetWorkdaySeconds)}</small>
               </div>
             </div>
             <div className="f1" style={{ minWidth: 118 }}>
-              <small>Project</small>
+              <small>Task tracking</small>
               <b style={{ display: 'block', marginBottom: 8 }}>{activeProjectName}</b>
               <small>Current Task</small>
               <b style={{ display: 'block' }}>{activeTaskName}</b>
@@ -587,7 +597,7 @@ export function EmployeeWorkspaceDashboard({
               disabled={!isTaskTimerRunning || timerMutation.isPending}
               onClick={() => timerMutation.mutate('pause')}
             >
-              Pause
+              Pause task
             </button>
             <Link className="xb" to="/tasks">Switch Task</Link>
             <button
@@ -596,7 +606,7 @@ export function EmployeeWorkspaceDashboard({
               disabled={!isTaskTimerRunning || timerMutation.isPending}
               onClick={() => timerMutation.mutate('stop')}
             >
-              Stop
+              Stop task
             </button>
             <button
               type="button"
@@ -607,6 +617,7 @@ export function EmployeeWorkspaceDashboard({
               <PortalIcon name="ok" size={15} /> End Work
             </button>
           </div>
+          <small style={{ display: 'block', marginTop: 10 }}>Workday time starts at clock-in and pauses during breaks. Task time is tracked separately after you choose a task.</small>
         </section>
 
         <section className="c">

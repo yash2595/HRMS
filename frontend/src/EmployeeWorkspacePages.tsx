@@ -29,7 +29,7 @@ export const attendanceHistoryEndpoint = () => `/api/v1/attendance/me/days?from=
 
 export type AttendanceDayOption = {
   id: number; work_date: string; status: string;
-  sessions: Array<{ id: number; check_in_at_utc: string | null; check_out_at_utc: string | null; breaks: Array<{ id: number; ended_at_utc: string | null }> }>;
+  sessions: Array<{ id: number; check_in_at_utc: string | null; check_out_at_utc: string | null; breaks: Array<{ id: number; started_at_utc: string | null; ended_at_utc: string | null }> }>;
 };
 
 export function attendanceDaysFromResponse(value: unknown): AttendanceDayOption[] {
@@ -48,7 +48,11 @@ export function attendanceDaysFromResponse(value: unknown): AttendanceDayOption[
         const item = rawBreak as Record<string, unknown>;
         const breakId = Number(item.id);
         return Number.isSafeInteger(breakId) && breakId > 0
-          ? [{ id: breakId, ended_at_utc: typeof item.ended_at_utc === 'string' ? item.ended_at_utc : null }]
+          ? [{
+            id: breakId,
+            started_at_utc: typeof item.started_at_utc === 'string' ? item.started_at_utc : null,
+            ended_at_utc: typeof item.ended_at_utc === 'string' ? item.ended_at_utc : null,
+          }]
           : [];
       }) : [];
       return [{
