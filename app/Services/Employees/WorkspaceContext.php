@@ -392,13 +392,23 @@ class WorkspaceContext
     private function assignedRoles(User $user): Collection
     {
         if (app()->isProduction()) {
-            return Cache::remember(
-                'workspace.user_roles.'.$user->getKey(),
+            /** @var list<array{id: int, name: string, guard_name: string}> $rows */
+            $rows = Cache::remember(
+                'workspace.user_roles.v2.'.$user->getKey(),
                 30,
-                static fn (): Collection => $user->roles()
+                static fn (): array => $user->roles()
                     ->where('roles.guard_name', 'web')
-                    ->get(),
+                    ->get(['roles.id', 'roles.name', 'roles.guard_name'])
+                    ->map(static fn (Role $role): array => [
+                        'id' => (int) $role->getKey(),
+                        'name' => (string) $role->name,
+                        'guard_name' => (string) $role->guard_name,
+                    ])
+                    ->values()
+                    ->all(),
             );
+
+            return Role::hydrate($rows);
         }
 
         return $user->roles()
