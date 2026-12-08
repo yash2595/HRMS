@@ -4799,3 +4799,35 @@ details.role-lifecycle-row[open] > summary {
     height: 0;
   }
 }
+
+.onboarding-card > .status {
+  margin: 0 0 14px;
+  padding: 2px 0;
+}
+
+.onboarding-card > .onboarding-stage {
+  display: grid;
+  gap: 6px;
+  margin: 0 0 18px;
+  padding: 16px 18px;
+}
+
+.onboarding-stage progress {
+  accent-color: var(--a);
+  border-radius: 999px;
+}
+
+.onboarding-card > iframe,
+.onboarding-card > .orientation-video {
+  display: block;
+}
+
+.onboarding-card > .success-notice,
+.onboarding-card > .form-error {
+  margin: 14px 0;
+}
+
+.onboarding-card > button.primary-button,
+.onboarding-card > button.secondary-button {
+  margin-top: 6px;
+}
