@@ -63,6 +63,14 @@ class TaskTimeController extends Controller
         return response()->json(['data' => $this->serialize($interval)]);
     }
 
+    public function pauseOnTabClose(Request $request, EmployeeTaskTimeTrackingService $timers): JsonResponse
+    {
+        $data = $this->validatedEvent($request);
+        $interval = $timers->pauseCurrent($this->actor($request), $data['event_id'], $this->context($request));
+
+        return response()->json(['data' => $this->serialize($interval)])->header('Cache-Control', 'no-store, private');
+    }
+
     public function stop(Request $request, string $project, string $task, EmployeeTaskTimeTrackingService $timers): JsonResponse
     {
         $data = $this->validatedEvent($request);

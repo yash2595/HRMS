@@ -1601,6 +1601,16 @@ textarea:focus-visible {
   gap: 11px;
 }
 
+.task-timer-tab-close-note {
+  margin: 0;
+  padding: 9px 12px;
+  border: 1px solid rgba(32, 184, 157, .28);
+  border-left: 3px solid var(--a);
+  border-radius: 10px;
+  background: rgba(32, 184, 157, .08);
+  color: var(--mu);
+}
+
 .employee-action-form form {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

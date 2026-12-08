@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState, type CSSPropertie
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import {
-  activateInvitation, ApiError, api, createDesktopEnrollment, currentUser, issueDesktopHandoff, logout, onboardingStatus,
+  activateInvitation, ApiError, api, createDesktopEnrollment, currentUser, issueDesktopHandoff, logout, onboardingStatus, pauseCurrentTaskTimerOnTabExit,
   ownDesktopDevices, prepareSignInCsrf, requestPasswordReset, resetPassword, safeDesktopDownloadUrl, safeDesktopLaunchUrl, safeDesktopPairUrl, safeDesktopShutdownUrl, signIn,
   switchWorkspace, verifyMfa, type AuthenticationResponse, type CurrentUser, type DesktopHandoff,
 } from './api';
@@ -502,6 +502,12 @@ export function App() {
   const userQuery = useQuery({ queryKey: ['me'], queryFn: currentUser, staleTime: 60_000, refetchOnWindowFocus: false });
   const user = userQuery.data; const workspace = user?.active_workspace ?? null;
   const role = roleFromWorkspace(workspace); const items = role ? navigation[role] : [];
+  useEffect(() => {
+    if (!user || user.initial_setup_required || role !== 'Employee') return;
+    const pauseOnPageExit = () => pauseCurrentTaskTimerOnTabExit();
+    window.addEventListener('pagehide', pauseOnPageExit);
+    return () => window.removeEventListener('pagehide', pauseOnPageExit);
+  }, [user?.id, user?.initial_setup_required, role]);
   const hasUserOnboardingStage = typeof user?.onboarding_stage === 'string' && user.onboarding_stage !== '';
   const onboardingQuery = useQuery({
     queryKey: ['onboarding'],
