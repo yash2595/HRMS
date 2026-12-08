@@ -330,6 +330,7 @@ class OnboardingOrientationService
                 $user = User::query()->whereKey($actor->id)->lockForUpdate()->firstOrFail();
                 $this->assertOrientationManager($user);
                 $now = CarbonImmutable::now('UTC');
+                DB::table('onboarding_orientation_configs')->where('status', 'published')->orderBy('id')->lockForUpdate()->get(['id']);
                 DB::table('onboarding_orientation_configs')->where('status', 'published')->update([
                     'status' => 'retired', 'retired_at_utc' => $now, 'updated_at' => $now,
                 ]);
@@ -391,7 +392,7 @@ class OnboardingOrientationService
             || ($provider === 'youtube' && isset($data['youtube_video_id']) && $data['youtube_video_id'] !== $existing->youtube_video_id)
             || ($provider !== $existing->provider);
 
-        if ($mediaChanged || (isset($data['duration_seconds']) && (int) $data['duration_seconds'] !== (int) $existing->duration_seconds)) {
+        if ($mediaChanged) {
             return $this->uploadAndPublish($actor, [
                 'title' => (string) ($data['title'] ?? $existing->title),
                 'provider' => $provider,
@@ -399,6 +400,46 @@ class OnboardingOrientationService
                 'max_playback_rate' => (float) ($data['max_playback_rate'] ?? $existing->max_playback_rate),
                 'youtube_video_id' => $provider === 'youtube' ? ($data['youtube_video_id'] ?? $existing->youtube_video_id) : null,
             ], $file);
+        }
+
+        if (isset($data['duration_seconds']) && (int) $data['duration_seconds'] !== (int) $existing->duration_seconds) {
+            return DB::transaction(function () use ($actor, $existing, $data, $provider): array {
+                $user = User::query()->whereKey($actor->id)->lockForUpdate()->firstOrFail();
+                $this->assertOrientationManager($user);
+                $now = CarbonImmutable::now('UTC');
+                $version = 'orient-'.$now->format('YmdHis').'-'.substr(str_replace('-', '', (string) Str::uuid()), 0, 8);
+                $maxRate = round((float) ($data['max_playback_rate'] ?? $existing->max_playback_rate), 2);
+                DB::table('onboarding_orientation_configs')->where('status', 'published')->orderBy('id')->lockForUpdate()->get(['id']);
+                DB::table('onboarding_orientation_configs')->where('status', 'published')->update([
+                    'status' => 'retired', 'retired_at_utc' => $now, 'updated_at' => $now,
+                ]);
+                $id = DB::table('onboarding_orientation_configs')->insertGetId([
+                    'title' => trim((string) ($data['title'] ?? $existing->title)),
+                    'version' => $version,
+                    'provider' => $provider,
+                    'storage_disk' => $existing->storage_disk,
+                    'storage_key' => $existing->storage_key,
+                    'sha256' => $existing->sha256,
+                    'youtube_video_id' => $existing->youtube_video_id,
+                    'duration_seconds' => (int) $data['duration_seconds'],
+                    'max_playback_rate' => $maxRate,
+                    'status' => 'published',
+                    'uploaded_by_user_id' => $user->id,
+                    'published_at_utc' => $now,
+                    'retired_at_utc' => null,
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ]);
+                $this->audit->record($user, 'onboarding.orientation_published', 'onboarding_orientation_config', (int) $id, null, [
+                    'version' => $version, 'provider' => $provider, 'duration_seconds' => (int) $data['duration_seconds'],
+                ]);
+
+                return [
+                    'id' => (int) $id, 'title' => trim((string) ($data['title'] ?? $existing->title)), 'version' => $version,
+                    'provider' => $provider, 'duration_seconds' => (int) $data['duration_seconds'],
+                    'max_playback_rate' => $maxRate, 'status' => 'published',
+                ];
+            }, 3);
         }
 
         if ($data === []) {

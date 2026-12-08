@@ -2544,7 +2544,11 @@ function OnboardingContentManager() {
       return api('/api/v1/onboarding/orientation/manage', { method: 'POST', body });
     },
     onSuccess: () => {
-      setVideoMessage('Orientation video uploaded and published. Employees will see this video until HR or Admin replaces it.');
+      if (previewVideoUrl) { URL.revokeObjectURL(previewVideoUrl); setPreviewVideoUrl(null); }
+      setPreviewYoutubeUrl(null);
+      setEditingVideoId(null);
+      setEditVideoFile(null);
+      setVideoMessage('New orientation video uploaded and published. Previous orientation video has been replaced automatically.');
       setVideoForm({ title: '', provider: 'private_file', duration_seconds: '60', max_playback_rate: '1', youtube_video_id: '' });
       setVideoFile(null);
       if (videoFileRef.current) videoFileRef.current.value = '';
@@ -2564,7 +2568,9 @@ function OnboardingContentManager() {
       return api(`/api/v1/onboarding/orientation/manage/${editingVideoId}/update`, { method: 'POST', body });
     },
     onSuccess: () => {
-      setVideoMessage('Orientation video updated. Changes remain active until HR or Admin edits again.');
+      if (previewVideoUrl) { URL.revokeObjectURL(previewVideoUrl); setPreviewVideoUrl(null); }
+      setPreviewYoutubeUrl(null);
+      setVideoMessage('Orientation video updated and active. Previous version has been replaced automatically.');
       setEditingVideoId(null);
       setEditVideoFile(null);
       invalidateVideos();
@@ -2668,7 +2674,7 @@ function OnboardingContentManager() {
 
     <section className="glass-card employee-data-card">
       <h2>Onboarding Orientation Video (Non-Skippable)</h2>
-      <p className="status">Upload an HR policy explanation video (MP4 or WebM) or link YouTube. New employees must watch the full published video without skipping before continuing; it stays active until HR or Admin edits or replaces it.</p>
+      <p className="status">Upload an HR policy explanation video (MP4 or WebM) or link YouTube. Uploading or replacing a video automatically replaces the previously published orientation video.</p>
       <form className="role-form" onSubmit={(event: FormEvent) => { event.preventDefault(); setVideoMessage(''); uploadVideo.mutate(); }}>
         <label>Video title<input required maxLength={190} value={videoForm.title} onChange={(e) => setVideoForm({ ...videoForm, title: e.target.value })} placeholder="e.g. HR Policy & Culture Walkthrough" /></label>
         <label>Video source<select value={videoForm.provider} onChange={(e) => setVideoForm({ ...videoForm, provider: e.target.value })}><option value="private_file">Upload video file (MP4 / WebM — non-skippable player)</option><option value="youtube">YouTube video ID</option></select></label>
