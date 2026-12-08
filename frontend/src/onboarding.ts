@@ -75,6 +75,30 @@ export function onboardingVideoComplete(orientation: Orientation): boolean {
   return Boolean(orientation.configured && orientation.completed_at_utc);
 }
 
+export function parseYoutubePlaybackMessage(raw: string): { playerState?: number; currentTime?: number } | null {
+  let payload: unknown;
+  try {
+    payload = JSON.parse(raw) as unknown;
+  } catch {
+    return null;
+  }
+  if (!payload || typeof payload !== 'object') return null;
+  const message = payload as { event?: unknown; info?: unknown };
+  const info = message.info;
+  const infoObject = info && typeof info === 'object' ? info as Record<string, unknown> : null;
+  const rawPlayerState = message.event === 'onStateChange' ? info : infoObject?.playerState;
+  const playerState = typeof rawPlayerState === 'number' && Number.isFinite(rawPlayerState)
+    ? rawPlayerState
+    : typeof rawPlayerState === 'string' && /^-?\d+$/.test(rawPlayerState)
+      ? Number(rawPlayerState)
+      : undefined;
+  const currentTime = typeof infoObject?.currentTime === 'number' && Number.isFinite(infoObject.currentTime)
+    ? infoObject.currentTime
+    : undefined;
+  if (playerState === undefined && currentTime === undefined) return null;
+  return { playerState, currentTime };
+}
+
 export function onboardingSectionUnlocked(
   index: number,
   passwordConfirmed: boolean,

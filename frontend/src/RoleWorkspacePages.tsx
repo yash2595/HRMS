@@ -1892,8 +1892,9 @@ export function EmployeeProvisioning({ workspace = 'HR' }: { workspace?: 'HR' | 
     {save.isPending && <p role="status">Provisioning employee and sending invitation email…</p>}
     {save.isError && <p role="alert" className="status error">{save.error instanceof ApiError ? save.error.message : 'Employee could not be provisioned.'}{pendingRecoveryCode ? ' The activation code is displayed in the pending invitation below.' : ''}</p>}
     {pendingRecovery && <div className="role-lifecycle-row">
-      <p>Pending account created{pendingRecovery.email ? ` for ${pendingRecovery.email}` : ''}. {pendingRecoveryCode ? 'Use the activation code shown in its pending row with the employee’s official email.' : 'Reissue to create a fresh activation code; the current code will stop working.'}</p>
+      <p>Pending account created{pendingRecovery.email ? ` for ${pendingRecovery.email}` : ''}. {pendingRecoveryCode ? <>Share activation code <code>{pendingRecoveryCode}</code> with the employee’s official email, or reissue to retry email delivery.</> : 'Reissue to create a fresh activation code; the current code will stop working.'}</p>
       <div className="role-action-row">
+        {pendingRecoveryCode && <button className="secondary-button" type="button" onClick={() => { void navigator.clipboard?.writeText(pendingRecoveryCode); setInvitationNotice(`Activation code copied for ${pendingRecovery.email || 'pending employee'}.`); }}>Copy code</button>}
         <button className="primary-button" type="button" disabled={reissueInvitation.isPending || cancelInvitation.isPending} onClick={() => reissueInvitation.mutate(pendingRecovery.invitationId)}>{reissueInvitation.isPending ? 'Reissuing…' : 'Reissue invitation'}</button>
         <button className="secondary-button" type="button" disabled={reissueInvitation.isPending || cancelInvitation.isPending} onClick={() => cancelInvitation.mutate(pendingRecovery.invitationId)}>Cancel invitation</button>
       </div>

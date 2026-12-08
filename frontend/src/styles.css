@@ -650,8 +650,16 @@ textarea:focus-visible {
 }
 
 .status.error,
-.inline-error,
 .form-error {
+  padding: 10px 14px;
+  border: 1px solid rgba(220, 38, 38, .35);
+  border-radius: 12px;
+  background: #fef2f2;
+  color: #991b1b;
+  font-weight: 500;
+}
+
+.inline-error {
   color: #a72535;
 }
 
@@ -1224,6 +1232,45 @@ textarea:focus-visible {
 
 .onboarding-field textarea {
   resize: vertical;
+}
+
+.required-star {
+  color: #f87171;
+  font-weight: 700;
+}
+
+.onboarding-required-hint {
+  margin: 0 0 12px;
+  color: var(--mu);
+  font-size: 12px;
+}
+
+.onboarding-address-form {
+  display: grid;
+  gap: 12px;
+}
+
+.onboarding-file-input {
+  padding: 7px 10px !important;
+  cursor: pointer;
+}
+
+.onboarding-file-input::file-selector-button {
+  margin-right: 12px;
+  padding: 7px 14px;
+  border: 1px solid rgba(45, 212, 191, .45);
+  border-radius: 8px;
+  background: rgba(15, 118, 110, .35);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.onboarding-file-input:disabled {
+  opacity: .55;
+  cursor: not-allowed;
 }
 
 .onboarding-form>.primary-button,
