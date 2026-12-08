@@ -19,21 +19,32 @@ class PolicyMediaStore
         $bytes = 0;
         $index = 0;
         try {
+            $batch = [];
             while (! feof($source)) {
                 $chunk = fread($source, self::CHUNK_BYTES);
                 if ($chunk === false) {
                     throw new ServiceUnavailableHttpException(null, 'Policy PDF upload is unavailable.');
                 }
                 if ($chunk === '') {
+                    if (feof($source) && $bytes > 0) {
+                        break;
+                    }
                     throw new ServiceUnavailableHttpException(null, 'Policy PDF upload is unavailable.');
                 }
                 hash_update($hash, $chunk);
                 $bytes += strlen($chunk);
-                DB::table('policy_media_chunks')->insert([
+                $batch[] = [
                     'policy_document_id' => $policyId,
                     'chunk_index' => $index++,
                     'payload_base64' => base64_encode($chunk),
-                ]);
+                ];
+                if (count($batch) >= 4) {
+                    DB::table('policy_media_chunks')->insert($batch);
+                    $batch = [];
+                }
+            }
+            if ($batch !== []) {
+                DB::table('policy_media_chunks')->insert($batch);
             }
         } finally {
             fclose($source);
