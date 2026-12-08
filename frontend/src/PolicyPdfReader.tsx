@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 
-type Props = { blob: Blob; title: string; readCompleted: boolean; onReachedEnd: () => Promise<boolean> };
+type Props = { blob: Blob; title: string; readCompleted: boolean; onReachedEnd: () => Promise<boolean>; footer?: ReactNode };
 
-export function PolicyPdfReader({ blob, title, readCompleted, onReachedEnd }: Props) {
+export function PolicyPdfReader({ blob, title, readCompleted, onReachedEnd, footer }: Props) {
   const pagesRef = useRef<HTMLDivElement>(null);
   const [pageCount, setPageCount] = useState(0);
   const [error, setError] = useState('');
@@ -70,13 +70,15 @@ export function PolicyPdfReader({ blob, title, readCompleted, onReachedEnd }: Pr
       onScroll={(event) => {
         const view = event.currentTarget;
         if (!pageCount || readCompleted || reachedEnd || view.scrollTop < 20) return;
-        if (view.scrollTop + view.clientHeight >= view.scrollHeight - 12) {
+        const threshold = footer ? 180 : 12;
+        if (view.scrollTop + view.clientHeight >= view.scrollHeight - threshold) {
           setReachedEnd(true);
           void onReachedEnd().then((saved) => { if (!saved) setReachedEnd(false); });
         }
       }}>
       <div ref={pagesRef} className="policy-pdf-pages" />
       {pageCount > 0 && <div className="policy-pdf-end">End of document · {pageCount} {pageCount === 1 ? 'page' : 'pages'}</div>}
+      {pageCount > 0 && footer && <div className="policy-pdf-footer">{footer}</div>}
     </div>
     <p className="policy-pdf-status" role="status">{readCompleted ? 'Last page reached. Ready for acceptance.'
       : reachedEnd ? 'Saving reading progress…' : 'Scroll inside the PDF to its last page to continue.'}</p>

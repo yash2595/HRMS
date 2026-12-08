@@ -286,8 +286,20 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
       </form>
     </Panel>;
 
-    if (section === 1) return <Panel title="Step 2 · Company Policy Documents">
-      <p className="status">Read each policy in this page. Scroll inside every PDF to its last page, then confirm acceptance to unlock the orientation video.</p>
+    if (section === 1) {
+      const lastPolicy = snapshot.policies[snapshot.policies.length - 1];
+      const lastPolicyLoaded = Boolean(lastPolicy && policyDocsState.key === policyKey && policyDocsState.blobs[lastPolicy.id]);
+      const acceptFooter = snapshot.policies.length > 0 ? <>
+        <label className="onboarding-checkbox"><input type="checkbox" checked={policyAckChecked || policiesComplete} disabled={policiesComplete || !allPoliciesRead} onChange={(e) => setPolicyAckState({ key: policyKey, checked: e.target.checked })} /> I have read and accept all company policy documents listed above.</label>
+        <div className="onboarding-actions">
+          {!policiesComplete
+            ? <button type="button" className="primary-button" disabled={busy || !policyAckChecked || !allPoliciesRead || policiesLoading || Object.keys(policyDocsState.errors).length > 0} onClick={() => void acceptAllPoliciesAndContinue()}>{busy ? 'Saving acceptance…' : 'Accept Policies & Continue'}</button>
+            : <button type="button" className="primary-button" onClick={() => setSection(2)}>Continue to HR Orientation Video</button>}
+        </div>
+      </> : null;
+
+      return <Panel title="Step 2 · Company Policy Documents">
+      <p className="status">Read each policy in this page. Scroll inside every PDF to its last page, then confirm acceptance right below the last page to unlock the orientation video.</p>
       {snapshot.policies.length === 0 && <p className="form-error" role="status">No current published policies are uploaded yet. HR or Admin must publish at least one policy PDF before you can continue.</p>}
       {policiesLoading && <p role="status">Loading company policy documents…</p>}
       <div className="combined-policy-document">
@@ -296,22 +308,17 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
           <span>{policy.mandatory ? 'Required' : 'Optional'} · {policy.accepted ? 'Accepted' : 'Pending acceptance'}</span>
           {policyDocsState.key === policyKey && policyDocsState.blobs[policy.id]
             ? <PolicyPdfReader key={`${policy.id}:${policy.sha256}`} blob={policyDocsState.blobs[policy.id]} title={policy.title || formatEnumText(policy.policy_type)}
-                readCompleted={policy.read_completed || policy.accepted} onReachedEnd={() => markPolicyRead(policy.id)} />
+                readCompleted={policy.read_completed || policy.accepted} onReachedEnd={() => markPolicyRead(policy.id)}
+                footer={idx === snapshot.policies.length - 1 ? acceptFooter : undefined} />
             : policyDocsState.key === policyKey && policyDocsState.errors[policy.id]
               ? <div><p className="form-error" role="alert">{policyDocsState.errors[policy.id]}</p>
                   <button type="button" className="secondary-button" onClick={() => { setPolicyDocsState({ key: '', blobs: {}, errors: {} }); setPolicyLoadAttempt((n) => n + 1); }}>Retry loading PDF</button></div>
               : <p className="status" role="status">Loading policy PDF…</p>}
         </div>)}
       </div>
-      {snapshot.policies.length > 0 && <div className="onboarding-divider">
-        <label className="onboarding-checkbox"><input type="checkbox" checked={policyAckChecked || policiesComplete} disabled={policiesComplete || !allPoliciesRead} onChange={(e) => setPolicyAckState({ key: policyKey, checked: e.target.checked })} /> I have read and accept all company policy documents listed above.</label>
-        <div className="onboarding-actions">
-          {!policiesComplete
-            ? <button type="button" className="primary-button" disabled={busy || !policyAckChecked || !allPoliciesRead || policiesLoading || Object.keys(policyDocsState.errors).length > 0} onClick={() => void acceptAllPoliciesAndContinue()}>{busy ? 'Saving acceptance…' : 'Accept Policies & Continue'}</button>
-            : <button type="button" className="primary-button" onClick={() => setSection(2)}>Continue to HR Orientation Video</button>}
-        </div>
-      </div>}
+      {snapshot.policies.length > 0 && !lastPolicyLoaded && <div className="onboarding-divider">{acceptFooter}</div>}
     </Panel>;
+    }
 
     if (section === 2) return <Panel title="Step 3 · Non-Skippable HR Orientation Video">
       <p className="status">Watch the full HR policy walkthrough video from start to finish. Seeking forward or skipping ahead is disabled; only completed playback unlocks the next step.</p>
