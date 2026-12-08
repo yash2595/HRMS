@@ -93,8 +93,6 @@ return new class extends Migration
                         'allow_unpaid' => true,
                         'sandwich_review' => true,
                     ], JSON_THROW_ON_ERROR),
-                    'data_type' => 'json',
-                    'is_sensitive' => false,
                     'created_at' => $now,
                     'updated_at' => $now,
                 ]);
