@@ -542,6 +542,11 @@ export function App() {
     refetchIntervalInBackground: false,
     retry: false,
   });
+  const [presenceNowMs, setPresenceNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const id = window.setInterval(() => setPresenceNowMs(Date.now()), 15_000);
+    return () => window.clearInterval(id);
+  }, []);
   const style = useMemo(() => themeStyles(theme), [theme]);
   const flatDark = useMemo(() => isFlatDarkTheme(theme), [theme]);
   const desktopDevicesQuery = useQuery({
@@ -720,7 +725,8 @@ export function App() {
   const livePresenceDevice = desktopPresenceQuery.data?.data?.[0];
   const desktopOnline = livePresenceDevice?.connection_state === 'online';
   const desktopHeartbeatAt = Date.parse(livePresenceDevice?.last_heartbeat_at_utc ?? '');
-  const desktopHeartbeatFresh = desktopOnline && Number.isFinite(desktopHeartbeatAt) && Date.now() - desktopHeartbeatAt <= 90_000;
+  const desktopReferenceNow = Math.max(presenceNowMs, desktopPresenceQuery.dataUpdatedAt || 0);
+  const desktopHeartbeatFresh = desktopOnline && Number.isFinite(desktopHeartbeatAt) && desktopReferenceNow - desktopHeartbeatAt <= 90_000;
   const desktopStatusLabel = desktopOnline
     ? (livePresenceDevice?.work_state === 'system_active'
       ? `Online · Active${livePresenceDevice.today_productivity_percent != null ? ` (${livePresenceDevice.today_productivity_percent}% input)` : ''}`

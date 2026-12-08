@@ -415,9 +415,15 @@ function TaskTimer({ employeeId, onChanged }: { employeeId: number; onChanged: (
     refetchInterval: 30_000,
     retry: false,
   });
+  const [presenceNowMs, setPresenceNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const id = window.setInterval(() => setPresenceNowMs(Date.now()), 15_000);
+    return () => window.clearInterval(id);
+  }, []);
+  const desktopReferenceNow = Math.max(presenceNowMs, desktopPresence.dataUpdatedAt || 0);
   const desktopHeartbeatFresh = desktopPresence.data?.data?.some((device) => {
     const heartbeatAt = Date.parse(device.last_heartbeat_at_utc ?? '');
-    return device.connection_state === 'online' && Number.isFinite(heartbeatAt) && Date.now() - heartbeatAt <= 90_000;
+    return device.connection_state === 'online' && Number.isFinite(heartbeatAt) && desktopReferenceNow - heartbeatAt <= 90_000;
   }) ?? false;
   const active = current.data?.data;
   const currentProject = Number(active?.project_id ?? 0);
