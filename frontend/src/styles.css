@@ -127,8 +127,15 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .dashboard-more { margin: 8px 0 0; color: var(--mu); font-size: 11px; }
 .role-data-panel { min-width: 0; }
 .role-data-panel h2,.role-approval-row strong { text-transform: capitalize; }
-.role-data-panel td { max-width: 680px; }
-.role-field { display: inline-block; margin: 0 10px 5px 0; }
+.role-data-panel td { max-width: 680px; vertical-align: top; }
+.role-record-title { font-weight: 650; color: var(--ink); white-space: nowrap; }
+.role-fields-wrap { display: flex; flex-wrap: wrap; gap: 6px; }
+.role-field { display: inline-flex; align-items: center; gap: 5px; margin: 0; padding: 3px 9px; border: 1px solid color-mix(in srgb,var(--ln) 90%,var(--ink)); border-radius: 8px; background: color-mix(in srgb,var(--cd) 80%,transparent); font-size: 12px; line-height: 1.4; }
+.role-field b { color: var(--mu); font-weight: 600; }
+.role-perm-badge { font-weight: 500; color: var(--ink); }
+.role-status-badge.status-active,.role-status-badge.status-approved,.role-status-badge.status-published { border-color: color-mix(in srgb,var(--a) 55%,transparent); background: color-mix(in srgb,var(--a) 14%,transparent); }
+.role-status-badge.status-pending,.role-status-badge.status-draft { border-color: rgba(245,158,11,.45); background: rgba(245,158,11,.12); }
+.role-status-badge.status-archived,.role-status-badge.status-rejected,.role-status-badge.status-cancelled { border-color: rgba(239,68,68,.4); background: rgba(239,68,68,.12); }
 .role-dashboard-data,.role-preview pre { max-height: 380px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--mu); font: 12px/1.55 ui-monospace,monospace; }
 .role-approval-row,.role-lifecycle-row { display: grid; gap: 10px; padding: 14px 0; border-top: 1px solid var(--ln); }
 .role-approval-row label,.role-lifecycle-row label,.role-form label { display: grid; gap: 6px; font-size: 12px; font-weight: 650; }

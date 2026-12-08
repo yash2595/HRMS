@@ -434,6 +434,66 @@ function expandPanelRows(payload: unknown): Array<{ id: string; title: string; f
   }));
 }
 
+function permissionGroupName(perm: string): string {
+  const prefix = perm.split('.')[0] ?? '';
+  if (['employees', 'onboarding', 'employee-exits'].includes(prefix)) return 'People & Onboarding';
+  if (['organization', 'offices', 'shifts'].includes(prefix)) return 'Organization, Offices & Shifts';
+  if (['attendance', 'leave', 'tcr', 'wfh', 'overtime', 'official-duty'].includes(prefix)) return 'Attendance, Time & Leave';
+  if (['projects', 'finance'].includes(prefix)) return 'Projects & Finance';
+  if (['performance', 'salary', 'incentives'].includes(prefix)) return 'Performance & Compensation';
+  return 'Devices, Governance & System';
+}
+
+function formatPermissionLabel(perm: string): string {
+  const parts = perm.split('.').map((part) => part.replace(/[-_]/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase()));
+  if (parts.length <= 1) return parts[0] ?? perm;
+  return `${parts[0]}: ${parts.slice(1).join(' · ')}`;
+}
+
+function PermissionsDirectory() {
+  const query = useQuery({
+    queryKey: ['permissions-directory'],
+    queryFn: () => api<{ data?: { workspaces?: Array<{ id: number; name: string; permissions: string[] }>; active_workspace?: { id: number; name: string; permissions: string[] } | null } }>('/api/v1/me/workspaces'),
+  });
+  const workspaces = query.data?.data?.workspaces ?? [];
+  const active = query.data?.data?.active_workspace ?? workspaces[0] ?? null;
+  const permissions = useMemo(() => active?.permissions ?? [], [active]);
+  const grouped = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const perm of permissions) {
+      const group = permissionGroupName(perm);
+      const list = map.get(group) ?? [];
+      list.push(perm);
+      map.set(group, list);
+    }
+    return Array.from(map.entries());
+  }, [permissions]);
+
+  return <div className="employee-module">
+    <section className="glass-card employee-data-card">
+      <h2>Workspace access summary</h2>
+      {query.isPending ? <p role="status">Loading workspace permissions…</p>
+        : query.isError ? <div className="role-action-row"><p role="alert" className="status error">Permissions could not be loaded for this workspace.</p><button type="button" className="secondary-button" onClick={() => void query.refetch()}>Retry</button></div>
+          : !active ? <p className="status">No active workspace permissions returned.</p>
+            : <>
+              <dl className="dashboard-metrics">
+                <div className="dashboard-metric"><dt>Active workspace</dt><dd>{active.name}</dd></div>
+                <div className="dashboard-metric"><dt>Enabled permissions</dt><dd>{permissions.length}</dd></div>
+                <div className="dashboard-metric"><dt>Assigned workspaces</dt><dd>{workspaces.map((ws) => ws.name).join(', ') || active.name}</dd></div>
+              </dl>
+            </>}
+    </section>
+    {grouped.length > 0 && <div className="role-panel-grid">
+      {grouped.map(([group, perms]) => <section className="glass-card employee-data-card" key={group}>
+        <h2>{group} ({perms.length})</h2>
+        <div className="role-fields-wrap">
+          {perms.map((perm) => <span className="role-field role-perm-badge" key={perm}>{formatPermissionLabel(perm)}</span>)}
+        </div>
+      </section>)}
+    </div>}
+  </div>;
+}
+
 function DataPanel({ panel, data, error, errorStatus, pending, retry }: { panel: Panel; data?: PagePayload; error: boolean; errorStatus?: number; pending: boolean; retry: () => void }) {
   const values = expandPanelRows(data);
   const errorText = errorStatus === 426
@@ -443,7 +503,16 @@ function DataPanel({ panel, data, error, errorStatus, pending, retry }: { panel:
     {panel.description && <p>{panel.description}</p>}
     {pending ? <p role="status">Loading authorized records…</p> : error ? <><p role="alert" className="status error">{errorText}</p><button className="secondary-button" onClick={retry}>Retry</button></>
       : values.length === 0 ? <p className="status">No records returned for this workspace.</p>
-        : <div className="employee-table-wrap"><table><thead><tr><th>Record</th><th>Details</th></tr></thead><tbody>{values.map((row) => <tr key={row.id}><td>{row.title}</td><td>{row.fields.map(([key, value]) => <span className="role-field" key={key}><b>{key}:</b> {value}</span>)}</td></tr>)}</tbody></table></div>}
+        : <div className="employee-table-wrap"><table><thead><tr><th>Record</th><th>Details</th></tr></thead><tbody>{values.map((row) => {
+          const cleanFields = row.fields.filter(([key, value]) => !(key === 'Name' && value === row.title));
+          const nonTimestampFields = cleanFields.filter(([key]) => key !== 'Created' && key !== 'Updated');
+          const displayFields = nonTimestampFields.length > 0 ? nonTimestampFields : cleanFields;
+          return <tr key={row.id}><td className="role-record-title">{row.title}</td><td><div className="role-fields-wrap">{displayFields.map(([key, value]) => {
+            const isStatus = key === 'Status';
+            const statusSlug = value.toLowerCase().replace(/[^a-z]+/g, '-');
+            return <span className={isStatus ? `role-field role-status-badge status-${statusSlug}` : 'role-field'} key={key}><b>{key}:</b> {isStatus ? formatEnumText(value) : value}</span>;
+          })}</div></td></tr>;
+        })}</tbody></table></div>}
   </section>;
 }
 
@@ -1368,7 +1437,7 @@ function ShiftScheduleManager() {
 
 export function RoleWorkspacePage({ role, item }: { role: Role; item: Item }) {
   const panels = useMemo(() => roleWorkspacePanels(role, item.path), [role, item.path]);
-  const visiblePanels = (role === 'Admin' && ['/automations', '/settings', '/offices', '/shifts'].includes(item.path)) || item.path === '/meetings' || item.path === '/performance' || (role === 'HR' && item.path === '/leave') ? [] : panels;
+  const visiblePanels = (role === 'Admin' && ['/automations', '/settings', '/offices', '/shifts'].includes(item.path)) || ['/meetings', '/performance', '/permissions'].includes(item.path) || (role === 'HR' && item.path === '/leave') ? [] : panels;
   const panelInterval = item.path === '/notifications' ? 60_000 : ['/approvals', '/tcr', '/leave', '/wfh', '/overtime', '/on-duty', '/automations'].includes(item.path) ? 60_000 : false;
   const queries = useQueries({ queries: visiblePanels.map((panel) => ({ queryKey: ['role-panels', panel.endpoint], queryFn: () => api<PagePayload>(panel.endpoint), refetchInterval: panelInterval, refetchIntervalInBackground: false })) });
   return <div className="resource-page role-workspace-page"><div className="hero compact"><div><div className="hero-kicker">{role} workspace</div><h1>{item.label}</h1></div></div>
@@ -1389,6 +1458,7 @@ export function RoleWorkspacePage({ role, item }: { role: Role; item: Item }) {
     {role === 'Admin' && item.path === '/organization' && <TeamMembershipManager />}
     {role === 'Admin' && item.path === '/devices' && <BiometricSyncPanel />}
     {role === 'Admin' && item.path === '/devices' && <LiveDesktopPresencePanel />}
+    {item.path === '/permissions' && <PermissionsDirectory />}
     {(role === 'HR' || role === 'Admin') && item.path === '/attendance' && <BiometricSyncPanel compact />}
     {item.path === '/meetings' && <MeetingManagement role={role} />}
     {role === 'HR' && item.path === '/leave' && <LeavePolicyDrafts />}
