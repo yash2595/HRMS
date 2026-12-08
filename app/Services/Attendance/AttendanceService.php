@@ -161,13 +161,13 @@ class AttendanceService
                 ->where('status', 'active')
                 ->lockForUpdate()
                 ->first();
-            if ($activeBreak !== null) {
-                throw new ConflictHttpException('End the active break before ending this work session.');
-            }
 
             $now = CarbonImmutable::now('UTC');
             if ($now->lessThanOrEqualTo($session->check_in_at_utc)) {
                 throw ValidationException::withMessages(['session' => 'The server time must follow the work session start.']);
+            }
+            if ($activeBreak !== null && $now->lessThanOrEqualTo($activeBreak->started_at_utc)) {
+                throw ValidationException::withMessages(['break' => 'The server time must follow the break start before clock-out.']);
             }
 
             $location = $this->locations->validate(
@@ -178,6 +178,19 @@ class AttendanceService
                 $day->work_timezone,
                 $now,
             );
+
+            // Clock-out closes an open break at the exact same server boundary,
+            // so the session and break timeline stay consistent in one transaction.
+            if ($activeBreak !== null) {
+                $activeBreak->ended_at_utc = $now;
+                $activeBreak->ended_by_user_id = $actor->getKey();
+                $activeBreak->status = 'ended';
+                $activeBreak->save();
+                $this->audit->record($actor, 'attendance.break.ended', 'attendance_break_session', (int) $activeBreak->getKey(), null, [
+                    'attendance_session_id' => (int) $session->getKey(),
+                    'closed_during_checkout' => true,
+                ]);
+            }
 
             $this->workModes->closeActiveForSession($session, $actor, 'session_ended', $now);
             app(EmployeeTaskTimeTrackingService::class)
@@ -198,6 +211,7 @@ class AttendanceService
                 'geofence_test_bypassed' => (bool) ($location['geofence_test_bypassed'] ?? false),
                 'location_distance_meters' => $location['distance_meters'] ?? null,
                 'office_radius_meters' => $location['radius_meters'] ?? null,
+                'closed_active_break' => $activeBreak !== null,
             ]);
 
             $result = $session->fresh(['attendanceDay', 'office']);

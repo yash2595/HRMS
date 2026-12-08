@@ -227,12 +227,14 @@ export function EmployeeWorkspaceDashboard({
   const activeTaskName = activeTaskObj?.title ?? (activeTimer?.project_task_id ? `Task #${activeTimer.project_task_id}` : pendingTasks[0]?.title ?? 'Select a task in Tasks');
 
   const refreshAll = async () => {
-    await Promise.all([
+    const results = await Promise.allSettled([
       dashboardQuery.refetch(),
       daysQuery.refetch(),
       timerQuery.refetch(),
-      queryClient.invalidateQueries({ queryKey: ['employee-attendance-option-days'] }),
     ]);
+    await queryClient.invalidateQueries({ queryKey: ['employee-attendance-option-days'] }).catch(() => undefined);
+    const attendanceResult = results[1];
+    return attendanceResult.status === 'fulfilled' && !attendanceResult.value.isError;
   };
 
   const getGeoLocation = async () => {
@@ -277,14 +279,23 @@ export function EmployeeWorkspaceDashboard({
       });
     },
     onSuccess: async (response, kind) => {
-      const label = kind === 'checkin' ? 'Checked in successfully.' : kind === 'checkout' ? 'Checked out successfully.' : kind === 'break-start' ? 'Break started.' : 'Break ended.';
+      const label = kind === 'checkin'
+        ? 'Checked in successfully. Your workday timer is running.'
+        : kind === 'checkout'
+          ? activeBreak ? 'Checked out successfully. Your active break was closed at clock-out.' : 'Checked out successfully. Your workday timer has stopped.'
+          : kind === 'break-start'
+            ? 'Break started. Your workday timer is paused.'
+            : 'Break ended. Your workday timer has resumed.';
       const locationOutcome = asRecord(asRecord(asRecord(response).data).location_outcome);
       const notice = locationOutcome.geofence_test_bypassed === true
         ? `${label} Temporary geofence test mode was used; this location is pending review.`
         : label;
       setActionNotice({ text: notice });
       setNowMs(Date.now());
-      await refreshAll();
+      const attendanceRefreshed = await refreshAll();
+      if (!attendanceRefreshed) {
+        setActionNotice({ text: `${notice} The server saved the action, but attendance could not refresh. Reload the page to sync the latest status.` });
+      }
     },
     onError: (err) => {
       setActionNotice({ text: err instanceof ApiError ? err.message : err instanceof Error ? err.message : 'Action could not be completed.', error: true });
@@ -617,7 +628,7 @@ export function EmployeeWorkspaceDashboard({
               <PortalIcon name="ok" size={15} /> End Work
             </button>
           </div>
-          <small style={{ display: 'block', marginTop: 10 }}>Workday time starts at clock-in and pauses during breaks. Task time is tracked separately after you choose a task.</small>
+          <small style={{ display: 'block', marginTop: 10 }}>Workday time starts at clock-in and pauses during breaks. Task time is tracked separately; start or resume task tracking from Tasks when ready.</small>
         </section>
 
         <section className="c">
@@ -653,6 +664,7 @@ export function EmployeeWorkspaceDashboard({
               End Break
             </button>
           </div>
+          {activeBreak && <small style={{ display: 'block', marginTop: 10 }}>Clocking out now will close this break and end the work session together.</small>}
         </section>
 
         <section className="c">
