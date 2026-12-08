@@ -1897,6 +1897,50 @@ textarea:focus-visible {
   border-top: 1px solid var(--ln);
 }
 
+.invitation-list {
+  gap: 14px;
+}
+
+.invitation-list-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.invitation-list-heading h3,
+.invitation-list-heading p {
+  margin: 0;
+}
+
+.invitation-list-heading p {
+  margin-top: 5px;
+  max-width: 62ch;
+  color: var(--mu);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.invitation-list-count {
+  flex: 0 0 auto;
+  padding: 6px 10px;
+  border: 1px solid var(--ln);
+  border-radius: 999px;
+  background: var(--pn);
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.invitation-row {
+  gap: 14px;
+  padding: 16px;
+  border: 1px solid var(--ln);
+  border-radius: 16px;
+  background: var(--pn);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .08);
+}
+
 .invitation-identity-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
@@ -1971,6 +2015,37 @@ textarea:focus-visible {
 
 .invitation-copy-status {
   font-size: 12px;
+}
+
+.invitation-code-prompt {
+  display: grid;
+  gap: 4px;
+  padding: 13px 15px;
+  border: 1px dashed var(--ln);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--a) 7%, var(--pn));
+}
+
+.invitation-code-prompt strong {
+  font-size: 13px;
+}
+
+.invitation-code-prompt p {
+  margin: 0;
+  color: var(--mu);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.invitation-code-kicker {
+  color: var(--mu);
+  font-size: 10px;
+  font-weight: 750;
+  letter-spacing: .08em;
+}
+
+.invitation-row .role-action-row {
+  align-items: center;
 }
 
 .role-approval-row label,
@@ -2085,6 +2160,20 @@ textarea:focus-visible {
 }
 
 @media(max-width:580px) {
+  .invitation-list-heading {
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .invitation-row {
+    padding: 12px;
+    border-radius: 13px;
+  }
+
+  .invitation-row .role-action-row button {
+    flex: 1 1 auto;
+  }
+
   .hr-hero-art {
     display: none
   }

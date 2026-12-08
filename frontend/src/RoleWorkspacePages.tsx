@@ -1870,14 +1870,19 @@ export function EmployeeProvisioning({ workspace = 'HR' }: { workspace?: 'HR' | 
     {save.data && <p role="status">Employee provisioned. {((save.data.data as Row | undefined)?.invitation_delivery_status === 'sent') ? 'Invitation email delivery succeeded.' : 'The server did not confirm invitation delivery.'}</p>}
     {invitationError && <p role="alert" className="status error">{invitationError}</p>}
     {invitationNotice && <p role="status">{invitationNotice}</p>}
-    <div className="role-lifecycle-list">
-      <h3>Pending employee invitations</h3>
-      <p>Each row separates the employee ID from the activation code. A code appears here only after creating or reissuing the invitation in this page; it is never stored as plain text. Reloading or leaving clears it. Reissuing an existing invite creates a fresh code and invalidates the old one.</p>
+    <div className="role-lifecycle-list invitation-list">
+      <div className="invitation-list-heading">
+        <div>
+          <h3>Pending employee invitations</h3>
+          <p>Create or reissue an invite here to reveal its one-time activation code.</p>
+        </div>
+        {pendingInvitations.length > 0 && <span className="invitation-list-count">{pendingInvitations.length} awaiting activation</span>}
+      </div>
       {invitations.isPending ? <p role="status">Loading pending invitations…</p> : invitations.isError ? <p role="alert" className="status error">Pending invitations are unavailable for this workspace.</p> : pendingInvitations.length === 0 ? <p className="status">No pending employee invitations.</p> : pendingInvitations.map((row, index) => {
         const invitationId = Number(row.id ?? 0);
         const identity = employeeInvitationIdentity(row);
         const activationCode = activationCodes[String(invitationId)];
-        return <div className="role-lifecycle-row" key={invitationId || index}>
+        return <article className="role-lifecycle-row invitation-row" key={invitationId || index}>
           <div className="invitation-identity-grid">
             <div><span>Employee</span><strong>{identity.employeeName}</strong></div>
             <div><span>Employee ID</span><strong>{identity.employeeNumber ?? '—'}</strong></div>
@@ -1885,11 +1890,16 @@ export function EmployeeProvisioning({ workspace = 'HR' }: { workspace?: 'HR' | 
             <div><span>Expires</span><strong>{row.expires_at ? formatTimestamp(String(row.expires_at)) : '—'}</strong></div>
           </div>
           {activationCode && <InvitationActivationCode code={activationCode} />}
+          {!activationCode && <div className="invitation-code-prompt" role="note">
+            <span className="invitation-code-kicker">ACTIVATION CODE</span>
+            <strong>Code not available in this session</strong>
+            <p>Reissue this invite to create a fresh code. The new code will appear here.</p>
+          </div>}
           <div className="role-action-row">
-            <button className="secondary-button" type="button" disabled={!invitationId || reissueInvitation.isPending || cancelInvitation.isPending} onClick={() => reissueInvitation.mutate(invitationId)}>Reissue invitation</button>
-            <button className="text-button" type="button" disabled={!invitationId || reissueInvitation.isPending || cancelInvitation.isPending} onClick={() => cancelInvitation.mutate(invitationId)}>Cancel</button>
+            <button className={activationCode ? 'secondary-button' : 'primary-button'} type="button" disabled={!invitationId || reissueInvitation.isPending || cancelInvitation.isPending} onClick={() => reissueInvitation.mutate(invitationId)}>{reissueInvitation.isPending ? 'Generating code…' : activationCode ? 'Reissue invitation' : 'Generate activation code'}</button>
+            <button className="text-button" type="button" disabled={!invitationId || reissueInvitation.isPending || cancelInvitation.isPending} onClick={() => cancelInvitation.mutate(invitationId)}>Cancel invitation</button>
           </div>
-        </div>;
+        </article>;
       })}
     </div>
   </section>;
