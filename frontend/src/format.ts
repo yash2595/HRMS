@@ -182,7 +182,9 @@ export function isHiddenTechnicalKey(key: string): boolean {
 export function formatFieldLabel(key: string): string {
   const normalized = key.trim();
   if (FIELD_LABELS[normalized]) return FIELD_LABELS[normalized];
-  const words = normalized.replaceAll('_', ' ').replaceAll('-', ' ').trim().split(/\s+/).filter(Boolean);
+  const stripped = normalized.replace(/_utc$/, '');
+  if (FIELD_LABELS[stripped]) return FIELD_LABELS[stripped];
+  const words = stripped.replaceAll('_', ' ').replaceAll('-', ' ').trim().split(/\s+/).filter(Boolean);
   if (words.length === 0) return key;
   return words.map((word, index) => {
     const lower = word.toLowerCase();
