@@ -163,22 +163,42 @@ export function EmployeeWorkspaceDashboard({
   const summaryText = summaryDraft ?? String(workSummaryQuery.data?.completed_work ?? '');
   const summaryVersion = summaryVersionOverride ?? Number(workSummaryQuery.data?.version ?? 0);
 
-  // Live timer clock
+  // Live timer clock (starts immediately on Clock in; uses task timer when active)
   const activeTimer = timerQuery.data?.data ?? null;
   const rawStarted = typeof activeTimer?.started_at_utc === 'string' ? activeTimer.started_at_utc.trim() : '';
   const startedIso = rawStarted ? (rawStarted.includes('T') ? rawStarted : `${rawStarted.replace(' ', 'T')}Z`) : '';
   const startedAtMs = startedIso ? Date.parse(startedIso) : Number.NaN;
-  const isTimerRunning = Boolean(activeTimer && !activeTimer.ended_at_utc && Number.isFinite(startedAtMs));
+  const isTaskTimerRunning = Boolean(activeTimer && !activeTimer.ended_at_utc && Number.isFinite(startedAtMs));
+  const isSessionClockRunning = Boolean(activeSession && !activeBreak);
+  const isTimerRunning = isTaskTimerRunning || isSessionClockRunning;
 
   useEffect(() => {
     if (!isTimerRunning) return;
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
-  }, [isTimerRunning, startedAtMs]);
+  }, [isTimerRunning, startedAtMs, activeSession?.id]);
 
   const recordedTaskSeconds = Number(taskTimeDay.recorded_task_seconds ?? 0);
-  const runningExtraSeconds = isTimerRunning ? Math.max(0, Math.floor((nowMs - startedAtMs) / 1000)) : 0;
-  const totalElapsedSeconds = recordedTaskSeconds + runningExtraSeconds;
+  const runningExtraSeconds = isTaskTimerRunning ? Math.max(0, Math.floor((nowMs - startedAtMs) / 1000)) : 0;
+  const sessionBreakMinutes = Number(breakSummary.recorded_minutes ?? 0);
+  const sessionWorkSeconds = useMemo(() => {
+    const sessions = todayRecord?.sessions ?? (activeSession ? [activeSession] : []);
+    const grossSeconds = sessions.reduce((acc, s) => {
+      if (!s.check_in_at_utc) return acc;
+      const sIso = s.check_in_at_utc.includes('T') ? s.check_in_at_utc : `${s.check_in_at_utc.replace(' ', 'T')}Z`;
+      const start = Date.parse(sIso);
+      const endIso = s.check_out_at_utc
+        ? (s.check_out_at_utc.includes('T') ? s.check_out_at_utc : `${s.check_out_at_utc.replace(' ', 'T')}Z`)
+        : '';
+      const end = endIso ? Date.parse(endIso) : nowMs;
+      if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return acc;
+      return acc + Math.floor((end - start) / 1000);
+    }, 0);
+    return Math.max(0, grossSeconds - Math.round(sessionBreakMinutes * 60));
+  }, [todayRecord, activeSession, nowMs, sessionBreakMinutes]);
+  const totalElapsedSeconds = isTaskTimerRunning
+    ? recordedTaskSeconds + runningExtraSeconds
+    : (recordedTaskSeconds > 0 ? recordedTaskSeconds : sessionWorkSeconds);
   const targetTaskSeconds = Math.max(28800, Number(taskTimeDay.eligible_work_seconds ?? 0) || 28800);
   const timerProgressRatio = Math.min(1, totalElapsedSeconds / targetTaskSeconds);
   const ringCircumference = 326.7;
@@ -253,6 +273,7 @@ export function EmployeeWorkspaceDashboard({
         ? `${label} Temporary geofence test mode was used; this location is pending review.`
         : label;
       setActionNotice({ text: notice });
+      setNowMs(Date.now());
       await refreshAll();
     },
     onError: (err) => {
@@ -563,7 +584,7 @@ export function EmployeeWorkspaceDashboard({
             <button
               type="button"
               className="xb"
-              disabled={!isTimerRunning || timerMutation.isPending}
+              disabled={!isTaskTimerRunning || timerMutation.isPending}
               onClick={() => timerMutation.mutate('pause')}
             >
               Pause
@@ -572,7 +593,7 @@ export function EmployeeWorkspaceDashboard({
             <button
               type="button"
               className="xb"
-              disabled={!isTimerRunning || timerMutation.isPending}
+              disabled={!isTaskTimerRunning || timerMutation.isPending}
               onClick={() => timerMutation.mutate('stop')}
             >
               Stop
