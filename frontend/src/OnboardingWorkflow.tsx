@@ -393,8 +393,8 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
     </Panel>;
     }
 
-    if (section === 2) return <Panel title="Step 3 · Non-Skippable HR Orientation Video">
-      <p className="status">Watch the full HR policy walkthrough video from start to finish. Seeking forward or skipping ahead is disabled; only completed playback unlocks the next step.</p>
+    if (section === 2) return <Panel title="Step 3 · HR Policy Video">
+      <p className="status">Watch the full HR policy walkthrough video from start to finish. Completed playback unlocks the next step.</p>
       {!snapshot.orientation.configured ? <p className="form-error" role="status">Orientation video is not configured yet. HR or Admin must upload a video on Policies before you can proceed.</p> : <>
         <div className="onboarding-stage"><span>Verified watch progress</span><strong>{snapshot.orientation.duration_seconds ? `${formatDurationSeconds(Math.max(videoCurrentTime, snapshot.orientation.verified_position_seconds))} / ${formatDurationSeconds(snapshot.orientation.duration_seconds)}` : 'Unavailable'}</strong></div>
         {snapshot.orientation.completed_at_utc ? <>

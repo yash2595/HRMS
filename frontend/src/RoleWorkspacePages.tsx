@@ -2689,11 +2689,11 @@ function OnboardingContentManager() {
     </section>
 
     <section className="glass-card employee-data-card">
-      <h2>Onboarding Orientation Video (Non-Skippable)</h2>
+      <h2>HR Policy &amp; Orientation Video</h2>
       <p className="status">Upload an HR policy explanation video (MP4 or WebM) or link YouTube. Uploading or replacing a video automatically replaces the previously published orientation video.</p>
       <form className="role-form" onSubmit={(event: FormEvent) => { event.preventDefault(); setVideoMessage(''); uploadVideo.mutate(); }}>
         <label>Video title<input required maxLength={190} value={videoForm.title} onChange={(e) => setVideoForm({ ...videoForm, title: e.target.value })} placeholder="e.g. HR Policy & Culture Walkthrough" /></label>
-        <label>Video source<select value={videoForm.provider} onChange={(e) => setVideoForm({ ...videoForm, provider: e.target.value })}><option value="private_file">Upload video file (MP4 / WebM — non-skippable player)</option><option value="youtube">YouTube video ID</option></select></label>
+        <label>Video source<select value={videoForm.provider} onChange={(e) => setVideoForm({ ...videoForm, provider: e.target.value })}><option value="private_file">Upload video file (MP4 / WebM)</option><option value="youtube">YouTube video ID</option></select></label>
         {videoForm.provider === 'private_file'
           ? <label>Orientation video file (.mp4 or .webm)<input ref={videoFileRef} type="file" accept="video/mp4,video/webm" required onChange={(e) => {
               const selected = e.target.files?.[0] ?? null;
@@ -2706,7 +2706,7 @@ function OnboardingContentManager() {
             }} /></label>
           : <label>YouTube video ID (11 characters)<input required maxLength={11} pattern="[A-Za-z0-9_-]{11}" value={videoForm.youtube_video_id} onChange={(e) => setVideoForm({ ...videoForm, youtube_video_id: e.target.value })} placeholder="5F9Ys0z9i0Q" /></label>}
         <label>Duration (seconds — auto-detected from uploaded video)<input type="number" min={1} max={14400} required value={videoForm.duration_seconds} onChange={(e) => setVideoForm({ ...videoForm, duration_seconds: e.target.value })} /></label>
-        <label>Maximum playback speed<select value={videoForm.max_playback_rate} onChange={(e) => setVideoForm({ ...videoForm, max_playback_rate: e.target.value })}><option value="1">1.0x (Strict real-time non-skippable)</option><option value="1.5">1.5x</option><option value="2">2.0x</option></select></label>
+        <label>Maximum playback speed<select value={videoForm.max_playback_rate} onChange={(e) => setVideoForm({ ...videoForm, max_playback_rate: e.target.value })}><option value="1">1.0x (Standard real-time)</option><option value="1.5">1.5x</option><option value="2">2.0x</option></select></label>
         <button className="primary-button" disabled={uploadVideo.isPending}>{uploadVideo.isPending ? 'Uploading orientation video…' : 'Upload & publish orientation video'}</button>
       </form>
       {videoMessage && <p role={uploadVideo.isError || saveVideoEdit.isError ? 'alert' : 'status'} className={`status ${uploadVideo.isError || saveVideoEdit.isError ? 'error' : ''}`}>{videoMessage}</p>}
