@@ -198,7 +198,7 @@ class EmployeeOnboardingService
             if (in_array($decision, ['correction_required', 'rejected'], true)) {
                 app(NotificationPublisher::class)->publish(
                     (int) $targetUser->id, 'onboarding.'.$decision, 'onboarding', 'employee', $employeeId,
-                    'Onboarding review update', 'HR reviewed your onboarding. Sign in to see the next steps.',
+                    'Onboarding review update', 'Your onboarding was reviewed. Sign in to see the requested next steps.',
                     'onboarding-'.$record->submission_version.'-'.$decision,
                 );
             }
