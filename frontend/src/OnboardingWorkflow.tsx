@@ -57,6 +57,14 @@ function errorText(error: unknown): string {
   return 'The request could not be completed. Check your connection and retry.';
 }
 
+function formatVideoClock(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(Number.isFinite(totalSeconds) ? totalSeconds : 0));
+  const seconds = String(safe % 60).padStart(2, '0');
+  const minutes = Math.floor(safe / 60) % 60;
+  const hours = Math.floor(safe / 3600);
+  return hours > 0 ? `${hours}:${String(minutes).padStart(2, '0')}:${seconds}` : `${minutes}:${seconds}`;
+}
+
 function CandidateOnboarding({ employeeId }: { employeeId: number }) {
   const query = useQuery({ queryKey: ['candidate-onboarding', employeeId], queryFn: () => loadCandidate(employeeId), staleTime: 0 });
   if (query.isPending) return <Panel title="Candidate onboarding"><p role="status">Loading your securely saved onboarding…</p></Panel>;
@@ -205,23 +213,25 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
   async function deliverVideoProgress(position: number, force = false) {
     const state = progressRef.current;
     const duration = snapshot.orientation.duration_seconds ?? 0;
-    const targetPos = force && duration > 0 && position >= duration - 0.5 ? duration : Math.floor(position);
+    const forceFinalPosition = force || (duration > 0 && position >= duration);
+    const targetPos = forceFinalPosition && duration > 0 && position >= duration - 0.5 ? duration : Math.floor(position);
     if (!state) return;
     if (state.sending) {
-      if (force) state.pendingForcePos = targetPos;
+      if (forceFinalPosition) state.pendingForcePos = targetPos;
       return;
     }
-    if (force && state.sequence > 1 && targetPos <= state.lastSent) return;
-    if (!force && targetPos - state.lastSent < 5) return;
+    if (forceFinalPosition && state.sequence > 1 && targetPos <= state.lastSent) return;
+    if (!forceFinalPosition && targetPos - state.lastSent < 5) return;
     const clampedStart = state.sequence === 1 && state.sessionId === null ? 0 : targetPos;
     const maxRate = snapshot.orientation.max_playback_rate || 1;
     const neededSec = Math.max(0, (clampedStart - state.lastSent) / maxRate);
     const elapsedSec = (Date.now() - state.lastSentMs) / 1000;
-    if (force && neededSec > elapsedSec) {
+    if (forceFinalPosition && neededSec > elapsedSec) {
+      state.sending = true;
       const waitMs = Math.ceil((neededSec - elapsedSec + 0.15) * 1000);
       await new Promise((resolve) => window.setTimeout(resolve, waitMs));
     }
-    state.sending = true;
+    if (!state.sending) state.sending = true;
     const eventId = crypto.randomUUID();
     try {
       const result = await saveJson<{ data: { session_id: string; next_event_sequence: number; position_seconds: number; completed?: boolean; completed_at_utc?: string | null } }>(
@@ -286,7 +296,7 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
       if (playerState === 1) {
         setYtPlaying(true);
         if (progressRef.current.sequence === 1) void deliverProgressRef.current(0, true);
-      } else if (playerState === 2 || playerState === 0) {
+      } else if (playerState === 2 || playerState === 0 || playerState === 3) {
         setYtPlaying(false);
         if (playerState === 0) {
           const endPos = snapshot.orientation.duration_seconds ?? 0;
@@ -318,7 +328,7 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
     const timer = window.setInterval(() => {
       const next = duration > 0 ? Math.min(duration, videoCurrentTime.current + 1) : videoCurrentTime.current + 1;
       videoCurrentTime.current = next;
-      void deliverProgressRef.current(next);
+      void deliverProgressRef.current(next, duration > 0 && next >= duration);
     }, 1000);
     return () => window.clearInterval(timer);
   }, [ytPlaying, section, snapshot.orientation.player_provider, snapshot.orientation.completed_at_utc, snapshot.orientation.duration_seconds]);
@@ -404,7 +414,7 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
     if (section === 2) return <Panel title="Step 3 · HR Policy Video">
       <p className="status">Watch the full HR policy walkthrough video from start to finish. Completed playback unlocks the next step.</p>
       {!snapshot.orientation.configured ? <p className="form-error" role="status">Orientation video is not configured yet. HR or Admin must upload a video on Policies before you can proceed.</p> : <>
-        <div className="onboarding-stage"><span>Verified watch progress</span><strong>{snapshot.orientation.duration_seconds ? `${formatDurationSeconds(snapshot.orientation.verified_position_seconds)} / ${formatDurationSeconds(snapshot.orientation.duration_seconds)}` : 'Unavailable'}</strong></div>
+        <div className="onboarding-stage"><span>Verified watch progress</span><strong>{snapshot.orientation.duration_seconds ? `${formatVideoClock(snapshot.orientation.verified_position_seconds)} / ${formatVideoClock(snapshot.orientation.duration_seconds)}` : 'Unavailable'}</strong></div>
         {snapshot.orientation.completed_at_utc ? <>
           <p className="success-notice">Orientation video completed at {formatTimestamp(snapshot.orientation.completed_at_utc)}. All onboarding details are now unlocked.</p>
           <button type="button" className="primary-button" onClick={() => setSection(3)}>Continue to Profile &amp; Onboarding Details</button>
