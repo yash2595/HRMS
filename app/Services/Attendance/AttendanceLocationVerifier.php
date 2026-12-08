@@ -103,6 +103,7 @@ class AttendanceLocationVerifier
         $matchedLocationId = null;
         $uncertainMatch = false;
 
+        $maximumAccuracy = (float) config('auth.location.max_accuracy_meters', 500);
         foreach ($locations as $approvedLocation) {
             $distance = $this->distanceMeters(
                 (float) $location['latitude'],
@@ -113,13 +114,13 @@ class AttendanceLocationVerifier
             $radius = (float) $approvedLocation->geofence_radius_meters;
             $accuracy = (float) $location['accuracy_meters'];
 
-            if ($distance + $accuracy <= $radius) {
+            if ($accuracy <= $maximumAccuracy && $distance <= $radius) {
                 $status = 'verified';
                 $matchedLocationId = (int) $approvedLocation->id;
                 break;
             }
 
-            if ($distance - $accuracy <= $radius) {
+            if ($distance <= $radius || $distance - $accuracy <= $radius) {
                 $uncertainMatch = true;
             }
         }

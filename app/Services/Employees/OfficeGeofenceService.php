@@ -66,7 +66,9 @@ class OfficeGeofenceService
         // Accuracy is independently capped above. Keep the configured radius as the distance boundary;
         // adding the accuracy estimate here would silently shrink that boundary for ordinary browsers.
         if ($distance > $radius) {
-            throw ValidationException::withMessages(['location' => 'The location cannot be verified inside the assigned office.']);
+            throw ValidationException::withMessages([
+                'location' => sprintf('The location cannot be verified inside the assigned office (measured %d m from %s; allowed radius %d m).', (int) round($distance), $office->name ?: 'office', $radius),
+            ]);
         }
 
         return ['office_id' => (int) $office->getKey(), 'distance_meters' => $distance, 'radius_meters' => $radius];

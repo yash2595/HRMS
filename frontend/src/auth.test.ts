@@ -37,7 +37,7 @@ describe('browser login location capture', () => {
     let update: PositionCallback | undefined;
     const capture = captureLoginLocation(source((success) => {
       update = success;
-      success(position(240));
+      success(position(750));
     }));
     update?.(position(42));
     await expect(capture).resolves.toMatchObject({ accuracy_meters: 42 });
@@ -45,8 +45,8 @@ describe('browser login location capture', () => {
 
   it('fails closed with the measured accuracy when no precise fix arrives', async () => {
     vi.useFakeTimers();
-    const capture = captureLoginLocation(source((success) => success(position(245))));
-    const result = expect(capture).rejects.toMatchObject({ reason: 'inaccurate', accuracyMeters: 245, constructor: LocationCaptureError });
+    const capture = captureLoginLocation(source((success) => success(position(650))));
+    const result = expect(capture).rejects.toMatchObject({ reason: 'inaccurate', accuracyMeters: 650, constructor: LocationCaptureError });
     await vi.advanceTimersByTimeAsync(45_000);
     await result;
   });

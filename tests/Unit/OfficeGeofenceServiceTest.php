@@ -76,7 +76,7 @@ class OfficeGeofenceServiceTest extends TestCase
         ];
 
         try {
-            $service->verifyAgainstOffice($office, array_replace($validLocation, ['accuracy_meters' => 101]));
+            $service->verifyAgainstOffice($office, array_replace($validLocation, ['accuracy_meters' => 501]));
             $this->fail('Location accuracy above the configured maximum must be rejected.');
         } catch (ValidationException $exception) {
             $this->assertArrayHasKey('location', $exception->errors());

@@ -2379,6 +2379,14 @@ class EmployeeDocumentStorageTest extends TestCase
         $this->postJson('/api/v1/employees/'.$employee->id.'/onboarding/review', [
             'decision' => 'approved',
         ])->assertForbidden();
+
+        $admin = $this->owner('Admin');
+        $this->authenticate($admin, 'Admin');
+        $this->getJson('/api/v1/onboarding/review-queue')->assertForbidden();
+        $this->getJson('/api/v1/employees/'.$employee->id.'/onboarding/review-details')->assertForbidden();
+        $this->postJson('/api/v1/employees/'.$employee->id.'/onboarding/review', [
+            'decision' => 'correction_required', 'notes' => 'Please correct the current address.',
+        ])->assertForbidden();
     }
 
     public function test_onboarding_review_details_are_scoped_and_exclude_salary_and_private_storage_fields(): void
@@ -2411,6 +2419,10 @@ class EmployeeDocumentStorageTest extends TestCase
         $this->authenticate($employee);
         $this->getJson('/api/v1/employees/'.$employee->id.'/onboarding/review-details')->assertForbidden();
         $this->getJson('/api/v1/onboarding/documents')->assertOk();
+
+        $admin = $this->owner('Admin');
+        $this->authenticate($admin, 'Admin');
+        $this->getJson('/api/v1/employees/'.$employee->id.'/onboarding/review-details')->assertForbidden();
     }
 
     public function test_onboarding_submission_notifies_authorized_hr_without_profile_details(): void
@@ -2421,6 +2433,7 @@ class EmployeeDocumentStorageTest extends TestCase
         $this->draft($employee);
         DB::table('employee_onboarding_records')->where('employee_id', $employee->id)->update(['status' => 'in_progress']);
         $hr = $this->owner('HR');
+        $admin = $this->owner('Admin');
         $this->authenticate($employee);
         $this->partialMock(EmployeeOnboardingService::class)
             ->shouldReceive('stage')->andReturn('ready_for_review');
@@ -2432,9 +2445,39 @@ class EmployeeDocumentStorageTest extends TestCase
             ->where('category', 'onboarding')->where('reference_type', 'employee')->where('reference_id', $employee->id)->first();
         $this->assertNotNull($notification);
         $payload = json_decode($notification->data, true, flags: JSON_THROW_ON_ERROR);
-        $this->assertSame('A submitted employee onboarding record is ready for HR review.', $payload['body']);
+        $this->assertSame('A submitted employee onboarding record is ready. Open HR workspace → Onboarding to review it.', $payload['body']);
         $this->assertSame('employees.provision', $payload['required_permission']);
         $this->assertStringNotContainsString('9876543210', $notification->data);
+
+        $this->assertSame(0, DB::table('notifications')->where('notifiable_id', $admin->user_id)
+            ->where('category', 'onboarding')->where('reference_type', 'employee')
+            ->where('reference_id', $employee->id)->count());
+
+        // Old releases sent submission alerts to Admin. They must not remain as dead-end notices.
+        $legacyId = (string) Str::uuid();
+        DB::table('notifications')->insert([
+            'id' => $legacyId, 'type' => 'workflow', 'notifiable_type' => User::class,
+            'notifiable_id' => $admin->user_id,
+            'data' => json_encode(['title' => 'Onboarding ready for review', 'body' => 'Legacy alert',
+                'event_key' => 'onboarding.submitted', 'required_permission' => 'employees.provision'], JSON_THROW_ON_ERROR),
+            'category' => 'onboarding', 'reference_type' => 'employee', 'reference_id' => $employee->id,
+            'channel' => 'in_app', 'delivery_status' => 'delivered', 'created_at' => now('UTC'), 'updated_at' => now('UTC'),
+        ]);
+        $invitationId = (string) Str::uuid();
+        DB::table('notifications')->insert([
+            'id' => $invitationId, 'type' => 'workflow', 'notifiable_type' => User::class,
+            'notifiable_id' => $admin->user_id,
+            'data' => json_encode(['title' => 'Invitation issued', 'body' => 'An invitation was issued.',
+                'event_key' => 'invitation.issued'], JSON_THROW_ON_ERROR),
+            'category' => 'onboarding', 'reference_type' => 'employee', 'reference_id' => $employee->id,
+            'channel' => 'in_app', 'delivery_status' => 'delivered', 'created_at' => now('UTC'), 'updated_at' => now('UTC'),
+        ]);
+        $this->authenticate($admin, 'Admin');
+        $adminNotifications = $this->getJson('/api/v1/notifications?per_page=50')->assertOk()->json('data');
+        $adminNotificationIds = array_column($adminNotifications, 'id');
+        $this->assertNotContains($legacyId, $adminNotificationIds);
+        $this->assertContains($invitationId, $adminNotificationIds);
+        $this->assertSame(1, $this->getJson('/api/v1/notifications/counts')->assertOk()->json('data.unread'));
     }
 
     private function assertRequirementStillBlocksOnboarding(Employee $employee): void

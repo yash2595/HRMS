@@ -168,7 +168,7 @@ class EmployeeOnboardingService
             $reviewer = User::query()->whereKey($actor->id)->lockForUpdate()->firstOrFail();
             $this->assertEligible($reviewer);
             Gate::forUser($reviewer)->authorize('provision', Employee::class);
-            abort_unless(in_array(app(WorkspaceContext::class)->activeRoleName($reviewer), ['HR', 'Admin'], true), 403);
+            abort_unless(app(WorkspaceContext::class)->activeRoleName($reviewer) === 'HR', 403);
             abort_if((int) $reviewer->employee?->id === $employeeId, 403);
             abort_unless(app(EmployeeScopedAuthorization::class)->containsEmployee(
                 $reviewer, 'employees.provision', $employeeId, ['organization']), 404);
@@ -210,7 +210,7 @@ class EmployeeOnboardingService
         $reviewer = User::query()->findOrFail($actor->id);
         $this->assertEligible($reviewer);
         Gate::forUser($reviewer)->authorize('provision', Employee::class);
-        abort_unless(in_array(app(WorkspaceContext::class)->activeRoleName($reviewer), ['HR', 'Admin'], true), 403);
+        abort_unless(app(WorkspaceContext::class)->activeRoleName($reviewer) === 'HR', 403);
         $employeeIds = app(EmployeeScopedAuthorization::class)
             ->employees($reviewer, 'employees.provision', ['organization'])->select('employees.id');
 
@@ -235,7 +235,7 @@ class EmployeeOnboardingService
         $reviewer = User::query()->with('employee')->findOrFail($actor->getKey());
         $this->assertEligible($reviewer);
         Gate::forUser($reviewer)->authorize('provision', Employee::class);
-        abort_unless(in_array(app(WorkspaceContext::class)->activeRoleName($reviewer), ['HR', 'Admin'], true), 403);
+        abort_unless(app(WorkspaceContext::class)->activeRoleName($reviewer) === 'HR', 403);
         abort_if((int) $reviewer->employee?->id === $employeeId, 403);
         abort_unless(app(EmployeeScopedAuthorization::class)->containsEmployee(
             $reviewer, 'employees.provision', $employeeId, ['organization'],
@@ -325,7 +325,7 @@ class EmployeeOnboardingService
         $reviewerIds = User::query()->where('users.account_status', 'active')->whereNull('users.deleted_at')
             ->where('users.id', '<>', $employeeUser->id)
             ->whereHas('roles', static fn ($roles) => $roles
-                ->whereIn('name', ['HR', 'Admin'])->where('guard_name', 'web')
+                ->where('name', 'HR')->where('guard_name', 'web')
                 ->whereHas('permissions', static fn ($permissions) => $permissions->where('name', 'employees.provision')))
             ->orderBy('users.id')->pluck('users.id');
         $publisher = app(NotificationPublisher::class);
@@ -334,7 +334,7 @@ class EmployeeOnboardingService
         foreach ($reviewerIds as $reviewerId) {
             $publisher->publish(
                 (int) $reviewerId, 'onboarding.submitted', 'onboarding', 'employee', $employeeId,
-                'Onboarding ready for review', 'A submitted employee onboarding record is ready for HR review.',
+                'Onboarding ready for review', 'A submitted employee onboarding record is ready. Open HR workspace → Onboarding to review it.',
                 $occurrence, 'employees.provision',
             );
         }
