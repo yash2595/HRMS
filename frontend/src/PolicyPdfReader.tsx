@@ -25,7 +25,8 @@ export function PolicyPdfReader({ blob, title, readCompleted, onReachedEnd }: Pr
           const container = pagesContainer;
           if (!container) return;
           const base = page.getViewport({ scale: 1 });
-          const scale = Math.min(1.5, Math.max(0.45, (container.clientWidth - 24) / base.width));
+          const availableWidth = Math.max(320, container.clientWidth - 36);
+          const scale = Math.min(1.35, Math.max(0.45, availableWidth / base.width));
           const viewport = page.getViewport({ scale: scale * Math.min(window.devicePixelRatio || 1, 2) });
           const canvas = document.createElement('canvas');
           canvas.width = Math.ceil(viewport.width);
@@ -59,6 +60,10 @@ export function PolicyPdfReader({ blob, title, readCompleted, onReachedEnd }: Pr
   }, [blob]);
 
   return <div className="policy-pdf-reader">
+    <div className="policy-pdf-toolbar">
+      <strong>{title}</strong>
+      <span>{pageCount > 0 ? `${pageCount} ${pageCount === 1 ? 'page' : 'pages'}` : 'Loading…'} · {readCompleted ? 'Ready for acceptance' : reachedEnd ? 'Saving progress…' : 'Scroll to last page'}</span>
+    </div>
     {pageCount === 0 && !error && <p role="status">Loading policy PDF…</p>}
     {error && <p className="form-error" role="alert">{error}</p>}
     <div className="policy-pdf-viewport" tabIndex={0} role="region" aria-label={`${title} PDF pages`}
