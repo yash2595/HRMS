@@ -1,17 +1,28 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buildEmploymentClassification, onboardingDashboardAllowed, onboardingPoliciesComplete,
-  onboardingSectionUnlocked, onboardingVideoComplete, parseYoutubePlaybackMessage, policyContentPath, unwrapPage, unwrapPolicies,
+  onboardingSectionUnlocked, onboardingVideoComplete, parseYoutubePlaybackMessage, policyContentPath, unwrapPage, unwrapPolicies, youtubePlayerUrl,
   type Orientation, type PolicyItem,
 } from './onboarding';
 
 afterEach(() => vi.unstubAllGlobals());
 
 describe('candidate onboarding contracts', () => {
+  it('normalizes the YouTube embed origin and widgetid to match the browser origin', () => {
+    expect(youtubePlayerUrl(
+      'https://www.youtube.com/embed/5F9Ys0z9i0Q?rel=0&controls=0&enablejsapi=1&origin=http%3A%2F%2Flocalhost',
+      'http://127.0.0.1:5173',
+      12,
+    )).toBe('https://www.youtube.com/embed/5F9Ys0z9i0Q?rel=0&controls=0&enablejsapi=1&origin=http%3A%2F%2F127.0.0.1%3A5173&widgetid=1&start=12');
+    expect(youtubePlayerUrl('https://www.youtube.com/embed/5F9Ys0z9i0Q?origin=http%3A%2F%2Flocalhost', '')).toBe('https://www.youtube.com/embed/5F9Ys0z9i0Q?enablejsapi=1&widgetid=1');
+  });
+
   it('keeps the YouTube ended state even when its event payload is numeric zero', () => {
     expect(parseYoutubePlaybackMessage('{"event":"onStateChange","info":0}')).toEqual({ playerState: 0, currentTime: undefined });
     expect(parseYoutubePlaybackMessage('{"event":"infoDelivery","info":{"playerState":0,"currentTime":28}}'))
       .toEqual({ playerState: 0, currentTime: 28 });
+    expect(parseYoutubePlaybackMessage('{"event":"infoDelivery","info":{"currentTime":9.5,"playbackRate":1.5}}'))
+      .toEqual({ playerState: undefined, currentTime: 9.5, playbackRate: 1.5 });
     expect(parseYoutubePlaybackMessage('{not json')).toBeNull();
   });
 

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, api } from './api';
 import { InvitationActivationCode } from './InvitationActivationCode';
@@ -8,9 +8,58 @@ import { cleanRecordFields, formatDateOnly, formatDurationSeconds, formatEnumTex
 import {
   apiBlob, buildEmploymentClassification, loadCandidate, loadReviewDetails, loadReviewQueue, onboardingPoliciesComplete,
   onboardingSections, onboardingSectionUnlocked, onboardingVideoComplete, openDocument, parseYoutubePlaybackMessage, policyContentPath,
-  provisionEmployee, reviewOnboarding, saveJson, uploadDocument,
+  provisionEmployee, reviewOnboarding, saveJson, uploadDocument, youtubePlayerUrl,
   type DocumentItem, type Orientation,
 } from './onboarding';
+
+type YoutubePlayerInstance = {
+  getCurrentTime?: () => number;
+  getPlayerState?: () => number;
+  getPlaybackRate?: () => number;
+  setPlaybackRate?: (rate: number) => void;
+};
+
+type WindowWithYoutubeApi = Window & {
+  YT?: {
+    Player?: new (
+      element: HTMLElement | string,
+      options: {
+        events?: {
+          onReady?: (event: { target: YoutubePlayerInstance }) => void;
+          onStateChange?: (event: { data: number; target: YoutubePlayerInstance }) => void;
+        };
+      },
+    ) => YoutubePlayerInstance;
+  };
+  onYouTubeIframeAPIReady?: () => void;
+};
+
+let youtubeApiPromise: Promise<NonNullable<WindowWithYoutubeApi['YT']> | null> | null = null;
+
+function ensureYoutubeIframeApi(): Promise<NonNullable<WindowWithYoutubeApi['YT']> | null> {
+  if (typeof window === 'undefined') return Promise.resolve(null);
+  const win = window as WindowWithYoutubeApi;
+  if (win.YT?.Player) return Promise.resolve(win.YT);
+  if (youtubeApiPromise) return youtubeApiPromise;
+  youtubeApiPromise = new Promise((resolve) => {
+    const finish = () => resolve(win.YT?.Player ? win.YT : null);
+    const previousReady = win.onYouTubeIframeAPIReady;
+    win.onYouTubeIframeAPIReady = () => {
+      previousReady?.();
+      finish();
+    };
+    const existing = document.querySelector<HTMLScriptElement>('script[src="https://www.youtube.com/iframe_api"]');
+    if (!existing) {
+      const script = document.createElement('script');
+      script.src = 'https://www.youtube.com/iframe_api';
+      script.async = true;
+      script.onerror = () => resolve(null);
+      document.head.appendChild(script);
+    }
+    window.setTimeout(finish, 4000);
+  });
+  return youtubeApiPromise;
+}
 
 type Props = { role: string; employeeId: number | null };
 type RecordValue = Record<string, string>;
@@ -116,19 +165,72 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
   const [videoFinalizing, setVideoFinalizing] = useState(false);
   const [videoPlaying, setVideoPlaying] = useState(false);
   const [videoMuted, setVideoMuted] = useState(false);
+  const [watchedSeconds, setWatchedSeconds] = useState(snapshot.orientation.verified_position_seconds ?? 0);
   const videoCurrentTime = useRef(snapshot.orientation.position_seconds ?? 0);
+  const lastYtTimeUpdateMs = useRef(0);
   const videoRef = useRef<HTMLVideoElement>(null);
   const youtubeRef = useRef<HTMLIFrameElement>(null);
+  const ytPlayerRef = useRef<YoutubePlayerInstance | null>(null);
+  const ytBoundIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const ytStartRef = useRef<{ version: string | null; seconds: number }>({
+    version: snapshot.orientation.content_version,
+    seconds: Math.floor(snapshot.orientation.verified_position_seconds ?? 0),
+  });
+  if (ytStartRef.current.version !== snapshot.orientation.content_version) {
+    ytStartRef.current = {
+      version: snapshot.orientation.content_version,
+      seconds: Math.floor(snapshot.orientation.verified_position_seconds ?? 0),
+    };
+  }
+  const youtubeEmbedSrc = useMemo(() => {
+    if (!snapshot.orientation.content_url || snapshot.orientation.player_provider !== 'youtube') return '';
+    const duration = snapshot.orientation.duration_seconds ?? 0;
+    const resumeAt = duration > 0 && ytStartRef.current.seconds < duration ? ytStartRef.current.seconds : 0;
+    return youtubePlayerUrl(snapshot.orientation.content_url, window.location.origin, resumeAt);
+  }, [snapshot.orientation.content_url, snapshot.orientation.content_version, snapshot.orientation.player_provider, snapshot.orientation.duration_seconds]);
   const [ytPlaying, setYtPlaying] = useState(false);
   const deliverProgressRef = useRef<(position: number, force?: boolean) => Promise<void>>(async () => {});
-  const progressRef = useRef<{ sessionId: string | null; sequence: number; lastSent: number; lastSentMs: number; sending: boolean; pendingForcePos: number | null }>(
-    { sessionId: snapshot.orientation.playback_session_id ?? null, sequence: snapshot.orientation.next_event_sequence ?? 1,
-      lastSent: snapshot.orientation.position_seconds ?? 0, lastSentMs: 0, sending: false, pendingForcePos: null },
-  );
+  const progressRef = useRef<{
+    contentVersion: string | null; sessionId: string | null; sequence: number;
+    lastSent: number; lastSentMs: number; sending: boolean; pendingForcePos: number | null;
+  }>({
+    contentVersion: snapshot.orientation.content_version,
+    sessionId: snapshot.orientation.playback_session_id ?? null,
+    sequence: snapshot.orientation.next_event_sequence ?? 1,
+    lastSent: snapshot.orientation.position_seconds ?? 0,
+    lastSentMs: Date.now(),
+    sending: false,
+    pendingForcePos: null,
+  });
 
   useEffect(() => {
-    progressRef.current = { sessionId: snapshot.orientation.playback_session_id ?? null,
-      sequence: snapshot.orientation.next_event_sequence ?? 1, lastSent: snapshot.orientation.position_seconds ?? 0, lastSentMs: Date.now(), sending: false, pendingForcePos: null };
+    const serverSeq = snapshot.orientation.next_event_sequence ?? 1;
+    const serverVerified = snapshot.orientation.verified_position_seconds ?? 0;
+    const current = progressRef.current;
+    if (current.contentVersion !== snapshot.orientation.content_version) {
+      progressRef.current = {
+        contentVersion: snapshot.orientation.content_version,
+        sessionId: snapshot.orientation.playback_session_id ?? null,
+        sequence: serverSeq,
+        lastSent: snapshot.orientation.position_seconds ?? 0,
+        lastSentMs: Date.now(),
+        sending: false,
+        pendingForcePos: null,
+      };
+      videoCurrentTime.current = snapshot.orientation.position_seconds ?? 0;
+      setWatchedSeconds(serverVerified);
+      setYtPlaying(false);
+      setVideoPlaying(false);
+      setVideoFinalizing(false);
+      return;
+    }
+    setWatchedSeconds((prev) => Math.max(prev, serverVerified));
+    if (!current.sending && serverSeq > current.sequence) {
+      current.sessionId = snapshot.orientation.playback_session_id ?? null;
+      current.sequence = serverSeq;
+      current.lastSent = snapshot.orientation.position_seconds ?? 0;
+      current.lastSentMs = Date.now();
+    }
   }, [snapshot.orientation]);
 
   const policyKey = snapshot.policies.map((p) => `${p.id}:${p.sha256}`).join('|');
@@ -215,7 +317,7 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
     const state = progressRef.current;
     const duration = snapshot.orientation.duration_seconds ?? 0;
     const forceFinalPosition = force || (duration > 0 && position >= duration);
-    const targetPos = forceFinalPosition && duration > 0 && position >= duration - 0.5 ? duration : Math.floor(position);
+    let targetPos = forceFinalPosition && duration > 0 && position >= duration - 0.5 ? duration : Math.floor(position);
     if (forceFinalPosition && duration > 0 && targetPos === duration) setVideoFinalizing(true);
     if (!state) return;
     if (state.sending) {
@@ -223,34 +325,53 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
       return;
     }
     if (forceFinalPosition && state.sequence > 1 && targetPos <= state.lastSent) return;
-    if (!forceFinalPosition && targetPos - state.lastSent < 5) return;
-    const clampedStart = state.sequence === 1 && state.sessionId === null ? 0 : targetPos;
     const maxRate = snapshot.orientation.max_playback_rate || 1;
+    const elapsedSec = state.lastSentMs > 0 ? (Date.now() - state.lastSentMs) / 1000 : 0;
+    if (!forceFinalPosition) {
+      // Server validates elapsed integer seconds via Carbon diffInSeconds; leave a 0.35s cushion so boundary heartbeats do not trip 422.
+      const serverAllowedPos = state.lastSent + Math.floor(Math.max(0, elapsedSec - 0.35) * maxRate);
+      targetPos = Math.min(targetPos, serverAllowedPos);
+      if (targetPos - state.lastSent < 2) return;
+    }
+    const clampedStart = state.sequence === 1 && state.sessionId === null ? 0 : targetPos;
     const neededSec = Math.max(0, (clampedStart - state.lastSent) / maxRate);
-    const elapsedSec = (Date.now() - state.lastSentMs) / 1000;
-    if (forceFinalPosition && neededSec > elapsedSec) {
+    if (forceFinalPosition && neededSec > elapsedSec - 0.35) {
       state.sending = true;
-      const waitMs = Math.ceil((neededSec - elapsedSec + 0.15) * 1000);
+      const waitMs = Math.ceil((neededSec - elapsedSec + 0.4) * 1000);
       await new Promise((resolve) => window.setTimeout(resolve, waitMs));
     }
     if (!state.sending) state.sending = true;
     const eventId = crypto.randomUUID();
     try {
-      const result = await saveJson<{ data: { session_id: string; next_event_sequence: number; position_seconds: number; completed?: boolean; completed_at_utc?: string | null } }>(
+      const result = await saveJson<{ data: { session_id: string; next_event_sequence: number; position_seconds: number; verified_position_seconds?: number; completed?: boolean; completed_at_utc?: string | null } }>(
         '/api/v1/onboarding/orientation/progress', 'POST', {
           position_seconds: clampedStart, session_id: state.sessionId, event_id: eventId, sequence: state.sequence,
         },
       );
       const saved = result.data;
-      state.sessionId = saved.session_id; state.sequence = saved.next_event_sequence;
-      state.lastSent = saved.position_seconds; state.lastSentMs = Date.now();
+      state.sessionId = saved.session_id;
+      state.sequence = saved.next_event_sequence;
+      state.lastSent = saved.position_seconds;
+      state.lastSentMs = Date.now();
+      const verifiedPos = saved.verified_position_seconds ?? saved.position_seconds;
+      setWatchedSeconds((prev) => Math.max(prev, verifiedPos));
       setVideoError('');
-      await client.refetchQueries({ queryKey: ['candidate-onboarding', employeeId] });
+      client.setQueryData<Awaited<ReturnType<typeof loadCandidate>>>(['candidate-onboarding', employeeId], (current) => current
+        ? {
+            ...current,
+            orientation: {
+              ...current.orientation,
+              playback_session_id: saved.session_id,
+              next_event_sequence: saved.next_event_sequence,
+              position_seconds: saved.position_seconds,
+              verified_position_seconds: Math.max(current.orientation.verified_position_seconds ?? 0, verifiedPos),
+              completed_at_utc: saved.completed_at_utc ?? current.orientation.completed_at_utc,
+            },
+          }
+        : current);
       if (saved.completed && saved.completed_at_utc) {
         setVideoFinalizing(false);
-        client.setQueryData<Awaited<ReturnType<typeof loadCandidate>>>(['candidate-onboarding', employeeId], (current) => current
-          ? { ...current, orientation: { ...current.orientation, completed_at_utc: saved.completed_at_utc ?? null } }
-          : current);
+        await client.invalidateQueries({ queryKey: ['candidate-onboarding', employeeId] });
         setNotice('Orientation video completed. You can now proceed to your profile and dashboard onboarding steps.');
       }
     } catch (failure) {
@@ -275,63 +396,133 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
     if (section !== 2 || snapshot.orientation.player_provider !== 'youtube' || snapshot.orientation.completed_at_utc) {
       return;
     }
+    let disposed = false;
+    let receivedEvent = false;
+    const duration = snapshot.orientation.duration_seconds ?? 0;
+    const maxRate = snapshot.orientation.max_playback_rate || 1;
+    const sendCommand = (func: string, args: unknown[]) => {
+      try {
+        youtubeRef.current?.contentWindow?.postMessage(JSON.stringify({ event: 'command', func, args, id: 1, channel: 'widget' }), '*');
+      } catch {
+        // Ignore cross-origin timing errors while frame mounts.
+      }
+    };
     const subscribeYoutube = () => {
       try {
         youtubeRef.current?.contentWindow?.postMessage(JSON.stringify({ event: 'listening', id: 1, channel: 'widget' }), '*');
+        sendCommand('addEventListener', ['onStateChange']);
+        sendCommand('addEventListener', ['onPlaybackRateChange']);
       } catch {
         // Ignore cross-origin frame timing errors before load.
       }
     };
-    let receivedEvent = false;
-    const handshakeTimer = window.setInterval(() => {
-      if (!receivedEvent) subscribeYoutube();
-    }, 1000);
-    const onMessage = (event: MessageEvent) => {
-      if (!/^https:\/\/(www\.)?youtube(-nocookie)?\.com$/i.test(event.origin) || typeof event.data !== 'string') return;
-      const payload = parseYoutubePlaybackMessage(event.data);
-      if (!payload) return;
+    const applyPlaybackUpdate = (playerState?: number, currentTime?: number, playbackRate?: number) => {
+      if (disposed) return;
       receivedEvent = true;
-      const { playerState, currentTime } = payload;
+      if (typeof playbackRate === 'number' && playbackRate > maxRate) {
+        sendCommand('setPlaybackRate', [maxRate]);
+        ytPlayerRef.current?.setPlaybackRate?.(maxRate);
+      }
       if (playerState === 1) {
         setYtPlaying(true);
         if (progressRef.current.sequence === 1) void deliverProgressRef.current(0, true);
       } else if (playerState === 2 || playerState === 0 || playerState === 3) {
         setYtPlaying(false);
-        if (playerState === 0) {
-          const endPos = snapshot.orientation.duration_seconds ?? 0;
-          if (endPos > 0) {
-            setVideoFinalizing(true);
-            videoCurrentTime.current = endPos;
-            void deliverProgressRef.current(endPos, true);
-          }
+        if (playerState === 0 && duration > 0) {
+          setVideoFinalizing(true);
+          videoCurrentTime.current = duration;
+          setWatchedSeconds((prev) => Math.max(prev, duration));
+          void deliverProgressRef.current(duration, true);
         }
       }
-      if (typeof currentTime === 'number' && Number.isFinite(currentTime)) {
-        const duration = snapshot.orientation.duration_seconds ?? currentTime;
-        const clamped = Math.min(duration, Math.max(0, currentTime));
+      if (typeof currentTime === 'number' && Number.isFinite(currentTime) && currentTime >= 0) {
+        const clamped = duration > 0 ? Math.min(duration, Math.max(0, currentTime)) : Math.max(0, currentTime);
+        lastYtTimeUpdateMs.current = Date.now();
         videoCurrentTime.current = Math.max(videoCurrentTime.current, clamped);
-        if (duration > 0 && clamped >= duration - 1) void deliverProgressRef.current(duration, true);
-        else void deliverProgressRef.current(clamped);
+        setWatchedSeconds((prev) => Math.max(prev, Math.floor(videoCurrentTime.current)));
+        if (progressRef.current.sequence === 1 && currentTime > 0) {
+          void deliverProgressRef.current(0, true);
+        } else if (duration > 0 && clamped >= duration - 1) {
+          void deliverProgressRef.current(duration, true);
+        } else {
+          void deliverProgressRef.current(clamped);
+        }
       }
+    };
+    const handshakeTimer = window.setInterval(() => {
+      if (!receivedEvent) subscribeYoutube();
+    }, 800);
+    const onMessage = (event: MessageEvent) => {
+      if (!/^https:\/\/(www\.)?youtube(-nocookie)?\.com$/i.test(event.origin) || typeof event.data !== 'string') return;
+      const payload = parseYoutubePlaybackMessage(event.data);
+      if (!payload) return;
+      applyPlaybackUpdate(payload.playerState, payload.currentTime, payload.playbackRate);
     };
     window.addEventListener('message', onMessage);
     subscribeYoutube();
+    void ensureYoutubeIframeApi().then((YT) => {
+      if (disposed || !YT?.Player || !youtubeRef.current || ytBoundIframeRef.current === youtubeRef.current) return;
+      try {
+        ytBoundIframeRef.current = youtubeRef.current;
+        ytPlayerRef.current = new YT.Player(youtubeRef.current, {
+          events: {
+            onReady: (event) => {
+              receivedEvent = true;
+              const rate = event.target.getPlaybackRate?.();
+              if (typeof rate === 'number' && rate > maxRate) event.target.setPlaybackRate?.(maxRate);
+            },
+            onStateChange: (event) => {
+              const cur = event.target.getCurrentTime?.();
+              const rate = event.target.getPlaybackRate?.();
+              applyPlaybackUpdate(event.data, typeof cur === 'number' ? cur : undefined, typeof rate === 'number' ? rate : undefined);
+            },
+          },
+        });
+      } catch {
+        ytBoundIframeRef.current = null;
+      }
+    });
     return () => {
+      disposed = true;
+      ytPlayerRef.current = null;
+      ytBoundIframeRef.current = null;
+      setYtPlaying(false);
       window.clearInterval(handshakeTimer);
       window.removeEventListener('message', onMessage);
     };
-  }, [section, snapshot.orientation.player_provider, snapshot.orientation.completed_at_utc, snapshot.orientation.duration_seconds]);
+  }, [section, snapshot.orientation.player_provider, snapshot.orientation.completed_at_utc, snapshot.orientation.duration_seconds, snapshot.orientation.max_playback_rate, youtubeEmbedSrc]);
 
   useEffect(() => {
     if (!ytPlaying || section !== 2 || snapshot.orientation.player_provider !== 'youtube' || snapshot.orientation.completed_at_utc) return;
     const duration = snapshot.orientation.duration_seconds ?? 0;
+    const maxRate = snapshot.orientation.max_playback_rate || 1;
     const timer = window.setInterval(() => {
-      const next = duration > 0 ? Math.min(duration, videoCurrentTime.current + 1) : videoCurrentTime.current + 1;
+      const playerTime = ytPlayerRef.current?.getCurrentTime?.();
+      const playerState = ytPlayerRef.current?.getPlayerState?.();
+      if (typeof playerState === 'number' && (playerState === 2 || playerState === 0 || playerState === 3)) {
+        setYtPlaying(false);
+        if (playerState === 0 && duration > 0) {
+          setVideoFinalizing(true);
+          videoCurrentTime.current = duration;
+          setWatchedSeconds((prev) => Math.max(prev, duration));
+          void deliverProgressRef.current(duration, true);
+        }
+        return;
+      }
+      let next = videoCurrentTime.current;
+      if (typeof playerTime === 'number' && Number.isFinite(playerTime) && playerTime > 0) {
+        lastYtTimeUpdateMs.current = Date.now();
+        next = Math.max(next, duration > 0 ? Math.min(duration, playerTime) : playerTime);
+      } else if (Date.now() - lastYtTimeUpdateMs.current >= 900) {
+        const rate = Math.min(maxRate, ytPlayerRef.current?.getPlaybackRate?.() ?? 1);
+        next = duration > 0 ? Math.min(duration, next + Math.max(1, rate)) : next + Math.max(1, rate);
+      }
       videoCurrentTime.current = next;
+      setWatchedSeconds((prev) => Math.max(prev, Math.floor(next)));
       void deliverProgressRef.current(next, duration > 0 && next >= duration);
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [ytPlaying, section, snapshot.orientation.player_provider, snapshot.orientation.completed_at_utc, snapshot.orientation.duration_seconds]);
+  }, [ytPlaying, section, snapshot.orientation.player_provider, snapshot.orientation.completed_at_utc, snapshot.orientation.duration_seconds, snapshot.orientation.max_playback_rate]);
 
   async function loadOrientationVideo(orientation: Orientation) {
     setVideoError('');
@@ -411,18 +602,27 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
     </Panel>;
     }
 
-    if (section === 2) return <Panel title="Step 3 · HR Policy Video">
+    if (section === 2) {
+      const duration = snapshot.orientation.duration_seconds ?? 0;
+      const displayedWatched = duration > 0 ? Math.min(duration, Math.max(watchedSeconds, snapshot.orientation.verified_position_seconds ?? 0)) : Math.max(watchedSeconds, snapshot.orientation.verified_position_seconds ?? 0);
+      const watchedPercent = duration > 0 ? Math.min(100, Math.round((displayedWatched / duration) * 100)) : 0;
+      return <Panel title="Step 3 · HR Policy Video">
       <p className="status">Watch the full HR policy walkthrough video from start to finish. Completed playback unlocks the next step.</p>
       {!snapshot.orientation.configured ? <p className="form-error" role="status">Orientation video is not configured yet. HR or Admin must upload a video on Policies before you can proceed.</p> : <>
-        <div className="onboarding-stage"><span>Verified watch progress</span><strong>{snapshot.orientation.duration_seconds ? `${formatVideoClock(snapshot.orientation.verified_position_seconds)} / ${formatVideoClock(snapshot.orientation.duration_seconds)}` : 'Unavailable'}</strong></div>
+        <div className="onboarding-stage">
+          <span>Verified watch progress</span>
+          <strong>{duration ? `${formatVideoClock(displayedWatched)} / ${formatVideoClock(duration)} (${watchedPercent}%)` : 'Unavailable'}</strong>
+          {duration > 0 && <progress max={duration} value={displayedWatched} style={{ width: '100%', height: 8, marginTop: 8 }} />}
+        </div>
         {snapshot.orientation.completed_at_utc ? <>
           <p className="success-notice">Orientation video completed at {formatTimestamp(snapshot.orientation.completed_at_utc)}. All onboarding details are now unlocked.</p>
           <button type="button" className="primary-button" onClick={() => setSection(3)}>Continue to Profile &amp; Onboarding Details</button>
-        </> : snapshot.orientation.player_provider === 'youtube' && snapshot.orientation.content_url ? <>
-          <iframe ref={youtubeRef} title="HR Orientation Video" src={snapshot.orientation.content_url} allow="autoplay; encrypted-media" style={{ width: '100%', height: 420, border: 0, borderRadius: 12 }}
+        </> : snapshot.orientation.player_provider === 'youtube' && youtubeEmbedSrc ? <>
+          <iframe id="onboarding-youtube-player" ref={youtubeRef} title="HR Orientation Video" src={youtubeEmbedSrc} allow="autoplay; encrypted-media" style={{ width: '100%', height: 420, border: 0, borderRadius: 12 }}
             onLoad={() => {
               try {
                 youtubeRef.current?.contentWindow?.postMessage(JSON.stringify({ event: 'listening', id: 1, channel: 'widget' }), '*');
+                youtubeRef.current?.contentWindow?.postMessage(JSON.stringify({ event: 'command', func: 'addEventListener', args: ['onStateChange'], id: 1, channel: 'widget' }), '*');
               } catch {
                 // Ignore cross-origin frame timing errors.
               }
@@ -455,11 +655,17 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
               onTimeUpdate={(event) => {
                 const cur = event.currentTarget.currentTime;
                 videoCurrentTime.current = cur;
+                if (!event.currentTarget.paused) {
+                  const bounded = Math.max(snapshot.orientation.verified_position_seconds || 0, progressRef.current.lastSent || 0) + 5;
+                  setWatchedSeconds((prev) => Math.max(prev, Math.floor(Math.min(cur, bounded))));
+                }
                 void deliverVideoProgress(cur);
               }}
               onEnded={(event) => {
                 setVideoPlaying(false);
-                videoCurrentTime.current = snapshot.orientation.duration_seconds ?? event.currentTarget.duration;
+                const endPos = snapshot.orientation.duration_seconds ?? event.currentTarget.duration;
+                videoCurrentTime.current = endPos;
+                setWatchedSeconds((prev) => Math.max(prev, Math.floor(endPos)));
                 void deliverVideoProgress(snapshot.orientation.duration_seconds ?? event.currentTarget.currentTime, true);
               }}
             />
@@ -475,8 +681,8 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
                 el.muted = !el.muted;
                 setVideoMuted(el.muted);
               }}>{videoMuted ? 'Unmute' : 'Mute'}</button>
-              <progress max={snapshot.orientation.duration_seconds || 100} value={Math.min(snapshot.orientation.duration_seconds || 100, snapshot.orientation.verified_position_seconds)} style={{ flex: 1, height: 12 }} />
-              <span>{snapshot.orientation.duration_seconds ? `${Math.min(100, Math.round((snapshot.orientation.verified_position_seconds / snapshot.orientation.duration_seconds) * 100))}%` : ''}</span>
+              <progress max={duration || 100} value={displayedWatched} style={{ flex: 1, height: 12 }} />
+              <span>{duration ? `${watchedPercent}%` : ''}</span>
             </div>
           </div>}
         </>}
@@ -484,6 +690,7 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
         {videoFinalizing && !snapshot.orientation.completed_at_utc && <p role="status" className="status">Video finished. Confirming the complete watch time with the server…</p>}
       </>}
     </Panel>;
+    }
 
     if (section === 3) return <Panel title="Personal information and profile photo"><p className="onboarding-required-hint">Fields marked with <span className="required-star">*</span> are required.</p><form className="onboarding-form" onSubmit={(event: FormEvent) => { event.preventDefault(); void perform('Personal details saved.', () => saveJson('/api/v1/onboarding/personal-information', 'PATCH', personal), true, () => setPersonalDraft(null)); }}>
       <Field label="Full name" value={personal.full_name ?? ''} onChange={updateField.bind(null, 'full_name')} required maxLength={160} />

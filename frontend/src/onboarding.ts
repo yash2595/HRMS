@@ -75,7 +75,34 @@ export function onboardingVideoComplete(orientation: Orientation): boolean {
   return Boolean(orientation.configured && orientation.completed_at_utc);
 }
 
-export function parseYoutubePlaybackMessage(raw: string): { playerState?: number; currentTime?: number } | null {
+export function youtubePlayerUrl(
+  contentUrl: string,
+  origin = typeof window !== 'undefined' ? window.location.origin : '',
+  startSeconds = 0,
+): string {
+  try {
+    const url = new URL(contentUrl);
+    if (!/^https:\/\/(www\.)?youtube(-nocookie)?\.com$/i.test(url.origin)) return contentUrl;
+    url.searchParams.set('enablejsapi', '1');
+    if (/^https?:\/\//i.test(origin)) {
+      url.searchParams.set('origin', origin);
+    } else {
+      url.searchParams.delete('origin');
+    }
+    if (!url.searchParams.has('widgetid')) {
+      url.searchParams.set('widgetid', '1');
+    }
+    const safeStart = Math.max(0, Math.floor(Number.isFinite(startSeconds) ? startSeconds : 0));
+    if (safeStart > 0 && !url.searchParams.has('start')) {
+      url.searchParams.set('start', String(safeStart));
+    }
+    return url.toString();
+  } catch {
+    return contentUrl;
+  }
+}
+
+export function parseYoutubePlaybackMessage(raw: string): { playerState?: number; currentTime?: number; playbackRate?: number } | null {
   let payload: unknown;
   try {
     payload = JSON.parse(raw) as unknown;
@@ -95,8 +122,15 @@ export function parseYoutubePlaybackMessage(raw: string): { playerState?: number
   const currentTime = typeof infoObject?.currentTime === 'number' && Number.isFinite(infoObject.currentTime)
     ? infoObject.currentTime
     : undefined;
-  if (playerState === undefined && currentTime === undefined) return null;
-  return { playerState, currentTime };
+  const playbackRate = typeof infoObject?.playbackRate === 'number' && Number.isFinite(infoObject.playbackRate)
+    ? infoObject.playbackRate
+    : undefined;
+  if (playerState === undefined && currentTime === undefined && playbackRate === undefined) return null;
+  return {
+    playerState,
+    currentTime,
+    ...(playbackRate !== undefined ? { playbackRate } : {}),
+  };
 }
 
 export function onboardingSectionUnlocked(
