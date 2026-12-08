@@ -35,6 +35,7 @@ type ProjectDashboardPayload = {
 type MeetingsPayload = { data?: { title?: string; starts_at_utc?: string; ends_at_utc?: string; status?: string }[] };
 type NotificationsPayload = { data?: { id?: string | number; title?: string; message?: string; body?: string; data?: Record<string, unknown>; created_at?: string; read_at?: string | null }[] };
 type TaskTimerPayload = { data?: { id?: number; project_id?: number; project_task_id?: number; started_at_utc?: string; ended_at_utc?: string | null } | null };
+type DailyActivityPayload = { data?: Record<string, unknown> };
 
 const istDate = (offsetDays = 0) => {
   const d = new Date();
@@ -73,7 +74,7 @@ export function EmployeeWorkspaceDashboard({
 
   const [workModeChoice, setWorkModeChoice] = useState<'office' | 'remote'>(() => (officeId ? 'office' : 'remote'));
   const effectiveWorkMode: 'office' | 'remote' = workModeChoice === 'office' && !officeId ? 'remote' : workModeChoice;
-  const [activityMode, setActivityMode] = useState<'SYSTEM_WORK' | 'NON_SYSTEM_WORK'>('SYSTEM_WORK');
+  const [activityModeOverride, setActivityModeOverride] = useState<'SYSTEM_WORK' | 'NON_SYSTEM_WORK' | null>(null);
   const [queueTab, setQueueTab] = useState<'meetings' | 'tasks'>('meetings');
   const [summaryDraft, setSummaryDraft] = useState<string | null>(null);
   const [summaryVersionOverride, setSummaryVersionOverride] = useState<number | null>(null);
@@ -92,7 +93,12 @@ export function EmployeeWorkspaceDashboard({
     queryKey: ['employee-dashboard-days', weekFrom, todayStr],
     queryFn: () => api<{ data?: unknown }>(`/api/v1/attendance/me/days?from=${weekFrom}&to=${todayStr}&per_page=31`),
     staleTime: 60_000,
-    refetchInterval: 120_000,
+    refetchInterval: (query) => {
+      const response = query.state.data as { data?: unknown } | undefined;
+      const today = attendanceDaysFromResponse(response?.data).find((day) => day.work_date === todayStr);
+      const hasOpenSession = today?.sessions.some((session) => session.check_in_at_utc !== null && session.check_out_at_utc === null) ?? false;
+      return hasOpenSession ? 30_000 : 120_000;
+    },
     refetchIntervalInBackground: false,
   });
 
@@ -122,19 +128,11 @@ export function EmployeeWorkspaceDashboard({
     staleTime: 60_000,
   });
 
-  const presenceQuery = useQuery({
-    queryKey: ['employee-dashboard-desktop-presence', userId, workspaceId],
-    queryFn: () => api<{ data?: { device_name?: string; connection_state?: string; work_state?: string; today_active_seconds?: number; today_idle_seconds?: number; today_productivity_percent?: number | null; last_heartbeat_at_utc?: string | null }[] }>('/api/v1/desktop/presence?per_page=5'),
-    staleTime: 60_000,
-    retry: false,
-  });
-
   const sections = dashboardQuery.data?.data?.sections ?? {};
   const profile = asRecord(isSectionAvailable(sections.profile) ? sections.profile?.data : null);
   const attendanceToday = asRecord(isSectionAvailable(sections.attendance_today) ? sections.attendance_today?.data : null);
   const workState = asRecord(isSectionAvailable(sections.current_work_state) ? sections.current_work_state?.data : null);
   const breakSummary = asRecord(isSectionAvailable(sections.break_summary) ? sections.break_summary?.data : null);
-  const activitySummary = asRecord(isSectionAvailable(sections.activity_summary) ? sections.activity_summary?.data : null);
   const taskTimeDay = asRecord(isSectionAvailable(sections.task_time_day) ? sections.task_time_day?.data : null);
   const tcrData = asRecord(isSectionAvailable(sections.tcr) ? sections.tcr?.data : null);
   const pendingReqData = asRecord(isSectionAvailable(sections.pending_requests) ? sections.pending_requests?.data : null);
@@ -150,6 +148,40 @@ export function EmployeeWorkspaceDashboard({
     () => activeSession?.breaks.find((b) => b.ended_at_utc === null) ?? null,
     [activeSession],
   );
+
+  const dailyActivityQuery = useQuery({
+    queryKey: ['employee-daily-activity', userId, todayStr],
+    queryFn: () => api<DailyActivityPayload>(`/api/v1/attendance/me/days/${todayStr}/work-mode-summary`),
+    staleTime: 20_000,
+    refetchInterval: activeSession ? 30_000 : 120_000,
+    refetchIntervalInBackground: false,
+    retry: false,
+  });
+
+  const presenceQuery = useQuery({
+    queryKey: ['employee-dashboard-desktop-presence', userId, workspaceId],
+    queryFn: () => api<{ data?: { device_name?: string; connection_state?: string; work_state?: string; today_active_seconds?: number; today_idle_seconds?: number; today_productivity_percent?: number | null; last_heartbeat_at_utc?: string | null }[] }>('/api/v1/desktop/presence?per_page=5'),
+    staleTime: 30_000,
+    refetchInterval: activeSession ? 60_000 : false,
+    refetchIntervalInBackground: false,
+    retry: false,
+  });
+
+  const currentWorkModeQuery = useQuery({
+    queryKey: ['employee-current-work-mode', activeSession?.id ?? null],
+    enabled: Boolean(activeSession?.id),
+    queryFn: () => api<{ data?: { mode?: 'SYSTEM_WORK' | 'NON_SYSTEM_WORK' } | null }>(`/api/v1/attendance/work-sessions/${activeSession!.id}/work-mode`),
+    staleTime: 15_000,
+    refetchInterval: activeSession ? 30_000 : false,
+    refetchIntervalInBackground: false,
+    retry: false,
+  });
+  const activityMode = activityModeOverride ?? currentWorkModeQuery.data?.data?.mode ?? 'SYSTEM_WORK';
+
+  const freshActivitySummary = asRecord(dailyActivityQuery.data?.data);
+  const activitySummary = freshActivitySummary.work_date === todayStr
+    ? freshActivitySummary
+    : asRecord(isSectionAvailable(sections.activity_summary) ? sections.activity_summary?.data : null);
 
   const workSummaryQuery = useQuery({
     queryKey: ['employee-work-summary-draft', latestSession?.id ?? null],
@@ -178,7 +210,6 @@ export function EmployeeWorkspaceDashboard({
 
   useEffect(() => {
     if (!isWorkdayTimerRunning) return;
-    setNowMs(Date.now());
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
   }, [isWorkdayTimerRunning, activeSession?.id]);
@@ -231,6 +262,9 @@ export function EmployeeWorkspaceDashboard({
       dashboardQuery.refetch(),
       daysQuery.refetch(),
       timerQuery.refetch(),
+      dailyActivityQuery.refetch(),
+      presenceQuery.refetch(),
+      activeSession ? currentWorkModeQuery.refetch() : Promise.resolve(null),
     ]);
     await queryClient.invalidateQueries({ queryKey: ['employee-attendance-option-days'] }).catch(() => undefined);
     const attendanceResult = results[1];
@@ -249,7 +283,7 @@ export function EmployeeWorkspaceDashboard({
     mutationFn: async (kind: 'checkin' | 'checkout' | 'break-start' | 'break-end') => {
       if (kind === 'checkin') {
         const loc = await getGeoLocation();
-        return api('/api/v1/attendance/work-sessions', {
+        const attendance = await api<{ data?: { id?: number } }>('/api/v1/attendance/work-sessions', {
           method: 'POST',
           body: JSON.stringify({
             work_mode: effectiveWorkMode,
@@ -257,40 +291,72 @@ export function EmployeeWorkspaceDashboard({
             location: loc,
           }),
         });
+        const sessionId = Number(attendance.data?.id ?? 0);
+        if (!Number.isSafeInteger(sessionId) || sessionId < 1) {
+          return { payload: attendance, activityStarted: false, activityError: 'The attendance session was saved, but its session ID was not returned. Refresh before starting activity tracking.' };
+        }
+        try {
+          await api(`/api/v1/attendance/work-sessions/${sessionId}/work-mode`, {
+            method: 'POST',
+            body: JSON.stringify({
+              mode: activityMode,
+              ...(activityMode === 'NON_SYSTEM_WORK' ? { non_system_category: 'meeting', description: 'Workday activity logged from the employee dashboard' } : {}),
+            }),
+          });
+          return { payload: attendance, activityStarted: true, activityError: null };
+        } catch (error) {
+          const message = error instanceof ApiError ? error.message : error instanceof Error ? error.message : 'Activity tracking did not start.';
+          return { payload: attendance, activityStarted: false, activityError: message };
+        }
       }
       if (!activeSession) throw new Error('No active session is open right now.');
       if (kind === 'checkout') {
         const loc = await getGeoLocation();
-        return api(`/api/v1/attendance/work-sessions/${activeSession.id}/end`, {
+        return { payload: await api(`/api/v1/attendance/work-sessions/${activeSession.id}/end`, {
           method: 'POST',
           body: JSON.stringify({ location: loc }),
-        });
+        }), activityStarted: null, activityError: null };
       }
       if (kind === 'break-start') {
-        return api(`/api/v1/attendance/work-sessions/${activeSession.id}/breaks`, {
+        return { payload: await api(`/api/v1/attendance/work-sessions/${activeSession.id}/breaks`, {
           method: 'POST',
           body: JSON.stringify({ break_type: 'unscheduled' }),
-        });
+        }), activityStarted: null, activityError: null };
       }
       if (!activeBreak) throw new Error('No active break is open.');
-      return api(`/api/v1/attendance/work-sessions/${activeSession.id}/breaks/${activeBreak.id}/end`, {
+      return { payload: await api<{ data?: { resumed_work_mode?: 'SYSTEM_WORK' | 'NON_SYSTEM_WORK' | null } }>(`/api/v1/attendance/work-sessions/${activeSession.id}/breaks/${activeBreak.id}/end`, {
         method: 'POST',
         body: '{}',
-      });
+      }), activityStarted: null, activityError: null };
     },
     onSuccess: async (response, kind) => {
+      const payload = asRecord(response.payload);
       const label = kind === 'checkin'
-        ? 'Checked in successfully. Your workday timer is running.'
+        ? response.activityStarted === true
+          ? 'Checked in. Your workday timer and selected activity mode have started.'
+          : 'Checked in; your workday timer is running, but activity tracking did not start.'
         : kind === 'checkout'
           ? activeBreak ? 'Checked out successfully. Your active break was closed at clock-out.' : 'Checked out successfully. Your workday timer has stopped.'
           : kind === 'break-start'
             ? 'Break started. Your workday timer is paused.'
-            : 'Break ended. Your workday timer has resumed.';
-      const locationOutcome = asRecord(asRecord(asRecord(response).data).location_outcome);
+            : asRecord(payload.data).resumed_work_mode
+              ? 'Break ended. Your workday timer and previous activity mode have resumed.'
+              : 'Break ended. Your workday timer has resumed; select a work mode to restart activity tracking.';
+      if (kind === 'break-end') {
+        const resumedMode = asRecord(payload.data).resumed_work_mode;
+        if (resumedMode === 'SYSTEM_WORK' || resumedMode === 'NON_SYSTEM_WORK') setActivityModeOverride(resumedMode);
+      }
+      if (kind === 'checkout') setActivityModeOverride(null);
+      if (kind === 'checkin' && response.activityStarted !== true && typeof response.activityError === 'string') {
+        setActionNotice({ text: `${label} ${response.activityError}`, error: true });
+      }
+      const locationOutcome = asRecord(asRecord(payload.data).location_outcome);
       const notice = locationOutcome.geofence_test_bypassed === true
         ? `${label} Temporary geofence test mode was used; this location is pending review.`
         : label;
-      setActionNotice({ text: notice });
+      if (!(kind === 'checkin' && response.activityStarted !== true && typeof response.activityError === 'string')) {
+        setActionNotice({ text: notice });
+      }
       setNowMs(Date.now());
       const attendanceRefreshed = await refreshAll();
       if (!attendanceRefreshed) {
@@ -328,12 +394,12 @@ export function EmployeeWorkspaceDashboard({
         method: 'POST',
         body: JSON.stringify({
           mode: nextMode,
-          ...(nextMode === 'NON_SYSTEM_WORK' ? { non_system_category: 'meeting_offline', description: 'Non-system work logged from dashboard' } : {}),
+          ...(nextMode === 'NON_SYSTEM_WORK' ? { non_system_category: 'meeting', description: 'Non-system work logged from the employee dashboard' } : {}),
         }),
       });
     },
     onSuccess: async (res, nextMode) => {
-      setActivityMode(nextMode);
+      setActivityModeOverride(nextMode);
       if (res) {
         setActionNotice({ text: `Work activity mode switched to ${nextMode === 'SYSTEM_WORK' ? 'System Work' : 'Non-System Work'}.` });
         await refreshAll();
@@ -392,9 +458,6 @@ export function EmployeeWorkspaceDashboard({
 
   const reconciliation = asRecord(attendanceToday.reconciliation);
   const biometricStatus = reconciliation.biometric_status ? formatEnumText(String(reconciliation.biometric_status)) : 'Pending / Portal';
-  const breakRecorded = Number(breakSummary.recorded_minutes ?? 0);
-  const breakAllowed = Number(breakSummary.scheduled_allowance_minutes ?? 45) || 45;
-  const breakPercent = Math.min(100, Math.round((breakRecorded / breakAllowed) * 100));
 
   // Live & completed activity breakdown (prefer real-time live_activity so mid-shift Electron input/idle reflects immediately)
   const classification = asRecord(activitySummary.classification);
@@ -402,6 +465,12 @@ export function EmployeeWorkspaceDashboard({
   const liveAct = asRecord(activitySummary.live_activity);
   const actSource = Object.keys(liveAct).length > 0 ? liveAct : completedAct;
   const presenceDevice = presenceQuery.data?.data?.[0];
+  const liveBreakSeconds = Number(actSource.break_seconds);
+  const breakRecorded = Number.isFinite(liveBreakSeconds)
+    ? Math.round(liveBreakSeconds / 60)
+    : Number(breakSummary.recorded_minutes ?? 0);
+  const breakAllowed = Number(breakSummary.scheduled_allowance_minutes ?? 45) || 45;
+  const breakPercent = Math.min(100, Math.round((breakRecorded / breakAllowed) * 100));
 
   const sysSec = Number(actSource.system_active_seconds ?? presenceDevice?.today_active_seconds ?? (Number(actSource.active_minutes ?? 0) * 60));
   const idleSec = Number(actSource.system_idle_seconds ?? presenceDevice?.today_idle_seconds ?? (Number(actSource.idle_minutes ?? 0) * 60));
@@ -680,7 +749,7 @@ export function EmployeeWorkspaceDashboard({
             <button
               type="button"
               className={`xt ${activityMode === 'SYSTEM_WORK' ? 'on' : ''}`}
-              disabled={workModeMutation.isPending}
+              disabled={workModeMutation.isPending || Boolean(activeBreak) || (Boolean(activeSession) && currentWorkModeQuery.data?.data?.mode === 'SYSTEM_WORK')}
               onClick={() => workModeMutation.mutate('SYSTEM_WORK')}
             >
               <PortalIcon name="mon" size={22} />
@@ -690,7 +759,7 @@ export function EmployeeWorkspaceDashboard({
             <button
               type="button"
               className={`xt ${activityMode === 'NON_SYSTEM_WORK' ? 'on' : ''}`}
-              disabled={workModeMutation.isPending}
+              disabled={workModeMutation.isPending || Boolean(activeBreak) || (Boolean(activeSession) && currentWorkModeQuery.data?.data?.mode === 'NON_SYSTEM_WORK')}
               onClick={() => workModeMutation.mutate('NON_SYSTEM_WORK')}
             >
               <PortalIcon name="clip" size={22} />

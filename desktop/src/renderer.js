@@ -71,7 +71,9 @@ function render(status) {
   document.querySelector('#stat-productivity').textContent = prod === null || prod === undefined ? '—' : `${prod}%`;
   document.querySelector('#stat-productivity-bar').style.width = prod === null || prod === undefined ? '0%' : `${prod}%`;
   document.querySelector('#stat-sync').textContent = `${stats.syncedCount ?? 0} synced · ${stats.pendingCount ?? 0} pending`;
-  document.querySelector('#stat-sync-sub').textContent = status.networkState === 'online' ? 'Connected to server' : 'Offline / queued safely';
+  document.querySelector('#stat-sync-sub').textContent = Number(stats.rejectedCount ?? 0) > 0
+    ? `${stats.rejectedCount} rejected; retained locally for review`
+    : status.networkState === 'online' ? 'Connected to server' : 'Offline / queued safely';
 
   const update = status.update ?? { status: 'unavailable' };
   const updateStatus = document.querySelector('#update-status');
@@ -109,7 +111,10 @@ function render(status) {
     const state = item.state === 'active' ? 'Active (Input)' : 'Idle (No input)';
     const duration = item.duration_seconds === null ? 'In progress' : `${item.duration_seconds}s`;
     const startedLabel = formatLocalTime(item.started_at_utc) ?? item.started_at_utc;
-    for (const value of [state, startedLabel, duration, item.sync_state === 'synced' ? 'Synced' : 'Pending']) {
+    const syncLabel = item.sync_state === 'synced' ? 'Synced'
+      : item.sync_rejection ? `Rejected · retained locally (${item.sync_rejection})`
+        : 'Pending';
+    for (const value of [state, startedLabel, duration, syncLabel]) {
       row.insertCell().textContent = String(value);
     }
   }

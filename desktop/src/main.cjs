@@ -150,6 +150,7 @@ function snapshot() {
       idleSeconds: 0,
       pendingCount: 0,
       syncedCount: 0,
+      rejectedCount: 0,
       productivityPercent: null,
     },
     lastMessage,
@@ -433,7 +434,7 @@ async function handleDeepLink(url) {
       try {
         await heartbeatNow();
         heartbeatRetryCapMs = INITIAL_HEARTBEAT_RETRY_MS;
-        scheduleHeartbeat(Number(process.env.EEV_DESKTOP_HEARTBEAT_SECONDS || 60) * 1000);
+        scheduleHeartbeat(Number(process.env.EEV_DESKTOP_HEARTBEAT_SECONDS || 30) * 1000);
       } catch {
         heartbeatRetryCapMs = nextBackoffCap(heartbeatRetryCapMs, INITIAL_HEARTBEAT_RETRY_MS, MAX_HEARTBEAT_RETRY_MS);
         scheduleHeartbeat(jitteredBackoff(heartbeatRetryCapMs, INITIAL_HEARTBEAT_RETRY_MS, MAX_HEARTBEAT_RETRY_MS));
@@ -494,7 +495,9 @@ async function flushPending({ maxBatches = MAX_BATCHES_PER_SYNC, timeoutMs = 150
         }, timeoutMs);
       } catch (error) {
         if (error?.status === 404 || error?.status === 409 || error?.status === 422) {
-          store.markSynced(rows.map((row) => row.sync_id));
+          store.markRejected(rows.map((row) => row.sync_id), error.message);
+          lastMessage = `${rows.length} activity record(s) were rejected by the HRMS and kept on this computer for review. ${String(error.message || '').slice(0, 220)}`;
+          publish();
           continue;
         }
         throw error;
@@ -585,7 +588,7 @@ function scheduleHeartbeat(delayMs = 0) {
     try {
       await heartbeatNow();
       heartbeatRetryCapMs = INITIAL_HEARTBEAT_RETRY_MS;
-      if (credentials?.systemAccessSessionId) scheduleHeartbeat(Number(process.env.EEV_DESKTOP_HEARTBEAT_SECONDS || 60) * 1000);
+      if (credentials?.systemAccessSessionId) scheduleHeartbeat(Number(process.env.EEV_DESKTOP_HEARTBEAT_SECONDS || 30) * 1000);
     } catch {
       if (credentials?.systemAccessSessionId) {
         const delay = jitteredBackoff(heartbeatRetryCapMs, INITIAL_HEARTBEAT_RETRY_MS, MAX_HEARTBEAT_RETRY_MS);
@@ -846,7 +849,7 @@ async function restoreSessionAuthorization() {
   try {
     await heartbeatNow();
     heartbeatRetryCapMs = INITIAL_HEARTBEAT_RETRY_MS;
-    if (credentials?.systemAccessSessionId) scheduleHeartbeat(Number(process.env.EEV_DESKTOP_HEARTBEAT_SECONDS || 60) * 1000);
+    if (credentials?.systemAccessSessionId) scheduleHeartbeat(Number(process.env.EEV_DESKTOP_HEARTBEAT_SECONDS || 30) * 1000);
   } catch (error) {
     if (error?.status === 401 || error?.status === 403 || !credentials?.systemAccessSessionId) return;
 

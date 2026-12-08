@@ -51,7 +51,7 @@ class AttendanceSessionController extends Controller
 
     public function endBreak(Request $request, string $session, string $break, AttendanceService $attendance): JsonResponse
     {
-        $record = $attendance->endBreak($this->actor($request), (int) $session, (int) $break);
+        $record = $attendance->endBreak($this->actor($request), (int) $session, (int) $break, $request);
 
         return response()->json(['data' => $this->breakPayload($record)]);
     }
@@ -92,6 +92,7 @@ class AttendanceSessionController extends Controller
             'started_at_utc' => $break->started_at_utc?->utc()->toIso8601String(),
             'ended_at_utc' => $break->ended_at_utc?->utc()->toIso8601String(),
             'status' => $break->status,
+            'resumed_work_mode' => $break->getAttribute('resumed_work_mode'),
         ];
     }
 }

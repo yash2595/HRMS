@@ -285,11 +285,11 @@ class AttendanceService
         }, 3);
     }
 
-    public function endBreak(User $actor, int $sessionId, int $breakId): AttendanceBreakSession
+    public function endBreak(User $actor, int $sessionId, int $breakId, ?Request $request = null): AttendanceBreakSession
     {
         $this->assertOwnSessionPermission($actor);
 
-        return DB::transaction(function () use ($actor, $sessionId, $breakId): AttendanceBreakSession {
+        return DB::transaction(function () use ($actor, $request, $sessionId, $breakId): AttendanceBreakSession {
             $employee = $this->lockedActiveEmployee($actor);
             $identity = AttendanceSession::query()->whereKey($sessionId)->where('employee_id', $employee->getKey())->first();
             abort_if($identity === null, 404);
@@ -321,6 +321,9 @@ class AttendanceService
             $this->audit->record($actor, 'attendance.break.ended', 'attendance_break_session', (int) $break->getKey(), null, [
                 'attendance_session_id' => (int) $session->getKey(),
             ]);
+
+            $resumedMode = $this->workModes->resumeAfterBreak($actor, $request, $session, $now);
+            $break->setAttribute('resumed_work_mode', $resumedMode?->mode);
 
             return $break;
         }, 3);

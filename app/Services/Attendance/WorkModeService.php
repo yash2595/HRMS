@@ -118,6 +118,56 @@ class WorkModeService
             ->whereNull('ended_at_utc')->first();
     }
 
+    public function resumeAfterBreak(User $actor, ?Request $request, AttendanceSession $session, CarbonImmutable $now): ?AttendanceWorkModeInterval
+    {
+        if (DB::transactionLevel() < 1) {
+            throw new LogicException('Work-mode resumption must share the attendance transaction.');
+        }
+
+        $current = AttendanceWorkModeInterval::query()->where('attendance_session_id', $session->getKey())
+            ->whereNull('ended_at_utc')->lockForUpdate()->first();
+        if ($current !== null) {
+            return null;
+        }
+
+        $previous = AttendanceWorkModeInterval::query()->where('attendance_session_id', $session->getKey())
+            ->orderByDesc('started_at_utc')->orderByDesc('id')->lockForUpdate()->first();
+        if ($previous === null || $previous->ended_reason !== 'break_started') {
+            return null;
+        }
+
+        // Never resume System Work without the same live desktop/browser binding
+        // required when an employee starts it manually.
+        if ($previous->mode === 'SYSTEM_WORK' && ($request === null || ! $this->desktopHandoffs->hasLiveDesktopBoundToBrowserSession($actor, $request))) {
+            return null;
+        }
+
+        if ($now->lessThanOrEqualTo($previous->ended_at_utc) || $now->lessThanOrEqualTo($session->check_in_at_utc)) {
+            throw new ConflictHttpException('The server time must follow the break and previous work-mode interval.');
+        }
+
+        $interval = new AttendanceWorkModeInterval;
+        $interval->forceFill([
+            'attendance_day_id' => $session->attendance_day_id,
+            'attendance_session_id' => $session->getKey(),
+            'employee_id' => $session->employee_id,
+            'started_by_user_id' => $actor->getKey(),
+            'mode' => $previous->mode,
+            'non_system_category' => $previous->non_system_category,
+            'description' => $previous->description,
+            'started_at_utc' => $now->format('Y-m-d H:i:s.u'),
+        ])->save();
+
+        $this->audit->record($actor, 'attendance.work_mode.started', 'attendance_work_mode_interval', (int) $interval->getKey(), null, [
+            'attendance_session_id' => (int) $session->getKey(),
+            'mode' => $interval->mode,
+            'category' => $interval->non_system_category,
+            'resumed_after_break' => true,
+        ]);
+
+        return $interval;
+    }
+
     public function history(User $actor, int $employeeId, ?int $sessionId, int $perPage): LengthAwarePaginator
     {
         $employee = Employee::query()->whereKey($employeeId)->firstOrFail();

@@ -26,6 +26,7 @@ class ActivityStore {
         duration_seconds INTEGER,
         end_reason TEXT,
         sync_state TEXT NOT NULL DEFAULT 'pending' CHECK (sync_state IN ('pending', 'synced')),
+        sync_rejection TEXT,
         CHECK (ended_at_utc IS NULL OR ended_at_utc >= started_at_utc),
         CHECK ((ended_at_utc IS NULL AND duration_seconds IS NULL AND end_reason IS NULL)
           OR (ended_at_utc IS NOT NULL AND duration_seconds IS NOT NULL AND end_reason IS NOT NULL))
@@ -41,6 +42,7 @@ class ActivityStore {
     this.ensureColumn('offline_lease_json', 'TEXT');
     this.ensureColumn('offline_lease_expires_at_utc', 'TEXT');
     this.ensureColumn('connectivity_state', "TEXT NOT NULL DEFAULT 'unknown' CHECK (connectivity_state IN ('connected', 'offline', 'unknown'))");
+    this.ensureColumn('sync_rejection', 'TEXT');
     this.database.exec(`CREATE INDEX IF NOT EXISTS activity_pending_lease ON activity_intervals(sync_state, offline_lease_id, id);`);
     this.recoverOpenIntervals();
   }
@@ -132,14 +134,14 @@ class ActivityStore {
 
   recent(limit = 25) {
     return this.database.prepare(`
-      SELECT sync_id, session_ref, state, connectivity_state, started_at_utc, ended_at_utc, duration_seconds, end_reason, sync_state
+      SELECT sync_id, session_ref, state, connectivity_state, started_at_utc, ended_at_utc, duration_seconds, end_reason, sync_state, sync_rejection
       FROM activity_intervals ORDER BY id DESC LIMIT ?
     `).all(Math.max(1, Math.min(100, Math.trunc(limit))));
   }
 
   todaySummary(sinceUtcIso) {
     const rows = this.database.prepare(`
-      SELECT state, started_at_utc, last_sampled_at_utc, ended_at_utc, duration_seconds, sync_state, offline_lease_id, server_session_id
+      SELECT state, started_at_utc, last_sampled_at_utc, ended_at_utc, duration_seconds, sync_state, sync_rejection, offline_lease_id, server_session_id
       FROM activity_intervals
       WHERE started_at_utc >= ?
     `).all(sinceUtcIso);
@@ -147,6 +149,7 @@ class ActivityStore {
     let idleSeconds = 0;
     let pendingCount = 0;
     let syncedCount = 0;
+    let rejectedCount = 0;
     for (const row of rows) {
       const startMs = Date.parse(row.started_at_utc);
       const endMs = Date.parse(row.ended_at_utc || row.last_sampled_at_utc);
@@ -155,14 +158,15 @@ class ActivityStore {
         : (Number.isFinite(startMs) && Number.isFinite(endMs) ? Math.max(0, Math.floor((endMs - startMs) / 1000)) : 0);
       if (row.state === 'active') activeSeconds += dur;
       else if (row.state === 'idle') idleSeconds += dur;
-      if (row.ended_at_utc && row.offline_lease_id && row.server_session_id) {
+      if (row.ended_at_utc) {
         if (row.sync_state === 'synced') syncedCount += 1;
+        else if (row.sync_rejection) rejectedCount += 1;
         else if (dur >= 1) pendingCount += 1;
       }
     }
     const total = activeSeconds + idleSeconds;
     const productivityPercent = total > 0 ? Math.round((activeSeconds / total) * 100) : null;
-    return { activeSeconds, idleSeconds, pendingCount, syncedCount, productivityPercent };
+    return { activeSeconds, idleSeconds, pendingCount, syncedCount, rejectedCount, productivityPercent };
   }
 
   pendingBatches(limit = 50) {
@@ -171,6 +175,7 @@ class ActivityStore {
         offline_lease_json, state, connectivity_state, started_at_utc, ended_at_utc
       FROM activity_intervals
       WHERE sync_state = 'pending' AND ended_at_utc IS NOT NULL
+        AND sync_rejection IS NULL
         AND offline_lease_json IS NOT NULL AND server_session_id IS NOT NULL
       ORDER BY started_at_utc, id
       LIMIT ?
@@ -207,6 +212,25 @@ class ActivityStore {
     try {
       let changed = 0;
       for (const syncId of new Set(syncIds)) changed += statement.run(syncId).changes;
+      this.database.exec('COMMIT');
+      return changed;
+    } catch (error) {
+      this.database.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  markRejected(syncIds, reason) {
+    if (!Array.isArray(syncIds) || syncIds.length === 0) return 0;
+    const safeReason = String(reason || 'The HRMS rejected this activity batch.').replace(/[\r\n\t]+/g, ' ').slice(0, 500);
+    const statement = this.database.prepare(`
+      UPDATE activity_intervals SET sync_rejection = ?
+      WHERE sync_id = ? AND sync_state = 'pending' AND sync_rejection IS NULL
+    `);
+    this.database.exec('BEGIN IMMEDIATE');
+    try {
+      let changed = 0;
+      for (const syncId of new Set(syncIds)) changed += statement.run(safeReason, syncId).changes;
       this.database.exec('COMMIT');
       return changed;
     } catch (error) {
