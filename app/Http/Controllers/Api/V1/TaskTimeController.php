@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\DesktopDevice;
 use App\Models\EmployeeTaskTimeInterval;
 use App\Models\User;
+use App\Services\Attendance\WorkModeService;
 use App\Services\Desktop\DesktopSessionHandoffService;
 use App\Services\Employees\SystemAccessSessionService;
 use App\Services\Projects\EmployeeTaskTimeTrackingService;
@@ -28,21 +29,25 @@ class TaskTimeController extends Controller
         return response()->json(['data' => $timers->daily($this->actor($request), $date)]);
     }
 
-    public function start(Request $request, string $project, string $task, EmployeeTaskTimeTrackingService $timers): JsonResponse
+    public function start(Request $request, string $project, string $task, EmployeeTaskTimeTrackingService $timers, WorkModeService $workModes): JsonResponse
     {
         $data = $this->validatedEvent($request);
+        $actor = $this->actor($request);
+        $this->assertDesktopPresentForBrowserStart($request, $actor, $workModes);
         $interval = $timers->start(
-            $this->actor($request), (int) $project, (int) $task, $data['event_id'], $this->context($request),
+            $actor, (int) $project, (int) $task, $data['event_id'], $this->context($request),
         );
 
         return response()->json(['data' => $this->serialize($interval)], 201);
     }
 
-    public function resume(Request $request, string $project, string $task, EmployeeTaskTimeTrackingService $timers): JsonResponse
+    public function resume(Request $request, string $project, string $task, EmployeeTaskTimeTrackingService $timers, WorkModeService $workModes): JsonResponse
     {
         $data = $this->validatedEvent($request);
+        $actor = $this->actor($request);
+        $this->assertDesktopPresentForBrowserStart($request, $actor, $workModes);
         $interval = $timers->resume(
-            $this->actor($request), (int) $project, (int) $task, $data['event_id'], $this->context($request),
+            $actor, (int) $project, (int) $task, $data['event_id'], $this->context($request),
         );
 
         return response()->json(['data' => $this->serialize($interval)], 201);
@@ -68,11 +73,13 @@ class TaskTimeController extends Controller
         return response()->json(['data' => $this->serialize($interval)]);
     }
 
-    public function switch(Request $request, string $project, string $task, EmployeeTaskTimeTrackingService $timers): JsonResponse
+    public function switch(Request $request, string $project, string $task, EmployeeTaskTimeTrackingService $timers, WorkModeService $workModes): JsonResponse
     {
         $data = $this->validatedEvent($request, true);
+        $actor = $this->actor($request);
+        $this->assertDesktopPresentForBrowserStart($request, $actor, $workModes);
         $result = $timers->switch(
-            $this->actor($request), (int) $project, (int) $task,
+            $actor, (int) $project, (int) $task,
             (int) $data['next_project_id'], (int) $data['next_task_id'],
             $data['event_id'], $this->context($request),
         );
@@ -91,6 +98,15 @@ class TaskTimeController extends Controller
         abort_unless($actor instanceof User, 401);
 
         return $actor;
+    }
+
+    private function assertDesktopPresentForBrowserStart(Request $request, User $actor, WorkModeService $workModes): void
+    {
+        if ($request->attributes->get('desktop.device') instanceof DesktopDevice) {
+            return;
+        }
+
+        $workModes->assertSystemWorkCanStart($actor, $request);
     }
 
     /** @return array{event_id: string, next_project_id?: int, next_task_id?: int} */

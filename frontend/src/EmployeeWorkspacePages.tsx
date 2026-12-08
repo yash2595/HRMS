@@ -393,6 +393,17 @@ function TaskTimer({ employeeId, onChanged }: { employeeId: number; onChanged: (
   const projects = useQuery({ queryKey: ['employee-task-timer-projects'], queryFn: async () => { const page = await pagedRecords('/api/v1/projects'); return { options: projectOptionsFromResponse(page.rows), truncated: page.truncated }; } });
   const tasks = useQuery({ queryKey: ['employee-task-timer-tasks', project, employeeId], enabled: Boolean(project), queryFn: async () => { const page = await pagedRecords(`/api/v1/projects/${Number(project)}/tasks?assignee_employee_id=${employeeId}`); return { options: taskOptionsFromResponse(page.rows, employeeId), truncated: page.truncated }; } });
   const current = useQuery({ queryKey: ['employee-task-timer'], queryFn: () => api<{data?: Record<string, unknown> | null}>('/api/v1/attendance/me/task-time/current'), refetchInterval: 15_000 });
+  const desktopPresence = useQuery({
+    queryKey: ['employee-task-timer-desktop-presence', employeeId],
+    queryFn: () => api<{data?: {connection_state?: string; last_heartbeat_at_utc?: string | null}[]}>('/api/v1/desktop/presence?per_page=5'),
+    enabled: employeeId > 0,
+    refetchInterval: 30_000,
+    retry: false,
+  });
+  const desktopHeartbeatFresh = desktopPresence.data?.data?.some((device) => {
+    const heartbeatAt = Date.parse(device.last_heartbeat_at_utc ?? '');
+    return device.connection_state === 'online' && Number.isFinite(heartbeatAt) && Date.now() - heartbeatAt <= 90_000;
+  }) ?? false;
   const active = current.data?.data;
   const currentProject = Number(active?.project_id ?? 0);
   const currentTask = Number(active?.project_task_id ?? 0);
@@ -415,6 +426,7 @@ function TaskTimer({ employeeId, onChanged }: { employeeId: number; onChanged: (
   const selectedProject = Number(project);
   const selectedTask = Number(task);
   const canSelect = selectedProject > 0 && selectedTask > 0 && !act.isPending;
+  const canStartOrResume = canSelect && !current.isPending && !current.isError && desktopPresence.isSuccess && desktopHeartbeatFresh;
   const canCurrent = currentProject > 0 && currentTask > 0 && !act.isPending;
   const selectedProjectName = projects.data?.options.find((item) => item.id === currentProject)?.name;
   const activeTaskTitle = typeof active?.task_title === 'string'
@@ -427,13 +439,18 @@ function TaskTimer({ employeeId, onChanged }: { employeeId: number; onChanged: (
   return <section className="glass-card employee-action-form"><h2>Task timer</h2><p>Projects and currently assigned tasks come from your authorized Laravel API scope. Timer eligibility remains server-enforced.</p>
     <p>{current.isPending ? 'Loading timer…' : current.isError ? 'Current timer could not be verified.' : activeTimerSummary}</p>
     {current.isError && <p role="alert">Timer state is unavailable; start, resume, pause and stop are disabled until it can be checked. <button onClick={() => void current.refetch()}>Retry</button></p>}
+    {desktopPresence.isError
+      ? <p role="alert">EEV Workforce Desktop status could not be verified. Start, resume and switch stay disabled until status is available. <button onClick={() => void desktopPresence.refetch()}>Retry</button></p>
+      : !desktopHeartbeatFresh
+        ? <p role="status">To start, resume or switch a task timer, open and pair EEV Workforce Desktop. Pause and stop remain available for a running timer.</p>
+        : <p role="status">EEV Workforce Desktop is online. Task timer controls are enabled.</p>}
     {projects.isError && <p role="alert">Assigned projects could not be loaded. <button onClick={() => void projects.refetch()}>Retry</button></p>}
     <label>Active project<select value={project} onChange={(e) => { setProject(e.target.value); setTask(''); }} disabled={projects.isPending || act.isPending}><option value="">Choose a project</option>{projects.data?.options.map((item) => <option key={item.id} value={item.id}>{item.project_code ? `${item.project_code} · ` : ''}{item.name}</option>)}</select></label>
     <label>Assigned task<select value={task} onChange={(e) => setTask(e.target.value)} disabled={!project || tasks.isPending || act.isPending}><option value="">{tasks.isPending ? 'Loading assigned tasks…' : 'Choose an assigned task'}</option>{tasks.data?.options.map((item) => <option key={item.id} value={item.id}>{item.task_code ? `${item.task_code} · ` : ''}{item.title} ({item.status.replaceAll('_', ' ')})</option>)}</select></label>
     {tasks.isError && <p role="alert">Tasks for this project could not be loaded. <button onClick={() => void tasks.refetch()}>Retry</button></p>}
-    <div className="employee-actions"><button disabled={!canSelect || current.isPending || current.isError} onClick={() => act.mutate({ action: 'start', projectId: selectedProject, taskId: selectedTask })}>Start</button><button disabled={!canSelect || current.isPending || current.isError} onClick={() => act.mutate({ action: 'resume', projectId: selectedProject, taskId: selectedTask })}>Resume</button>
+    <div className="employee-actions"><button disabled={!canStartOrResume} onClick={() => act.mutate({ action: 'start', projectId: selectedProject, taskId: selectedTask })}>Start</button><button disabled={!canStartOrResume} onClick={() => act.mutate({ action: 'resume', projectId: selectedProject, taskId: selectedTask })}>Resume</button>
       <button disabled={!canCurrent} onClick={() => act.mutate({ action: 'pause', projectId: currentProject, taskId: currentTask })}>Pause</button><button disabled={!canCurrent} onClick={() => act.mutate({ action: 'stop', projectId: currentProject, taskId: currentTask })}>Stop</button>
-      <button disabled={!canCurrent || !canSelect || (currentProject === selectedProject && currentTask === selectedTask)} onClick={() => act.mutate({ action: 'switch', projectId: currentProject, taskId: currentTask })}>Switch task</button></div>
+      <button disabled={!canCurrent || !canStartOrResume || (currentProject === selectedProject && currentTask === selectedTask)} onClick={() => act.mutate({ action: 'switch', projectId: currentProject, taskId: currentTask })}>Switch task</button></div>
     {projects.data?.truncated && <p>Showing the first 1,000 visible projects. Ask an authorized manager to narrow your active assignments.</p>}
     {tasks.data?.truncated && <p>Showing the first 1,000 eligible tasks in this project. Ask an authorized manager to narrow task assignments.</p>}
     {projects.data?.options.length === 0 && !projects.isPending && <p>No active assigned projects are available.</p>}{tasks.data?.options.length === 0 && project && !tasks.isPending && <p>No eligible employee-assigned tasks are available in this project.</p>}{notice && <p role="status">{notice}</p>}</section>;
