@@ -22,6 +22,19 @@ import { canSwitchWorkspace, roleFromWorkspace, type Role } from './workspace';
 
 type NavItem = { label: string; path: string; icon: PortalIconName; endpoint?: string; group?: string };
 
+const DESKTOP_PAIRED_ON_THIS_BROWSER = 'eev.desktop.companion.paired.v1';
+const DEFAULT_DESKTOP_DOWNLOAD_URL = 'https://github.com/yash2595/HRMS/releases/download/desktop-review-v0.1.2/EEV-Workforce-Setup-LOCAL-REVIEW-UNSIGNED.exe';
+
+function isDesktopPairedOnThisBrowser(): boolean {
+  try { return window.localStorage.getItem(DESKTOP_PAIRED_ON_THIS_BROWSER) === '1'; }
+  catch { return false; }
+}
+
+function rememberDesktopPairedOnThisBrowser(): void {
+  try { window.localStorage.setItem(DESKTOP_PAIRED_ON_THIS_BROWSER, '1'); }
+  catch { /* Pairing still succeeds when browser storage is unavailable. */ }
+}
+
 const navigation: Record<Role, NavItem[]> = {
   Employee: [
     { label: 'Dashboard', path: '/', icon: 'home', group: 'Dashboard' },
@@ -314,11 +327,11 @@ function PasswordRecovery({ reset = false }: { reset?: boolean }) {
 }
 
 function PublicAuthentication({ onAuthenticated, expiredMessage, shutdownUrl }: { onAuthenticated: (response: AuthenticationResponse) => Promise<void>; expiredMessage?: string; shutdownUrl?: string | null }) {
-  const desktopDownloadUrl = safeDesktopDownloadUrl(import.meta.env.VITE_EEV_DESKTOP_DOWNLOAD_URL
-    || (import.meta.env.DEV ? '/downloads/EEV-Workforce-Setup-LOCAL-REVIEW-UNSIGNED.exe' : '/downloads/EEV-Workforce-Setup.exe'));
-  return <><div className="public-desktop-download">{desktopDownloadUrl
-    ? <a href={desktopDownloadUrl} target="_blank" rel="noopener noreferrer">Download EEV Workforce for Windows</a>
-    : <small>Desktop installer download is not configured by your organization.</small>}</div><Routes>
+  const [desktopPairedHere] = useState(isDesktopPairedOnThisBrowser);
+  const desktopDownloadUrl = safeDesktopDownloadUrl(import.meta.env.VITE_EEV_DESKTOP_DOWNLOAD_URL || DEFAULT_DESKTOP_DOWNLOAD_URL);
+  return <>{!desktopPairedHere && <div className="public-desktop-download">{desktopDownloadUrl
+    ? <a href={desktopDownloadUrl}>Download EEV Workforce for Windows</a>
+    : <small>Desktop installer is not published yet. Contact your administrator.</small>}</div>}<Routes>
     <Route path="/activate-invitation" element={<InvitationActivation />} />
     <Route path="/forgot-password" element={<PasswordRecovery />} />
     <Route path="/reset-password" element={<PasswordRecovery reset />} />
@@ -347,13 +360,13 @@ function DesktopHandoffNotice({ handoff, onRefresh, onHandoffReady, refreshing, 
   const [creatingEnrollment, setCreatingEnrollment] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState('');
   const [handoffClock, setHandoffClock] = useState(Date.now);
+  const [desktopPairedHere, setDesktopPairedHere] = useState(isDesktopPairedOnThisBrowser);
   useEffect(() => {
     if (handoff?.status !== 'launch_ready') return;
     const timer = window.setInterval(() => setHandoffClock(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [handoff]);
-  const desktopDownloadUrl = safeDesktopDownloadUrl(import.meta.env.VITE_EEV_DESKTOP_DOWNLOAD_URL
-    || (import.meta.env.DEV ? '/downloads/EEV-Workforce-Setup-LOCAL-REVIEW-UNSIGNED.exe' : '/downloads/EEV-Workforce-Setup.exe'));
+  const desktopDownloadUrl = safeDesktopDownloadUrl(import.meta.env.VITE_EEV_DESKTOP_DOWNLOAD_URL || DEFAULT_DESKTOP_DOWNLOAD_URL);
   const copyLink = async (value: string, label: string) => {
     try {
       await navigator.clipboard.writeText(value);
@@ -378,6 +391,8 @@ function DesktopHandoffNotice({ handoff, onRefresh, onHandoffReady, refreshing, 
         const devices = await ownDesktopDevices();
         const pairedDevice = devices.find((device) => device.client_device_uuid === enrollment.clientDeviceUuid && device.status === 'active');
         if (pairedDevice) {
+          rememberDesktopPairedOnThisBrowser();
+          setDesktopPairedHere(true);
           setEnrollment(null);
           setPairingMessage('Desktop paired. Preparing a one-time session handoff…');
           try { onHandoffReady(await issueDesktopHandoff(pairedDevice.id)); }
@@ -428,8 +443,8 @@ function DesktopHandoffNotice({ handoff, onRefresh, onHandoffReady, refreshing, 
     {enrollment && <div className="desktop-actions"><a className="desktop-launch" href={enrollment.launchUrl}>Pair this desktop</a><button type="button" onClick={() => void copyLink(enrollment.launchUrl, 'Pairing link')}>Copy pairing link</button><small>The one-time pairing link expires shortly. No code is saved in browser storage.</small></div>}
     {pairingMessage && <p role="status">{pairingMessage}</p>}
     {pairingError && <p className="inline-error" role="alert">{pairingError}</p>}
-    {handoff.status === 'not_paired' && desktopDownloadUrl && <a className="desktop-launch" href={desktopDownloadUrl} target="_blank" rel="noopener noreferrer">Download EEV Workforce desktop installer</a>}
-    {handoff.status === 'not_paired' && !desktopDownloadUrl && <small>The desktop installer has not been published to this portal yet.</small>}
+    {handoff.status === 'not_paired' && !desktopPairedHere && desktopDownloadUrl && <a className="desktop-launch" href={desktopDownloadUrl}>Download EEV Workforce desktop installer</a>}
+    {handoff.status === 'not_paired' && !desktopPairedHere && !desktopDownloadUrl && <small>The desktop installer has not been published to this portal yet.</small>}
     {handoff.status === 'device_selection_required' && <div className="desktop-actions">
       <select aria-label="Paired desktop device" value={deviceId} onChange={(event) => setDeviceId(event.target.value)}>
         <option value="">Select device</option>{handoff.devices?.map((device) => <option value={device.id} key={device.id}>{device.name}</option>)}
