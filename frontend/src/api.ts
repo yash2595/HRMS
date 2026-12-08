@@ -187,7 +187,12 @@ export function prepareSignInCsrf(): void {
   void promise.catch(() => { if (preparedCsrf?.promise === promise) preparedCsrf = null; });
 }
 
-export async function csrfCookie(): Promise<void> {
+export async function csrfCookie(signal?: AbortSignal): Promise<void> {
+  if (signal) {
+    preparedCsrf = null;
+    await api('/sanctum/csrf-cookie', { signal });
+    return;
+  }
   const prepared = preparedCsrf;
   preparedCsrf = null;
   if (prepared && Date.now() - prepared.createdAt < 120_000) {
@@ -323,7 +328,20 @@ export async function switchWorkspace(workspaceId: number): Promise<Workspace> {
 
 export async function logout(): Promise<DesktopHandoff | null> {
   clearInFlightGetRequests();
-  await csrfCookie();
-  const result = await api<{ desktop_companion?: DesktopHandoff }>('/logout', { method: 'POST' });
-  return result.desktop_companion ?? null;
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 15_000);
+  try {
+    await csrfCookie(controller.signal);
+    try {
+      const result = await api<{ desktop_companion?: DesktopHandoff }>('/logout', { method: 'POST', signal: controller.signal });
+      return result.desktop_companion ?? null;
+    } catch (failure) {
+      if (!(failure instanceof ApiError) || failure.status !== 419) throw failure;
+      await csrfCookie(controller.signal);
+      const result = await api<{ desktop_companion?: DesktopHandoff }>('/logout', { method: 'POST', signal: controller.signal });
+      return result.desktop_companion ?? null;
+    }
+  } finally {
+    window.clearTimeout(timeout);
+  }
 }

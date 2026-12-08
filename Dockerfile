@@ -2,6 +2,10 @@
 FROM node:22-bookworm-slim AS frontend-build
 
 WORKDIR /build/frontend
+# Render passes service variables to Docker builds as build args. Vite embeds
+# this public installer URL into the SPA at build time, so declare it in the
+# frontend stage before running the production build.
+ARG VITE_EEV_DESKTOP_DOWNLOAD_URL
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
 COPY frontend/ ./
