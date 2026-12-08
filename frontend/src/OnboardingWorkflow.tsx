@@ -6,7 +6,9 @@ import { PolicyPdfReader } from './PolicyPdfReader';
 import { activeProvisioningRows, buildEmployeeProvisioningPayload, changeProvisioningDepartment, changeProvisioningOffice, employeeEmploymentTypeOptions, provisioningDesignations, provisioningTeams } from './employeeProvisioning';
 import { formatDateOnly, formatEnumText, formatFieldLabel, formatTimestamp } from './format';
 import {
-  apiBlob, buildEmploymentClassification, loadCandidate, loadReviewDetails, loadReviewQueue, onboardingPoliciesComplete,
+  apiBlob, buildEmploymentClassification, loadCandidate, loadReviewDetails, loadReviewQueue,
+  onboardingAddressAndContactsComplete, onboardingDocumentsComplete, onboardingEducationComplete, onboardingEmploymentComplete,
+  onboardingPersonalComplete, onboardingPoliciesComplete, onboardingSectionBlocker,
   onboardingSections, onboardingSectionUnlocked, onboardingVideoComplete, openDocument, parseYoutubePlaybackMessage, policyContentPath,
   provisionEmployee, reviewOnboarding, saveJson, uploadDocument, youtubePlayerUrl,
   type DocumentItem, type Orientation,
@@ -129,17 +131,18 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
   const policiesComplete = onboardingPoliciesComplete(snapshot.policies);
   const videoComplete = onboardingVideoComplete(snapshot.orientation);
   const passwordAlreadyCompleted = snapshot.status.stage !== 'password_setup';
-  const hasPriorProgress = passwordAlreadyCompleted
-    || snapshot.policies.some((p) => p.accepted)
-    || snapshot.orientation.verified_position_seconds > 0
-    || ['hr_review', 'approved', 'rejected'].includes(snapshot.status.stage);
-  const [passwordConfirmed, setPasswordConfirmed] = useState(hasPriorProgress);
+  const [passwordConfirmed, setPasswordConfirmed] = useState(passwordAlreadyCompleted);
   const [section, setSection] = useState(() => {
     if (['hr_review', 'approved', 'rejected'].includes(snapshot.status.stage)) return 8;
-    if (videoComplete) return 3;
-    if (policiesComplete && hasPriorProgress) return 2;
-    if (hasPriorProgress) return 1;
-    return 0;
+    if (!passwordAlreadyCompleted) return 0;
+    if (!policiesComplete) return 1;
+    if (!videoComplete) return 2;
+    if (!onboardingPersonalComplete(snapshot.personal)) return 3;
+    if (!onboardingAddressAndContactsComplete(snapshot.addresses, snapshot.emergencyContacts)) return 4;
+    if (!onboardingEducationComplete(snapshot.education, snapshot.documents.data)) return 5;
+    if (!onboardingEmploymentComplete(snapshot.classification, snapshot.employment, snapshot.documents.data)) return 6;
+    if (!onboardingDocumentsComplete(snapshot.personal, snapshot.documents.data)) return 7;
+    return 8;
   });
   const [busy, setBusy] = useState(false); const [error, setError] = useState(''); const [notice, setNotice] = useState('');
   const [pwForm, setPwForm] = useState({ current_password: '', password: '', password_confirmation: '' });
@@ -564,7 +567,7 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
         <Field label="Confirm new password" type="password" value={pwForm.password_confirmation} onChange={(v) => setPwForm({ ...pwForm, password_confirmation: v })} required minLength={12} />
         <div className="onboarding-actions">
           <button className="primary-button" disabled={busy}>{busy ? 'Updating password…' : 'Reset password & continue'}</button>
-          <button type="button" className="secondary-button" disabled={busy} onClick={() => { setPasswordConfirmed(true); setError(''); setNotice('Confirmed current password.'); setSection(1); }}>Keep current password &amp; continue</button>
+          {passwordAlreadyCompleted && <button type="button" className="secondary-button" disabled={busy} onClick={() => { setError(''); setNotice('Your verified password is unchanged.'); setSection(1); }}>Continue with verified password</button>}
         </div>
       </form>
     </Panel>;
@@ -766,11 +769,11 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
         <Field label="Course" value={education.course} onChange={field(setEducation, education, 'course')} required />
         <Field label="Institution" value={education.institution} onChange={field(setEducation, education, 'institution')} required />
         <Field label="Board / university" value={education.board_or_university} onChange={field(setEducation, education, 'board_or_university')} required />
-        <Field label="Passing year" type="number" value={education.passing_year} onChange={field(setEducation, education, 'passing_year')} required />
-        <SelectField label="Qualification status" value={education.qualification_status} onChange={field(setEducation, education, 'qualification_status')} options={[["completed", "Completed"], ["pursuing", "Pursuing"], ["discontinued", "Discontinued"]]} required />
+        <SelectField label="Qualification status" value={education.qualification_status} onChange={(value) => setEducation({ ...education, qualification_status: value, passing_year: value === 'completed' ? education.passing_year : '' })} options={[["completed", "Completed"], ["pursuing", "Pursuing"], ["discontinued", "Discontinued"]]} required />
+        {education.qualification_status === 'completed' && <Field label="Passing year" type="number" min="1900" max={String(new Date().getFullYear())} value={education.passing_year} onChange={field(setEducation, education, 'passing_year')} required />}
         <SelectField label="Score type" value={education.score_type} onChange={field(setEducation, education, 'score_type')} options={[["percentage", "Percentage"], ["cgpa", "CGPA"]]} required />
         <Field label="Score" value={education.score_value} onChange={field(setEducation, education, 'score_value')} required />
-        <Field label="Maximum score" value={education.score_max} onChange={field(setEducation, education, 'score_max')} required />
+        {education.score_type === 'cgpa' && <SelectField label="Maximum score" value={education.score_max} onChange={field(setEducation, education, 'score_max')} options={[["4", "4.0"], ["10", "10.0"]]} required />}
         <Field label="Specialization" value={education.specialization} onChange={field(setEducation, education, 'specialization')} />
         <SelectField label="Certificate document ID" value={education.certificate_document_id} onChange={field(setEducation, education, 'certificate_document_id')} options={documentOptions.filter((doc) => doc.document_type === 'education_certificate').map((doc) => [String(doc.id), `Document ${doc.id} (${doc.verification_status})`])} />
         <label className="onboarding-field"><span>Upload education certificate</span><input aria-label="Upload education certificate" className="onboarding-file-input" type="file" accept="application/pdf,image/jpeg,image/png" disabled={busy || submitted} onChange={(event) => { const file = event.target.files?.[0]; event.currentTarget.value = ''; void upload('education_certificate', file); }} /></label>
@@ -875,7 +878,7 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
 
     return <><Panel title="Onboarding status"><div className="onboarding-stage"><span>Server-authoritative stage</span><strong>{formatEnumText(snapshot.status.stage)}</strong></div>
       {snapshot.status.review_notes && <div className="review-notes"><strong>HR feedback</strong><p>{snapshot.status.review_notes}</p></div>}
-      <ul className="onboarding-checklist">{onboardingSections.slice(0, 8).map((label, index) => <li key={label}><button className="text-button" disabled={!onboardingSectionUnlocked(index, passwordConfirmed, snapshot.policies, snapshot.orientation)} onClick={() => { setError(''); setNotice(''); setSection(index); }}>{label}</button></li>)}</ul>
+      <ul className="onboarding-checklist">{onboardingSections.slice(0, 8).map((label, index) => <li key={label}><button className="text-button" disabled={!onboardingSectionUnlocked(index, passwordConfirmed, snapshot)} onClick={() => { setError(''); setNotice(''); setSection(index); }}>{label}</button></li>)}</ul>
       {snapshot.status.stage === 'profile_pending' && <button className="primary-button" disabled={busy} onClick={() => void perform('Profile stage submitted. Required policy/orientation steps are still server checked.', () => saveJson('/api/v1/onboarding/profile-submit', 'POST', {}))}>Save profile and continue</button>}
       {snapshot.status.stage === 'rejected' && <p className="form-error">This submission was rejected. Contact HR for an authorized next step; this screen cannot reopen it.</p>}
       {snapshot.status.stage === 'ready_for_review' && <button className="primary-button" disabled={busy} onClick={() => void perform('Onboarding submitted for HR review. Dashboard access remains restricted.', () => saveJson('/api/v1/onboarding/submit', 'POST', {}))}>Submit onboarding to HR</button>}
@@ -885,15 +888,19 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
   })();
 
   const canAdvance = section < onboardingSections.length - 1
-    && onboardingSectionUnlocked(section + 1, passwordConfirmed, snapshot.policies, snapshot.orientation);
+    && onboardingSectionUnlocked(section + 1, passwordConfirmed, snapshot);
+  const nextSectionBlocker = section < onboardingSections.length - 1
+    ? onboardingSectionBlocker(section + 1, passwordConfirmed, snapshot)
+    : null;
 
   return <div className="onboarding-page"><div className="hero compact"><div><div className="hero-kicker">Secure onboarding</div><h1>Candidate journey</h1><p>Follow each guided step: reset or confirm password, accept company policies, watch the full HR video, and submit your onboarding details to unlock your dashboard.</p></div></div>
     <div className="onboarding-progress"><div className="onboarding-stage"><span>Server status</span><strong>{formatEnumText(snapshot.status.stage)}</strong></div>
       <div className="onboarding-tabs" role="tablist" aria-label="Onboarding sections">{onboardingSections.map((label, index) => {
-        const unlocked = onboardingSectionUnlocked(index, passwordConfirmed, snapshot.policies, snapshot.orientation);
+        const unlocked = onboardingSectionUnlocked(index, passwordConfirmed, snapshot);
         return <button key={label} type="button" role="tab" aria-selected={index === section} className={index === section ? 'active' : ''} disabled={!unlocked} onClick={() => { if (unlocked) { setError(''); setNotice(''); setSection(index); } }}>{index + 1}. {label}</button>;
       })}</div>
     </div>
+    {nextSectionBlocker && section < onboardingSections.length - 1 && <p className="status onboarding-next-requirement" role="status">Next section locked: {nextSectionBlocker}</p>}
     {error && <p className="form-error" role="alert">{error}</p>}{notice && <p className="success-notice" role="status">{notice}</p>}
     {sectionBody}
     <div className="onboarding-actions"><button type="button" className="secondary-button" disabled={section === 0} onClick={() => { setError(''); setNotice(''); setSection(Math.max(0, section - 1)); }}>Previous</button>

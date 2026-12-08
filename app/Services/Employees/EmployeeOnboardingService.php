@@ -141,15 +141,18 @@ class EmployeeOnboardingService
             if ($this->stage($actor) !== 'ready_for_review') {
                 throw ValidationException::withMessages(['stage' => 'Complete the required onboarding stages first.']);
             }
+            $employee = Employee::query()->where('user_id', $actor->id)->lockForUpdate()->firstOrFail();
             app(OnboardingEmploymentClassificationService::class)->validateForSubmission($actor);
-            foreach ($actor->employee->educationRecords()->lockForUpdate()->pluck('id') as $educationId) {
+            $educationIds = $employee->educationRecords()->lockForUpdate()->pluck('id');
+            if ($educationIds->isEmpty()) {
+                throw ValidationException::withMessages(['education' => 'Add at least one complete education record before submission.']);
+            }
+            foreach ($educationIds as $educationId) {
                 app(OnboardingEducationService::class)->validateForSubmission($actor, (int) $educationId);
             }
-            app(EmployeeDocumentService::class)->assertRequirementsReady(
-                Employee::query()->where('user_id', $actor->id)->firstOrFail(),
-            );
+            app(EmployeeDocumentService::class)->assertRequirementsReady($employee);
+            $this->assertProfileRequirementsComplete($actor, $employee);
             $submittedAt = now('UTC');
-            $employee = Employee::query()->where('user_id', $actor->id)->firstOrFail();
             $version = $record->submitted_at_utc === null
                 ? max(1, (int) $record->submission_version)
                 : max((int) $record->submission_version, (int) DB::table('employee_onboarding_submission_history')
@@ -472,6 +475,63 @@ class EmployeeOnboardingService
                 'Onboarding ready for review', 'An employee submitted onboarding for review. Open Onboarding to review the form and documents.',
                 $occurrence, 'employees.provision',
             );
+        }
+    }
+
+    /** Enforce every field displayed as required before an onboarding submission is recorded. */
+    private function assertProfileRequirementsComplete(User $actor, Employee $employee): void
+    {
+        $user = User::query()->whereKey($actor->id)->lockForUpdate()->firstOrFail();
+        $details = $employee->personalDetails()->first();
+        $requiredPersonal = [
+            'full_name' => $user->name,
+            'father_name' => $details?->father_name,
+            'mother_name' => $details?->mother_name,
+            'date_of_birth' => $details?->date_of_birth,
+            'gender' => $details?->gender,
+            'personal_email' => $details?->personal_email,
+            'mobile_number' => $details?->mobile_number,
+        ];
+        foreach ($requiredPersonal as $field => $value) {
+            if ($value === null || trim((string) $value) === '') {
+                throw ValidationException::withMessages([$field => 'Complete this required personal information field before continuing.']);
+            }
+        }
+        if (filter_var($details->personal_email, FILTER_VALIDATE_EMAIL) === false) {
+            throw ValidationException::withMessages(['personal_email' => 'Enter a valid personal email address.']);
+        }
+        $photo = $employee->documents()->where('document_type', 'passport_photo')
+            ->whereIn('verification_status', ['pending', 'verified'])->orderByDesc('id')->first();
+        if ($photo === null) {
+            throw ValidationException::withMessages(['passport_photo' => 'Upload a valid profile photograph before continuing.']);
+        }
+
+        $addresses = $employee->addresses()->whereNull('effective_to')->get()->keyBy('address_type');
+        foreach (['current', 'permanent'] as $type) {
+            $address = $addresses->get($type);
+            if ($address === null) {
+                throw ValidationException::withMessages(['addresses' => 'Save both current and permanent addresses before continuing.']);
+            }
+            foreach (['line_1', 'locality', 'city', 'district', 'state', 'postal_code', 'country_code'] as $field) {
+                $value = $address->getAttribute($field);
+                if ($value === null || trim((string) $value) === '') {
+                    throw ValidationException::withMessages([
+                        'addresses' => 'Complete every required field in both current and permanent addresses before continuing.',
+                    ]);
+                }
+            }
+        }
+
+        $hasEmergencyContact = $employee->emergencyContacts()->whereNull('effective_to')
+            ->whereNotNull('contact_name')->where('contact_name', '<>', '')
+            ->whereNotNull('relationship')->where('relationship', '<>', '')
+            ->whereNotNull('phone_number')->where('phone_number', '<>', '')->exists();
+        if (! $hasEmergencyContact) {
+            throw ValidationException::withMessages(['emergency_contacts' => 'Save at least one complete emergency contact before continuing.']);
+        }
+
+        if (! $employee->educationRecords()->exists()) {
+            throw ValidationException::withMessages(['education' => 'Add at least one complete education record before continuing.']);
         }
     }
 

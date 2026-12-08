@@ -1,11 +1,31 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  buildEmploymentClassification, onboardingDashboardAllowed, onboardingPoliciesComplete,
+  buildEmploymentClassification, onboardingAddressAndContactsComplete, onboardingDashboardAllowed, onboardingEducationComplete,
+  onboardingEmploymentComplete, onboardingPersonalComplete, onboardingPoliciesComplete, onboardingSectionBlocker,
   onboardingSectionUnlocked, onboardingVideoComplete, parseYoutubePlaybackMessage, policyContentPath, unwrapPage, unwrapPolicies, youtubePlayerUrl,
-  type Orientation, type PolicyItem,
+  type CandidateSnapshot, type Orientation, type PolicyItem,
 } from './onboarding';
 
 afterEach(() => vi.unstubAllGlobals());
+
+function completeCandidateSnapshot(): CandidateSnapshot {
+  const photo = { id: 1, document_type: 'passport_photo', verification_status: 'pending' };
+  const certificate = { id: 2, document_type: 'education_certificate', verification_status: 'pending' };
+  const marksheet = { id: 3, document_type: 'education_marksheet', verification_status: 'pending' };
+  const address = { line_1: '1 Main Road', locality: 'Central', city: 'Delhi', district: 'Delhi', state: 'Delhi', postal_code: '110001', country_code: 'IN' };
+  return {
+    status: { stage: 'profile_pending', review_notes: null },
+    personal: { full_name: 'Asha', father_name: 'Parent', mother_name: 'Parent', date_of_birth: '2000-01-01', gender: 'prefer_not_to_say', personal_email: 'asha@example.com', mobile_number: '9876543210', photo_document_id: 1 },
+    addresses: { current_address: address, permanent_address: address },
+    classification: { employment_category: 'fresher' },
+    employment: { records: [], experience: { is_complete: true, confirmation: { status: 'not_required' } } },
+    education: { data: [{ qualification: 'Bachelor', course: 'Arts', institution: 'College', board_or_university: 'University', passing_year: 2022, qualification_status: 'completed', score_type: 'percentage', score_value: 80, score_max: 100, certificate_document_id: 2, marksheet_document_id: 3 }] },
+    documents: { data: [photo, certificate, marksheet] },
+    policies: [{ id: 1, policy_type: 'handbook', version: 'v1', sha256: 'a'.repeat(64), media_type: 'pdf', mandatory: true, accepted: true, read_completed: true, content_url: '/api/v1/onboarding/policies/1/content' }],
+    orientation: { configured: true, content_version: 'v1', duration_seconds: 30, max_playback_rate: 1, position_seconds: 30, verified_position_seconds: 30, completed_at_utc: '2026-12-07T10:00:00Z', content_url: '/api/v1/onboarding/orientation/content' },
+    emergencyContacts: { data: [{ contact_name: 'Contact', relationship: 'Parent', phone_number: '9876543210' }] },
+  };
+}
 
 describe('candidate onboarding contracts', () => {
   it('normalizes the YouTube embed origin and widgetid to match the browser origin', () => {
@@ -68,7 +88,7 @@ describe('candidate onboarding contracts', () => {
     expect(unwrapPolicies({})).toEqual([]);
   });
 
-  it('enforces sequential password -> policies -> video -> profile step locking', () => {
+  it('enforces sequential password -> policies -> video -> saved profile completion step locking', () => {
     const unaccepted: PolicyItem[] = [{
       id: 1, policy_type: 'nda', version: 'v1', media_type: 'pdf', sha256: 'a'.repeat(64),
       mandatory: true, accepted: false, read_completed: false, content_url: '/api/v1/onboarding/policies/1/content',
@@ -79,6 +99,7 @@ describe('candidate onboarding contracts', () => {
       position_seconds: 10, verified_position_seconds: 10, completed_at_utc: null, content_url: '/api/v1/onboarding/orientation/content',
     };
     const finishedVideo: Orientation = { ...unfinishedVideo, completed_at_utc: '2026-12-07T10:00:00Z' };
+    const snapshot = completeCandidateSnapshot();
 
     expect(onboardingPoliciesComplete([])).toBe(false);
     expect(onboardingPoliciesComplete(unaccepted)).toBe(false);
@@ -87,19 +108,40 @@ describe('candidate onboarding contracts', () => {
     expect(onboardingVideoComplete(finishedVideo)).toBe(true);
 
     // Before confirming password: only step 0 accessible
-    expect(onboardingSectionUnlocked(0, false, unaccepted, unfinishedVideo)).toBe(true);
-    expect(onboardingSectionUnlocked(1, false, unaccepted, unfinishedVideo)).toBe(false);
+    snapshot.policies = unaccepted;
+    snapshot.orientation = unfinishedVideo;
+    expect(onboardingSectionUnlocked(0, false, snapshot)).toBe(true);
+    expect(onboardingSectionUnlocked(1, false, snapshot)).toBe(false);
 
     // After password, before policy accept: step 1 accessible, step 2+ blocked
-    expect(onboardingSectionUnlocked(1, true, unaccepted, unfinishedVideo)).toBe(true);
-    expect(onboardingSectionUnlocked(2, true, unaccepted, unfinishedVideo)).toBe(false);
+    expect(onboardingSectionUnlocked(1, true, snapshot)).toBe(true);
+    expect(onboardingSectionUnlocked(2, true, snapshot)).toBe(false);
 
     // After policy accept, before video end: step 2 accessible, step 3+ blocked
-    expect(onboardingSectionUnlocked(2, true, accepted, unfinishedVideo)).toBe(true);
-    expect(onboardingSectionUnlocked(3, true, accepted, unfinishedVideo)).toBe(false);
+    snapshot.policies = accepted;
+    expect(onboardingSectionUnlocked(2, true, snapshot)).toBe(true);
+    expect(onboardingSectionUnlocked(3, true, snapshot)).toBe(false);
 
     // After full video end: profile & review unlocked
-    expect(onboardingSectionUnlocked(3, true, accepted, finishedVideo)).toBe(true);
-    expect(onboardingSectionUnlocked(8, true, accepted, finishedVideo)).toBe(true);
+    snapshot.orientation = finishedVideo;
+    expect(onboardingSectionUnlocked(3, true, snapshot)).toBe(true);
+    expect(onboardingSectionUnlocked(8, true, snapshot)).toBe(true);
+    expect(onboardingSectionUnlocked(4, true, { ...snapshot, personal: { ...snapshot.personal, father_name: '' } })).toBe(false);
+    expect(onboardingSectionUnlocked(5, true, { ...snapshot, emergencyContacts: { data: [] } })).toBe(false);
+    expect(onboardingSectionUnlocked(6, true, { ...snapshot, education: { data: [] } })).toBe(false);
+    expect(onboardingSectionUnlocked(7, true, { ...snapshot, classification: {} })).toBe(false);
+    expect(onboardingSectionUnlocked(8, true, { ...snapshot, documents: { data: [] } })).toBe(false);
+    expect(onboardingSectionBlocker(4, true, { ...snapshot, personal: { ...snapshot.personal, father_name: '' } }))
+      .toContain('personal detail');
+  });
+
+  it('requires completed education evidence and a valid saved work classification', () => {
+    const snapshot = completeCandidateSnapshot();
+    expect(onboardingPersonalComplete(snapshot.personal)).toBe(true);
+    expect(onboardingAddressAndContactsComplete(snapshot.addresses, snapshot.emergencyContacts)).toBe(true);
+    expect(onboardingEducationComplete(snapshot.education, snapshot.documents.data)).toBe(true);
+    expect(onboardingEducationComplete(snapshot.education, snapshot.documents.data.filter((document) => document.id !== 3))).toBe(false);
+    expect(onboardingEmploymentComplete(snapshot.classification, snapshot.employment)).toBe(true);
+    expect(onboardingEmploymentComplete({ employment_category: 'experienced', declared_experience_years: 1, declared_experience_months: 0, previous_employer_count: 1 }, { records: [], experience: {} })).toBe(false);
   });
 });

@@ -1990,7 +1990,7 @@ export function OnboardingReviewQueue() {
   });
   const selectedRow = reviewRows.find((row) => Number(row.employee_id ?? row.id) === selectedId);
   const selectedDecision = selectedId === null ? 'approved' : decision[String(selectedId)] ?? 'approved';
-  return <section className="glass-card employee-data-card onboarding-review-queue"><div className="review-queue-heading"><div><p className="review-kicker">Employee records</p><h2>Onboarding review</h2><p>Review the submitted form and its private files together. Decisions and each submitted version are stored by the server.</p></div><span className="review-queue-count">{totalReviews} awaiting review</span></div>
+  return <section className="glass-card employee-data-card onboarding-review-queue"><div className="review-queue-heading"><div><p className="review-kicker">Employee records</p><h2>Onboarding review</h2><p>Only employees who have completed the required steps and submitted their form appear here. Draft or incomplete profiles remain in the employee directory until they submit. Review the submitted form and its private files together; decisions and each submitted version are stored by the server.</p></div><span className="review-queue-count">{totalReviews} awaiting review</span></div>
     {query.isPending && <p role="status">Loading review queue…</p>}{query.isError && <p role="alert" className="status error">Onboarding queue is unavailable for this workspace.</p>}
     {!query.isPending && !query.isError && reviewRows.length === 0 && <p className="role-empty">No pending candidate onboarding reviews.</p>}
     <div className="review-employee-list">{reviewRows.map((row, index) => {

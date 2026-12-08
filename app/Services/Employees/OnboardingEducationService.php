@@ -178,8 +178,20 @@ class OnboardingEducationService
         $snapshot = $this->snapshot($record);
         Validator::make($snapshot, $this->rules(true))->validate();
         $this->validateCombined($snapshot, []);
+        foreach (['qualification', 'course', 'institution', 'board_or_university', 'score_type', 'score_value'] as $field) {
+            $value = $record->getAttribute($field);
+            if ($value === null || trim((string) $value) === '') {
+                throw ValidationException::withMessages([$field => 'Complete this required education field before submission.']);
+            }
+        }
         if ($record->qualification_status === null || $record->verification_status === 'rejected') {
             throw ValidationException::withMessages(['education_record' => 'Complete the qualification status and correct any rejected record first.']);
+        }
+        if ($record->qualification_status === 'completed' && $record->passing_year === null) {
+            throw ValidationException::withMessages(['passing_year' => 'A completed qualification needs its passing year.']);
+        }
+        if ($record->score_type === 'cgpa' && $record->score_max === null) {
+            throw ValidationException::withMessages(['score_max' => 'Choose the maximum CGPA scale.']);
         }
         foreach (EducationEvidenceRequirements::fields($record) as $field) {
             if ($record->getAttribute($field) === null) {

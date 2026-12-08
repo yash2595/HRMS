@@ -21,7 +21,12 @@ class EmployeeEducationRecordResource extends JsonResource
             'passing_year' => $this->passing_year,
             'score_type' => $this->score_type,
             'score_value' => $this->score_value,
+            'score_max' => $this->score_max,
+            'specialization' => $this->specialization,
+            'qualification_status' => $this->qualification_status,
             'verification_status' => $this->verification_status,
+            'certificate_document_id' => $this->certificate_document_id,
+            'marksheet_document_id' => $this->marksheet_document_id,
         ];
     }
 }

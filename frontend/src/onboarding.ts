@@ -75,6 +75,91 @@ export function onboardingVideoComplete(orientation: Orientation): boolean {
   return Boolean(orientation.configured && orientation.completed_at_utc);
 }
 
+function hasValue(value: unknown): boolean {
+  return value !== null && value !== undefined && String(value).trim() !== '';
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
+function educationRecordComplete(record: Record<string, unknown>, documents: DocumentItem[]): boolean {
+  const required = ['qualification', 'course', 'institution', 'board_or_university', 'qualification_status', 'score_type', 'score_value'];
+  if (required.some((field) => !hasValue(record[field]))) return false;
+  const status = String(record.qualification_status);
+  if (status === 'completed' && !hasValue(record.passing_year)) return false;
+  if (status !== 'completed' && hasValue(record.passing_year)) return false;
+  const scoreType = String(record.score_type);
+  if (!['percentage', 'cgpa'].includes(scoreType) || !hasValue(record.score_value)) return false;
+  if (scoreType === 'cgpa' && !hasValue(record.score_max)) return false;
+
+  const qualification = String(record.qualification).trim().toLowerCase();
+  const evidenceTypes = qualification === 'professional certification' || qualification === 'professional_certification'
+    || qualification.startsWith('professional certification:')
+    ? [['certificate_document_id', 'education_certificate']]
+    : status === 'completed'
+      ? [['marksheet_document_id', 'education_marksheet'], ['certificate_document_id', 'education_certificate']]
+      : [];
+  return evidenceTypes.every(([field, type]) => {
+    const documentId = Number(record[field]);
+    return Number.isInteger(documentId) && documents.some((document) => document.id === documentId
+      && document.document_type === type && document.verification_status !== 'rejected');
+  });
+}
+
+export function onboardingPersonalComplete(personal: Record<string, unknown>): boolean {
+  return ['full_name', 'father_name', 'mother_name', 'date_of_birth', 'gender', 'personal_email', 'mobile_number', 'photo_document_id']
+    .every((field) => hasValue(personal[field]));
+}
+
+export function onboardingAddressAndContactsComplete(
+  addresses: Record<string, unknown>, emergencyContacts: Page<Record<string, unknown>>,
+): boolean {
+  const addressFields = ['line_1', 'locality', 'city', 'district', 'state', 'postal_code', 'country_code'];
+  const current = addresses.current_address;
+  const permanent = addresses.permanent_address;
+  if (!isRecord(current) || !isRecord(permanent)
+    || addressFields.some((field) => !hasValue(current[field]) || !hasValue(permanent[field]))) return false;
+  return emergencyContacts.data.some((contact) =>
+    ['contact_name', 'relationship', 'phone_number'].every((field) => hasValue(contact[field])));
+}
+
+export function onboardingEducationComplete(
+  education: Page<Record<string, unknown>>, documents: DocumentItem[],
+): boolean {
+  return education.data.length > 0 && education.data.every((record) => educationRecordComplete(record, documents));
+}
+
+export function onboardingEmploymentComplete(
+  classification: Record<string, unknown>, employment: Record<string, unknown>, documents: DocumentItem[] = [],
+): boolean {
+  const category = classification.employment_category;
+  if (category === 'fresher') {
+    const records = Array.isArray(employment.records) ? employment.records : [];
+    return records.length === 0 && !documents.some((document) => document.document_type === 'employment_proof'
+      && ['pending', 'verified'].includes(document.verification_status));
+  }
+  if (category !== 'experienced') return false;
+  const years = Number(classification.declared_experience_years);
+  const months = Number(classification.declared_experience_months);
+  const employers = Number(classification.previous_employer_count);
+  const records = Array.isArray(employment.records) ? employment.records.filter(isRecord) : [];
+  const experience = isRecord(employment.experience) ? employment.experience : {};
+  const confirmation = isRecord(experience.confirmation) ? experience.confirmation : {};
+  return Number.isInteger(years) && years >= 0 && years <= 100
+    && Number.isInteger(months) && months >= 0 && months <= 11 && (years > 0 || months > 0)
+    && Number.isInteger(employers) && employers > 0 && records.length === employers
+    && records.every((record) => ['company_name', 'company_address', 'joined_on', 'designation', 'department', 'experience_kind']
+      .every((field) => hasValue(record[field])))
+    && experience.is_complete === true && confirmation.status === 'current';
+}
+
+export function onboardingDocumentsComplete(personal: Record<string, unknown>, documents: DocumentItem[]): boolean {
+  const photoId = Number(personal.photo_document_id);
+  return Number.isInteger(photoId) && documents.some((document) => document.id === photoId
+    && document.document_type === 'passport_photo' && document.verification_status !== 'rejected');
+}
+
 export function youtubePlayerUrl(
   contentUrl: string,
   origin = typeof window !== 'undefined' ? window.location.origin : '',
@@ -136,15 +221,46 @@ export function parseYoutubePlaybackMessage(raw: string): { playerState?: number
 export function onboardingSectionUnlocked(
   index: number,
   passwordConfirmed: boolean,
-  policies: PolicyItem[],
-  orientation: Orientation,
+  snapshot: CandidateSnapshot,
 ): boolean {
   if (index <= 0) return true;
+  if (index === 8 && ['hr_review', 'approved', 'rejected'].includes(snapshot.status.stage)) return true;
   if (!passwordConfirmed) return false;
   if (index === 1) return true;
-  if (!onboardingPoliciesComplete(policies)) return false;
+  if (!onboardingPoliciesComplete(snapshot.policies)) return false;
   if (index === 2) return true;
-  return onboardingVideoComplete(orientation);
+  if (!onboardingVideoComplete(snapshot.orientation)) return false;
+  if (index === 3) return true;
+  if (!onboardingPersonalComplete(snapshot.personal)) return false;
+  if (index === 4) return true;
+  if (!onboardingAddressAndContactsComplete(snapshot.addresses, snapshot.emergencyContacts)) return false;
+  if (index === 5) return true;
+  if (!onboardingEducationComplete(snapshot.education, snapshot.documents.data)) return false;
+  if (index === 6) return true;
+  if (!onboardingEmploymentComplete(snapshot.classification, snapshot.employment, snapshot.documents.data)) return false;
+  if (index === 7) return true;
+  if (!onboardingDocumentsComplete(snapshot.personal, snapshot.documents.data)) return false;
+  return index === 8;
+}
+
+export function onboardingSectionBlocker(index: number, passwordConfirmed: boolean, snapshot: CandidateSnapshot): string | null {
+  if (index <= 0) return null;
+  if (!passwordConfirmed) return 'Confirm your password before continuing.';
+  if (index === 1) return null;
+  if (!onboardingPoliciesComplete(snapshot.policies)) return 'Read and accept every required company policy.';
+  if (index === 2) return null;
+  if (!onboardingVideoComplete(snapshot.orientation)) return 'Finish the required orientation video.';
+  if (index === 3) return null;
+  if (!onboardingPersonalComplete(snapshot.personal)) return 'Complete and save every required personal detail and upload your profile photo.';
+  if (index === 4) return null;
+  if (!onboardingAddressAndContactsComplete(snapshot.addresses, snapshot.emergencyContacts)) return 'Save both addresses and at least one complete emergency contact.';
+  if (index === 5) return null;
+  if (!onboardingEducationComplete(snapshot.education, snapshot.documents.data)) return 'Save at least one complete education record and its required evidence.';
+  if (index === 6) return null;
+  if (!onboardingEmploymentComplete(snapshot.classification, snapshot.employment, snapshot.documents.data)) return 'Save your employment category and complete any required work history.';
+  if (index === 7) return null;
+  if (!onboardingDocumentsComplete(snapshot.personal, snapshot.documents.data)) return 'Upload and save your required profile photo before review.';
+  return null;
 }
 
 async function data<T>(path: string, init?: RequestInit): Promise<T> {
