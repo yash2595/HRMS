@@ -337,7 +337,7 @@ export function RoleDashboardRouter({ role, name, unread = 0 }: { role: Role; na
               <span style={{ color: 'var(--a)' }}>Compliance Required</span> for Candidate Onboarding Access
             </h3>
             <div className="s" style={{ marginTop: 4 }}>
-              Candidates cannot unlock their regular dashboard until they read and accept all required HR policies and complete the non-skippable orientation video.
+              Candidates cannot unlock their regular dashboard until they read and accept all required HR policies and complete the HR policy orientation video.
             </div>
             <div className="bt" style={{ marginTop: 10 }}>
               <Link className="chp" to="/policies"><PortalIcon name="vid" size={15} /> Orientation Videos</Link>

@@ -13,9 +13,10 @@ class VersionedCache
      */
     public static function get(string $versionKey, string $dataKey): array
     {
-        $values = Cache::many([$versionKey, $dataKey]);
+        $namespacedKey = 'vc2:'.$dataKey;
+        $values = Cache::many([$versionKey, $namespacedKey]);
         $version = is_numeric($values[$versionKey] ?? null) ? (int) $values[$versionKey] : 0;
-        $entry = $values[$dataKey] ?? null;
+        $entry = $values[$namespacedKey] ?? null;
 
         if (is_array($entry) && (int) ($entry['v'] ?? -1) === $version && array_key_exists('p', $entry)) {
             return ['hit' => true, 'version' => $version, 'payload' => $entry['p']];
@@ -26,7 +27,8 @@ class VersionedCache
 
     public static function put(string $dataKey, int $version, mixed $payload, int $ttlSeconds): void
     {
-        Cache::put($dataKey, ['v' => $version, 'p' => $payload], $ttlSeconds);
+        $normalized = json_decode(json_encode($payload, JSON_THROW_ON_ERROR), true, 512, JSON_THROW_ON_ERROR);
+        Cache::put('vc2:'.$dataKey, ['v' => $version, 'p' => $normalized], $ttlSeconds);
     }
 
     public static function bump(string $versionKey): void

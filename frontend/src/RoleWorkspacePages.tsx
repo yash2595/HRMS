@@ -459,11 +459,19 @@ export function expandPanelRows(payload: unknown): Array<{ id: string; title: st
       }
       if (sectionRows.length > 0) return sectionRows;
     }
-    const arrayEntries = Object.entries(obj).filter(([, value]) => Array.isArray(value));
+    if (Array.isArray(obj.data) && ('current_page' in obj || 'first_page_url' in obj || 'per_page' in obj || 'links' in obj)) {
+      return rows(obj.data).map((row, index) => ({
+        id: String(row.id ?? row.employee_id ?? index),
+        title: extractRowTitle(row, index),
+        fields: cleanRecordFields(row),
+      }));
+    }
+    const ignoredKeys = new Set(['links', 'meta', 'first_page_url', 'last_page_url', 'next_page_url', 'prev_page_url', 'path']);
+    const arrayEntries = Object.entries(obj).filter(([key, value]) => !ignoredKeys.has(key) && Array.isArray(value));
     if (arrayEntries.length > 0) {
       const expanded: Array<{ id: string; title: string; fields: Array<[string, string]> }> = [];
       const scalarFields = cleanRecordFields(
-        Object.fromEntries(Object.entries(obj).filter(([, value]) => !Array.isArray(value) && (typeof value !== 'object' || value === null))),
+        Object.fromEntries(Object.entries(obj).filter(([key, value]) => !ignoredKeys.has(key) && !Array.isArray(value) && (typeof value !== 'object' || value === null))),
       );
       if (scalarFields.length > 0) {
         expanded.push({ id: 'summary-metrics', title: 'Summary', fields: scalarFields });
@@ -564,7 +572,7 @@ function DataPanel({ panel, data, error, errorStatus, pending, retry }: { panel:
   return <section className="glass-card employee-data-card role-data-panel"><h2>{panel.title}</h2>
     {panel.description && <p>{panel.description}</p>}
     {pending ? <p role="status">Loading authorized records…</p> : error ? <><p role="alert" className="status error">{errorText}</p><button className="secondary-button" onClick={retry}>Retry</button></>
-      : values.length === 0 ? <p className="status">No records returned for this workspace.</p>
+      : values.length === 0 ? <p className="status">No records found.</p>
         : <div className="employee-table-wrap"><table><thead><tr><th>Record</th><th>Details</th></tr></thead><tbody>{values.map((row) => {
           const cleanFields = row.fields.filter(([key, value]) => !(key === 'Name' && value === row.title) && !(key === 'Title' && value === row.title));
           return <tr key={row.id}><td className="role-record-title">{row.title}</td><td>{cleanFields.length === 0 ? '—' : <div className="role-fields-wrap">{cleanFields.map(([key, value]) => {
@@ -698,7 +706,7 @@ function EmployeeLifecycle() {
   const [proof, setProof] = useState<Record<string, string>>({});
   const restore = useMutation({ mutationFn: ({ id, reactivate }: { id: string; reactivate: boolean }) => api(`/api/v1/employees/${reactivate ? '' : 'archived/'}${encodeURIComponent(id)}/${reactivate ? 'reactivate' : 'restore'}`, { method: 'POST', body: JSON.stringify({ current_password: proof[`${id}:password`], mfa_code: proof[`${id}:mfa`], reason: proof[`${id}:reason`], confirmation: proof[`${id}:confirmation`] }) }), onSuccess: () => { void client.invalidateQueries({ queryKey: ['role-panels'] }); } });
   const values = rows(query.data?.data);
-  return <section className="glass-card employee-data-card"><h2>Archived employees</h2>{query.isError && <p role="alert" className="status error">Archived employee list unavailable.</p>}{values.map((row, i) => { const id = String(row.id ?? row.employee_id ?? i); return <div className="role-lifecycle-row" key={id}><p>{cleanSummaryText(row)}</p><label>Reason<input minLength={10} value={proof[`${id}:reason`] ?? ''} onChange={(e) => setProof((s) => ({ ...s, [`${id}:reason`]: e.target.value }))} /></label><label>Type employee number to confirm<input required value={proof[`${id}:confirmation`] ?? ''} onChange={(e) => setProof((s) => ({ ...s, [`${id}:confirmation`]: e.target.value }))} /></label><label>Current password<input type="password" autoComplete="current-password" value={proof[`${id}:password`] ?? ''} onChange={(e) => setProof((s) => ({ ...s, [`${id}:password`]: e.target.value }))} /></label><label>MFA code (when required)<input inputMode="numeric" value={proof[`${id}:mfa`] ?? ''} onChange={(e) => setProof((s) => ({ ...s, [`${id}:mfa`]: e.target.value }))} /></label><div className="role-action-row"><button className="secondary-button" disabled={!proof[`${id}:password`] || !proof[`${id}:reason`] || !proof[`${id}:confirmation`] || restore.isPending} onClick={() => restore.mutate({ id, reactivate: false })}>Restore archived record</button><button className="primary-button" disabled={!proof[`${id}:password`] || !proof[`${id}:reason`] || !proof[`${id}:confirmation`] || restore.isPending} onClick={() => restore.mutate({ id, reactivate: true })}>Reactivate account</button></div></div>; })}{restore.isError && <p role="alert" className="status error">{restore.error instanceof ApiError ? restore.error.message : 'Lifecycle action was not completed.'}</p>}{restore.isSuccess && <p role="status">Lifecycle change saved. Account access remains subject to server eligibility checks.</p>}</section>;
+  return <section className="glass-card employee-data-card"><h2>Archived employees</h2>{query.isPending && <p role="status">Loading archived employees…</p>}{query.isError && <p role="alert" className="status error">Archived employee list unavailable.</p>}{!query.isPending && !query.isError && values.length === 0 && <p className="status">No archived employees.</p>}{values.map((row, i) => { const id = String(row.id ?? row.employee_id ?? i); return <div className="role-lifecycle-row" key={id}><p>{cleanSummaryText(row)}</p><label>Reason<input minLength={10} value={proof[`${id}:reason`] ?? ''} onChange={(e) => setProof((s) => ({ ...s, [`${id}:reason`]: e.target.value }))} /></label><label>Type employee number to confirm<input required value={proof[`${id}:confirmation`] ?? ''} onChange={(e) => setProof((s) => ({ ...s, [`${id}:confirmation`]: e.target.value }))} /></label><label>Current password<input type="password" autoComplete="current-password" value={proof[`${id}:password`] ?? ''} onChange={(e) => setProof((s) => ({ ...s, [`${id}:password`]: e.target.value }))} /></label><label>MFA code (when required)<input inputMode="numeric" value={proof[`${id}:mfa`] ?? ''} onChange={(e) => setProof((s) => ({ ...s, [`${id}:mfa`]: e.target.value }))} /></label><div className="role-action-row"><button className="secondary-button" disabled={!proof[`${id}:password`] || !proof[`${id}:reason`] || !proof[`${id}:confirmation`] || restore.isPending} onClick={() => restore.mutate({ id, reactivate: false })}>Restore archived record</button><button className="primary-button" disabled={!proof[`${id}:password`] || !proof[`${id}:reason`] || !proof[`${id}:confirmation`] || restore.isPending} onClick={() => restore.mutate({ id, reactivate: true })}>Reactivate account</button></div></div>; })}{restore.isError && <p role="alert" className="status error">{restore.error instanceof ApiError ? restore.error.message : 'Lifecycle action was not completed.'}</p>}{restore.isSuccess && <p role="status">Lifecycle change saved. Account access remains subject to server eligibility checks.</p>}</section>;
 }
 
 function EmployeeExitManagement() {
@@ -1601,7 +1609,7 @@ function ShiftScheduleManager() {
           <label>Code<input maxLength={32} value={schedule.code} onChange={(event) => setSchedule({ ...schedule, code: event.target.value })} required /></label>
           <label>Version<input type="number" min="1" max="65535" value={schedule.version} onChange={(event) => setSchedule({ ...schedule, version: event.target.value })} required /></label>
           <label>Name<input maxLength={120} value={schedule.name} onChange={(event) => setSchedule({ ...schedule, name: event.target.value })} required /></label>
-          <label>Timezone (IANA)<input value={schedule.timezone} onChange={(event) => setSchedule({ ...schedule, timezone: event.target.value })} required /></label>
+          <label>Timezone<input value={schedule.timezone} onChange={(event) => setSchedule({ ...schedule, timezone: event.target.value })} required /></label>
           <label>Department<select value={schedule.department_id} onChange={(event) => setSchedule({ ...schedule, department_id: event.target.value, team_id: '' })}><option value="">All permitted scope</option>{departments.map((item) => <option key={String(item.id)} value={String(item.id)}>{String(item.name ?? item.code ?? item.id)}</option>)}</select></label>
           <label>Team<select disabled={!schedule.department_id} value={schedule.team_id} onChange={(event) => setSchedule({ ...schedule, team_id: event.target.value })}><option value="">{schedule.department_id ? 'Department-wide' : 'Choose department first'}</option>{teams.filter((item) => schedule.department_id && String(item.department_id) === schedule.department_id).map((item) => <option key={String(item.id)} value={String(item.id)}>{String(item.name ?? item.code ?? item.id)}</option>)}</select></label>
           <button type="submit" disabled={createSchedule.isPending}>{createSchedule.isPending ? 'Creating…' : 'Create schedule draft'}</button>
@@ -1635,7 +1643,11 @@ function ShiftScheduleManager() {
 
 export function RoleWorkspacePage({ role, item }: { role: Role; item: Item }) {
   const panels = useMemo(() => roleWorkspacePanels(role, item.path), [role, item.path]);
-  const visiblePanels = (role === 'Admin' && ['/automations', '/settings', '/offices', '/shifts'].includes(item.path)) || ['/meetings', '/performance', '/permissions'].includes(item.path) || (role === 'HR' && (item.path === '/leave' || item.path === '/notices')) ? [] : panels;
+  const visiblePanels = ((role === 'Admin' && ['/automations', '/settings', '/offices', '/shifts'].includes(item.path)) || ['/meetings', '/performance', '/permissions'].includes(item.path) || (role === 'HR' && (item.path === '/leave' || item.path === '/notices'))
+    ? []
+    : panels).filter((panel) => !(role === 'Admin' && item.path === '/employees' && panel.title === 'Archived employees')
+    && !(['Admin', 'HR'].includes(role) && item.path === '/policies' && panel.title === 'Notices')
+    && !(item.path === '/notifications' && panel.title === 'Counts'));
   const panelInterval = item.path === '/notifications' ? 60_000 : ['/approvals', '/tcr', '/leave', '/wfh', '/overtime', '/on-duty', '/automations'].includes(item.path) ? 60_000 : false;
   const queries = useQueries({ queries: visiblePanels.map((panel) => ({ queryKey: ['role-panels', panel.endpoint], queryFn: () => api<PagePayload>(panel.endpoint), refetchInterval: panelInterval, refetchIntervalInBackground: false })) });
   return <div className="resource-page role-workspace-page"><div className="hero compact"><div><div className="hero-kicker">{role} workspace</div><h1>{item.label}</h1></div></div>
@@ -1669,7 +1681,7 @@ export function RoleWorkspacePage({ role, item }: { role: Role; item: Item }) {
     {role === 'Admin' && item.path === '/employees' && <EmployeeLifecycle />}
     {item.path === '/notifications' && <RoleNotificationActions notifications={queries[0]?.data} />}
     {item.path === '/approvals' || item.path === '/tcr' || item.path === '/leave' || item.path === '/wfh' || item.path === '/overtime' || item.path === '/on-duty' ? <ApprovalQueue /> : null}
-    {panels.length === 0 && item.path !== '/import' && item.path !== '/exit' && item.path !== '/policies' && !(role === 'Manager' && item.path === '/finance') && !((role === 'HR' || role === 'Admin') && item.path === '/assets') && <section className="glass-card"><h2>{item.label}</h2><p className="status">No API contract is registered for this module in the current backend.</p></section>}
+    {panels.length === 0 && item.path !== '/import' && item.path !== '/exit' && item.path !== '/policies' && !(role === 'Manager' && item.path === '/finance') && !((role === 'HR' || role === 'Admin') && item.path === '/assets') && <section className="glass-card"><h2>{item.label}</h2><p className="status">This module is not available for the current workspace.</p></section>}
     <div className="role-panel-grid">{visiblePanels.map((panel, index) => <DataPanel key={panel.endpoint} panel={panel} data={queries[index]?.data} pending={queries[index]?.isPending ?? false} error={queries[index]?.isError ?? false} errorStatus={queries[index]?.error instanceof ApiError ? queries[index].error.status : undefined} retry={() => void queries[index]?.refetch()} />)}</div>
   </div>;
 }
@@ -2436,6 +2448,111 @@ function detectVideoDurationSeconds(file: File): Promise<number | null> {
   });
 }
 
+type YouTubeDurationPlayer = { cueVideoById: (videoId: string) => void; getDuration: () => number; destroy: () => void };
+type YouTubePlayerApi = {
+  Player: new (element: HTMLElement, options: {
+    videoId: string;
+    playerVars: Record<string, string | number>;
+    events: { onReady: (event: { target: YouTubeDurationPlayer }) => void; onStateChange: () => void; onError: () => void };
+  }) => YouTubeDurationPlayer;
+};
+type YouTubeWindow = Window & { YT?: YouTubePlayerApi; onYouTubeIframeAPIReady?: () => void };
+
+let youTubePlayerApi: Promise<YouTubePlayerApi> | null = null;
+
+function parseYouTubeVideoId(input: string): string | null {
+  try {
+    const url = new URL(input.trim());
+    if (url.protocol !== 'https:') return null;
+    const host = url.hostname.toLowerCase().replace(/^www\./, '');
+    let candidate = '';
+    if (host === 'youtu.be') candidate = url.pathname.split('/').filter(Boolean)[0] ?? '';
+    else if (['youtube.com', 'youtube-nocookie.com', 'm.youtube.com', 'music.youtube.com'].includes(host)) {
+      if (url.pathname === '/watch') candidate = url.searchParams.get('v') ?? '';
+      else candidate = url.pathname.match(/^\/(?:embed|shorts|live)\/([A-Za-z0-9_-]{11})(?:\/|$)/)?.[1] ?? '';
+    }
+    return /^[A-Za-z0-9_-]{11}$/.test(candidate) ? candidate : null;
+  } catch {
+    return null;
+  }
+}
+
+function loadYouTubePlayerApi(): Promise<YouTubePlayerApi> {
+  const target = window as YouTubeWindow;
+  if (target.YT?.Player) return Promise.resolve(target.YT);
+  if (!youTubePlayerApi) {
+    youTubePlayerApi = new Promise<YouTubePlayerApi>((resolve, reject) => {
+      let settled = false;
+      const previousReady = target.onYouTubeIframeAPIReady;
+      let readyHandler: (() => void) | undefined;
+      const finish = (api: YouTubePlayerApi | null) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timeout);
+        if (target.onYouTubeIframeAPIReady === readyHandler) target.onYouTubeIframeAPIReady = previousReady;
+        if (api?.Player) resolve(api); else reject(new Error('YouTube video details could not be loaded.'));
+      };
+      const timeout = window.setTimeout(() => finish(null), 12000);
+      readyHandler = () => {
+        try { previousReady?.(); } finally { finish(target.YT ?? null); }
+      };
+      target.onYouTubeIframeAPIReady = readyHandler;
+      let script = document.querySelector<HTMLScriptElement>('script[data-eev-youtube-player-api]');
+      if (!script) {
+        script = document.createElement('script');
+        script.src = 'https://www.youtube.com/iframe_api';
+        script.async = true;
+        script.dataset.eevYoutubePlayerApi = 'true';
+        script.onerror = () => finish(null);
+        document.head.append(script);
+      }
+    }).catch((error: unknown) => {
+      youTubePlayerApi = null;
+      throw error;
+    });
+  }
+  return youTubePlayerApi;
+}
+
+function detectYouTubeDurationSeconds(videoId: string): Promise<number | null> {
+  return loadYouTubePlayerApi().then((api) => new Promise<number | null>((resolve) => {
+    const holder = document.createElement('div');
+    holder.setAttribute('aria-hidden', 'true');
+    holder.style.cssText = 'position:fixed;left:-10000px;top:0;width:200px;height:200px;overflow:hidden';
+    document.body.append(holder);
+    let player: YouTubeDurationPlayer | null = null;
+    let poll: number | undefined;
+    let done = false;
+    const finish = (duration: number | null) => {
+      if (done) return;
+      done = true;
+      window.clearTimeout(timeout);
+      if (poll !== undefined) window.clearInterval(poll);
+      try { player?.destroy(); } catch { /* The iframe may have failed before it was ready. */ }
+      holder.remove();
+      resolve(duration);
+    };
+    const check = () => {
+      const seconds = Math.ceil(player?.getDuration() ?? 0);
+      if (seconds >= 1 && seconds <= 14400) finish(seconds);
+    };
+    const timeout = window.setTimeout(() => finish(null), 15000);
+    try {
+      player = new api.Player(holder, {
+        videoId,
+        playerVars: { autoplay: 0, controls: 0, disablekb: 1, enablejsapi: 1, origin: window.location.origin, playsinline: 1 },
+        events: {
+          onReady: (event) => { player = event.target; player.cueVideoById(videoId); check(); poll = window.setInterval(check, 250); },
+          onStateChange: check,
+          onError: () => finish(null),
+        },
+      });
+    } catch {
+      finish(null);
+    }
+  })).catch(() => null);
+}
+
 function OnboardingContentManager() {
   const client = useQueryClient();
   const policiesQuery = useQuery({
@@ -2455,13 +2572,18 @@ function OnboardingContentManager() {
   const [editPolicyForm, setEditPolicyForm] = useState({ title: '', mandatory: true, version: '', originalVersion: '' });
   const [editPolicyFile, setEditPolicyFile] = useState<File | null>(null);
 
-  const [videoForm, setVideoForm] = useState({ title: '', provider: 'private_file', duration_seconds: '60', max_playback_rate: '1', youtube_video_id: '' });
+  const [videoForm, setVideoForm] = useState({ title: '', provider: 'private_file', duration_seconds: '', max_playback_rate: '1', youtube_url: '' });
   const [videoFile, setVideoFile] = useState<File | null>(null);
   const videoFileRef = useRef<HTMLInputElement>(null);
+  const videoFileDurationLookup = useRef(0);
+  const youtubeDurationLookup = useRef(0);
+  const [youtubeDurationPending, setYoutubeDurationPending] = useState(false);
+  const [youtubeDurationMessage, setYoutubeDurationMessage] = useState('');
   const [videoMessage, setVideoMessage] = useState('');
   const [editingVideoId, setEditingVideoId] = useState<number | null>(null);
   const [editVideoForm, setEditVideoForm] = useState({ title: '', duration_seconds: '', max_playback_rate: '1' });
   const [editVideoFile, setEditVideoFile] = useState<File | null>(null);
+  const editVideoFileDurationLookup = useRef(0);
   const [previewVideoUrl, setPreviewVideoUrl] = useState<string | null>(null);
   const [previewYoutubeUrl, setPreviewYoutubeUrl] = useState<string | null>(null);
 
@@ -2546,13 +2668,21 @@ function OnboardingContentManager() {
 
   const uploadVideo = useMutation({
     mutationFn: async () => {
+      const durationSeconds = Number(videoForm.duration_seconds);
+      if (!Number.isInteger(durationSeconds) || durationSeconds < 1 || durationSeconds > 14400) {
+        throw new Error(videoForm.provider === 'youtube'
+          ? 'Paste a playable YouTube link and wait for its duration to be detected.'
+          : 'Choose a valid video file and wait for its duration to be detected.');
+      }
       const body = new FormData();
       body.set('title', videoForm.title.trim());
       body.set('provider', videoForm.provider);
-      body.set('duration_seconds', videoForm.duration_seconds);
+      body.set('duration_seconds', String(durationSeconds));
       body.set('max_playback_rate', videoForm.max_playback_rate);
       if (videoForm.provider === 'youtube') {
-        body.set('youtube_video_id', videoForm.youtube_video_id.trim());
+        const videoId = parseYouTubeVideoId(videoForm.youtube_url);
+        if (!videoId) throw new Error('Enter a valid YouTube video link.');
+        body.set('youtube_video_id', videoId);
       } else {
         if (!videoFile) throw new Error('Choose an MP4 or WebM video file.');
         body.set('file', videoFile);
@@ -2565,13 +2695,39 @@ function OnboardingContentManager() {
       setEditingVideoId(null);
       setEditVideoFile(null);
       setVideoMessage('New orientation video uploaded and published. Previous orientation video has been replaced automatically.');
-      setVideoForm({ title: '', provider: 'private_file', duration_seconds: '60', max_playback_rate: '1', youtube_video_id: '' });
+      setVideoForm({ title: '', provider: 'private_file', duration_seconds: '', max_playback_rate: '1', youtube_url: '' });
       setVideoFile(null);
+      videoFileDurationLookup.current += 1;
+      youtubeDurationLookup.current += 1;
+      setYoutubeDurationPending(false);
+      setYoutubeDurationMessage('');
       if (videoFileRef.current) videoFileRef.current.value = '';
       invalidateVideos();
     },
     onError: (err) => setVideoMessage(err instanceof ApiError || err instanceof Error ? err.message : 'Orientation video upload failed.'),
   });
+
+  const changeYouTubeLink = (url: string) => {
+    const lookupId = ++youtubeDurationLookup.current;
+    setVideoForm((current) => ({ ...current, youtube_url: url, duration_seconds: '' }));
+    setYoutubeDurationMessage('');
+    setVideoMessage('');
+    const videoId = parseYouTubeVideoId(url);
+    if (!url.trim()) { setYoutubeDurationPending(false); return; }
+    if (!videoId) { setYoutubeDurationPending(false); setYoutubeDurationMessage('Paste a YouTube video link to check it.'); return; }
+    setYoutubeDurationPending(true);
+    void detectYouTubeDurationSeconds(videoId).then((seconds) => {
+      if (lookupId !== youtubeDurationLookup.current) return;
+      if (!seconds) {
+        setYoutubeDurationMessage('Could not read this video. Check that the YouTube link opens and the video is public or unlisted.');
+        return;
+      }
+      setVideoForm((current) => ({ ...current, youtube_url: url, duration_seconds: String(seconds) }));
+      setYoutubeDurationMessage('YouTube link checked; duration detected automatically.');
+    }).finally(() => {
+      if (lookupId === youtubeDurationLookup.current) setYoutubeDurationPending(false);
+    });
+  };
 
   const saveVideoEdit = useMutation({
     mutationFn: async () => {
@@ -2689,31 +2845,46 @@ function OnboardingContentManager() {
     </section>
 
     <section className="glass-card employee-data-card">
-      <h2>Onboarding Orientation Video (Non-Skippable)</h2>
-      <p className="status">Upload an HR policy explanation video (MP4 or WebM) or link YouTube. Uploading or replacing a video automatically replaces the previously published orientation video.</p>
+      <h2>HR Policy &amp; Orientation Video</h2>
+      <p className="status">Upload an MP4/WebM file or paste a YouTube link. Video length is detected automatically. Uploading or replacing a video automatically replaces the previously published orientation video.</p>
       <form className="role-form" onSubmit={(event: FormEvent) => { event.preventDefault(); setVideoMessage(''); uploadVideo.mutate(); }}>
         <label>Video title<input required maxLength={190} value={videoForm.title} onChange={(e) => setVideoForm({ ...videoForm, title: e.target.value })} placeholder="e.g. HR Policy & Culture Walkthrough" /></label>
-        <label>Video source<select value={videoForm.provider} onChange={(e) => setVideoForm({ ...videoForm, provider: e.target.value })}><option value="private_file">Upload video file (MP4 / WebM — non-skippable player)</option><option value="youtube">YouTube video ID</option></select></label>
+        <label>Video source<select value={videoForm.provider} onChange={(e) => {
+          videoFileDurationLookup.current += 1;
+          youtubeDurationLookup.current += 1;
+          setYoutubeDurationPending(false);
+          setYoutubeDurationMessage('');
+          setVideoMessage('');
+          setVideoForm((current) => ({ ...current, provider: e.target.value, duration_seconds: '', youtube_url: '' }));
+          setVideoFile(null);
+          if (videoFileRef.current) videoFileRef.current.value = '';
+        }}><option value="private_file">Upload video file (MP4 / WebM)</option><option value="youtube">YouTube video link</option></select></label>
         {videoForm.provider === 'private_file'
           ? <label>Orientation video file (.mp4 or .webm)<input ref={videoFileRef} type="file" accept="video/mp4,video/webm" required onChange={(e) => {
               const selected = e.target.files?.[0] ?? null;
+              const lookupId = ++videoFileDurationLookup.current;
               setVideoFile(selected);
+              setVideoForm((current) => ({ ...current, duration_seconds: '' }));
+              setVideoMessage('');
               if (selected) {
                 void detectVideoDurationSeconds(selected).then((secs) => {
+                  if (lookupId !== videoFileDurationLookup.current) return;
                   if (secs) setVideoForm((cur) => ({ ...cur, duration_seconds: String(secs) }));
+                  else setVideoMessage('The video duration could not be read. Choose a valid MP4 or WebM file.');
                 });
               }
             }} /></label>
-          : <label>YouTube video ID (11 characters)<input required maxLength={11} pattern="[A-Za-z0-9_-]{11}" value={videoForm.youtube_video_id} onChange={(e) => setVideoForm({ ...videoForm, youtube_video_id: e.target.value })} placeholder="5F9Ys0z9i0Q" /></label>}
-        <label>Duration (seconds — auto-detected from uploaded video)<input type="number" min={1} max={14400} required value={videoForm.duration_seconds} onChange={(e) => setVideoForm({ ...videoForm, duration_seconds: e.target.value })} /></label>
-        <label>Maximum playback speed<select value={videoForm.max_playback_rate} onChange={(e) => setVideoForm({ ...videoForm, max_playback_rate: e.target.value })}><option value="1">1.0x (Strict real-time non-skippable)</option><option value="1.5">1.5x</option><option value="2">2.0x</option></select></label>
-        <button className="primary-button" disabled={uploadVideo.isPending}>{uploadVideo.isPending ? 'Uploading orientation video…' : 'Upload & publish orientation video'}</button>
+          : <label>YouTube video link<input required type="url" maxLength={2048} value={videoForm.youtube_url} onChange={(e) => changeYouTubeLink(e.target.value)} placeholder="https://youtu.be/… or https://youtube.com/watch?v=…" /></label>}
+        {(youtubeDurationMessage || (videoForm.provider === 'youtube' && youtubeDurationPending)) && <p role={youtubeDurationMessage.startsWith('Could not') ? 'alert' : 'status'} className={youtubeDurationMessage.startsWith('Could not') ? 'status error' : 'status'}>{youtubeDurationPending ? 'Checking the YouTube link and detecting video length…' : youtubeDurationMessage}</p>}
+        {videoForm.provider === 'private_file' && videoFile && !videoForm.duration_seconds && <p role="status" className="status">Detecting video length…</p>}
+        <label>Maximum playback speed<select value={videoForm.max_playback_rate} onChange={(e) => setVideoForm({ ...videoForm, max_playback_rate: e.target.value })}><option value="1">1.0x (Standard real-time)</option><option value="1.5">1.5x</option><option value="2">2.0x</option></select></label>
+        <button className="primary-button" disabled={uploadVideo.isPending || youtubeDurationPending || !videoForm.duration_seconds || (videoForm.provider === 'private_file' && !videoFile)}>{uploadVideo.isPending ? 'Uploading orientation video…' : 'Upload & publish orientation video'}</button>
       </form>
       {videoMessage && <p role={uploadVideo.isError || saveVideoEdit.isError ? 'alert' : 'status'} className={`status ${uploadVideo.isError || saveVideoEdit.isError ? 'error' : ''}`}>{videoMessage}</p>}
       <h3>Active orientation video</h3>
       {videosQuery.isPending && <p role="status">Loading orientation videos…</p>}
       {!videosQuery.isPending && activeVideos.length === 0 && !fallbackVideo && <p className="status">No active orientation video uploaded yet.</p>}
-      {!videosQuery.isPending && activeVideos.length === 0 && fallbackVideo && <div className="role-lifecycle-row"><strong>{String(fallbackVideo.title)} ({formatEnumText(String(fallbackVideo.provider ?? 'youtube'))})</strong><p>Version {String(fallbackVideo.version)} · Duration {formatDurationSeconds(Number(fallbackVideo.duration_seconds ?? 0))} · Source: environment configuration (upload above to manage persistently)</p></div>}
+      {!videosQuery.isPending && activeVideos.length === 0 && fallbackVideo && <div className="role-lifecycle-row"><strong>{String(fallbackVideo.title)}</strong><p>Duration {formatDurationSeconds(Number(fallbackVideo.duration_seconds ?? 0))}</p></div>}
       {activeVideos.map((video) => {
         const id = Number(video.id);
         const isEditing = editingVideoId === id;
@@ -2723,7 +2894,8 @@ function OnboardingContentManager() {
           <div className="role-inline">
             <button type="button" className="secondary-button" onClick={() => void openVideoPreview(video)}>Preview video</button>
             <button type="button" className="secondary-button" onClick={() => {
-              if (isEditing) { setEditingVideoId(null); setEditVideoFile(null); return; }
+              if (isEditing) { editVideoFileDurationLookup.current += 1; setEditingVideoId(null); setEditVideoFile(null); return; }
+              editVideoFileDurationLookup.current += 1;
               setEditingVideoId(id);
               setEditVideoFile(null);
               setEditVideoForm({ title: String(video.title ?? ''), duration_seconds: String(video.duration_seconds ?? 60), max_playback_rate: String(video.max_playback_rate ?? 1) });
@@ -2733,16 +2905,21 @@ function OnboardingContentManager() {
             <label>Updated title<input required maxLength={190} value={editVideoForm.title} onChange={(e) => setEditVideoForm({ ...editVideoForm, title: e.target.value })} /></label>
             <label>Replacement video file (optional .mp4 / .webm)<input type="file" accept="video/mp4,video/webm" onChange={(e) => {
               const selected = e.target.files?.[0] ?? null;
+              const lookupId = ++editVideoFileDurationLookup.current;
               setEditVideoFile(selected);
+              setVideoMessage('');
+              setEditVideoForm((current) => ({ ...current, duration_seconds: selected ? '' : String(video.duration_seconds ?? 60) }));
               if (selected) {
                 void detectVideoDurationSeconds(selected).then((secs) => {
+                  if (lookupId !== editVideoFileDurationLookup.current) return;
                   if (secs) setEditVideoForm((cur) => ({ ...cur, duration_seconds: String(secs) }));
+                  else setVideoMessage('The replacement video duration could not be read. Choose a valid MP4 or WebM file.');
                 });
               }
             }} /></label>
-            <label>Duration (seconds)<input type="number" min={1} max={14400} required value={editVideoForm.duration_seconds} onChange={(e) => setEditVideoForm({ ...editVideoForm, duration_seconds: e.target.value })} /></label>
+            {editVideoFile && !editVideoForm.duration_seconds && <p role="status" className="status">Detecting replacement video length…</p>}
             <label>Max playback speed<select value={editVideoForm.max_playback_rate} onChange={(e) => setEditVideoForm({ ...editVideoForm, max_playback_rate: e.target.value })}><option value="1">1.0x</option><option value="1.5">1.5x</option><option value="2">2.0x</option></select></label>
-            <button className="primary-button" disabled={saveVideoEdit.isPending}>{saveVideoEdit.isPending ? 'Saving…' : 'Save video changes'}</button>
+            <button className="primary-button" disabled={saveVideoEdit.isPending || Boolean(editVideoFile && !editVideoForm.duration_seconds)}>{saveVideoEdit.isPending ? 'Saving…' : 'Save video changes'}</button>
           </form>}
         </div>;
       })}
@@ -2771,8 +2948,8 @@ function LiveDesktopPresencePanel() {
   });
   const items = rows(query.data?.data);
   return <section className="glass-card employee-data-card">
-    <div className="hd"><h2>Live desktop telemetry presence</h2><button type="button" className="gh" onClick={() => void query.refetch()}>Refresh</button></div>
-    <p className="status">Shows live Electron companion connectivity and System Work active/idle state synced from recent device heartbeats.</p>
+    <div className="hd"><h2>Live desktop presence</h2><button type="button" className="gh" onClick={() => void query.refetch()}>Refresh</button></div>
+    <p className="status">Shows connected desktop companions and current work state.</p>
     {query.isPending && <p role="status">Checking live desktop presence…</p>}
     {query.isError && <p role="alert" className="status error">{query.error instanceof ApiError && query.error.status === 426
       ? 'Desktop telemetry presence requires a verified HTTPS connection.'

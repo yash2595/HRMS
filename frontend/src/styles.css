@@ -1561,7 +1561,7 @@ textarea:focus-visible {
 }
 
 .employee-table-wrap td:last-child {
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .employee-contract {
@@ -1679,6 +1679,14 @@ textarea:focus-visible {
 
 .role-panel-grid:empty {
   display: none;
+}
+
+.role-panel-grid:has(> :only-child) {
+  grid-template-columns: 1fr;
+}
+
+.role-data-panel:only-child {
+  grid-column: 1 / -1;
 }
 
 .role-dashboard-card {
@@ -1931,6 +1939,7 @@ textarea:focus-visible {
 .role-field b {
   color: var(--mu);
   font-weight: 600;
+  white-space: nowrap;
 }
 
 .role-perm-badge {
