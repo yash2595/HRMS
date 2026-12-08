@@ -68,7 +68,9 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
   const client = useQueryClient();
   const policiesComplete = onboardingPoliciesComplete(snapshot.policies);
   const videoComplete = onboardingVideoComplete(snapshot.orientation);
-  const hasPriorProgress = snapshot.policies.some((p) => p.accepted)
+  const passwordAlreadyCompleted = snapshot.status.stage !== 'password_setup';
+  const hasPriorProgress = passwordAlreadyCompleted
+    || snapshot.policies.some((p) => p.accepted)
     || snapshot.orientation.verified_position_seconds > 0
     || ['hr_review', 'approved', 'rejected'].includes(snapshot.status.stage);
   const [passwordConfirmed, setPasswordConfirmed] = useState(hasPriorProgress);
@@ -263,7 +265,9 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
   };
   const sectionBody = (() => {
     if (section === 0) return <Panel title="Step 1 · Reset or Confirm Password">
-      <p className="status">Update your account password first before reviewing company policies and HR orientation.</p>
+      {passwordAlreadyCompleted
+        ? <p className="success-notice">Your account password is already verified. Continue to Step 2 (Policies) or update your password below if needed.</p>
+        : <p className="status">Update your account password first before reviewing company policies and HR orientation.</p>}
       <form className="onboarding-form" onSubmit={(event: FormEvent) => {
         event.preventDefault();
         void perform('Password updated. Opening company policy documents.', async () => {

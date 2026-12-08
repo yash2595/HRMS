@@ -1114,6 +1114,33 @@ textarea:focus-visible {
   text-decoration: none;
 }
 
+.onboarding-shell {
+  display: grid;
+  align-content: start;
+  gap: 18px;
+  padding: 20px 18px 40px;
+}
+
+.onboarding-topbar {
+  width: min(1180px, 100%);
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 16px;
+  border: 1px solid var(--ln);
+  border-radius: 16px;
+  background: var(--cd);
+}
+
+.onboarding-topbar-brand {
+  font-weight: 750;
+  font-size: 14px;
+  color: var(--ink);
+  letter-spacing: .01em;
+}
+
 .onboarding-page {
   width: min(1180px, 100%);
   margin: 0 auto;
@@ -1191,7 +1218,8 @@ textarea:focus-visible {
 
 .onboarding-form>.primary-button,
 .onboarding-form>.secondary-button,
-.onboarding-form>.status {
+.onboarding-form>.status,
+.onboarding-form>.onboarding-actions {
   grid-column: 1 / -1;
 }
 
