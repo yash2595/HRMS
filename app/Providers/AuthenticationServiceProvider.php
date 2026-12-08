@@ -21,6 +21,7 @@ use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Support\Str;
@@ -168,6 +169,8 @@ class AuthenticationServiceProvider extends ServiceProvider
                 }
                 if ($error !== null) {
                     app(LoginRateLimiter::class)->increment($request);
+                    // Keep production diagnostics actionable without logging identity or location data.
+                    Log::notice('auth.location_rejected', ['reason' => $error]);
                     app(AuthenticationSecurityAudit::class)->record($user, 'auth.location_rejected', $error);
 
                     throw new HttpResponseException(response()->json([
