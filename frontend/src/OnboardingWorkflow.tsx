@@ -100,9 +100,12 @@ function SelectField({ label, value, onChange, options, required = false, error 
 }
 
 function errorText(error: unknown): string {
-  if (error instanceof ApiError) return error.status === 401 ? 'Your secure session expired. Sign in again.'
-    : error.status === 403 ? 'This action is not permitted for the current account or workspace.'
-      : error.status === 503 ? error.message : error.message;
+  if (error instanceof ApiError) {
+    if (error.status === 401) return 'Your secure session expired. Sign in again.';
+    if (error.status === 403) return 'This action is not permitted for the current account or workspace.';
+    if ([502, 504].includes(error.status)) return 'Server is restarting or temporarily unreachable. Please wait a few seconds and retry.';
+    return error.message;
+  }
   return 'The request could not be completed. Check your connection and retry.';
 }
 
@@ -872,7 +875,7 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
 
     return <><Panel title="Onboarding status"><div className="onboarding-stage"><span>Server-authoritative stage</span><strong>{formatEnumText(snapshot.status.stage)}</strong></div>
       {snapshot.status.review_notes && <div className="review-notes"><strong>HR feedback</strong><p>{snapshot.status.review_notes}</p></div>}
-      <ul className="onboarding-checklist">{onboardingSections.slice(0, 8).map((label, index) => <li key={label}><button className="text-button" disabled={!onboardingSectionUnlocked(index, passwordConfirmed, snapshot.policies, snapshot.orientation)} onClick={() => setSection(index)}>{label}</button></li>)}</ul>
+      <ul className="onboarding-checklist">{onboardingSections.slice(0, 8).map((label, index) => <li key={label}><button className="text-button" disabled={!onboardingSectionUnlocked(index, passwordConfirmed, snapshot.policies, snapshot.orientation)} onClick={() => { setError(''); setNotice(''); setSection(index); }}>{label}</button></li>)}</ul>
       {snapshot.status.stage === 'profile_pending' && <button className="primary-button" disabled={busy} onClick={() => void perform('Profile stage submitted. Required policy/orientation steps are still server checked.', () => saveJson('/api/v1/onboarding/profile-submit', 'POST', {}))}>Save profile and continue</button>}
       {snapshot.status.stage === 'rejected' && <p className="form-error">This submission was rejected. Contact HR for an authorized next step; this screen cannot reopen it.</p>}
       {snapshot.status.stage === 'ready_for_review' && <button className="primary-button" disabled={busy} onClick={() => void perform('Onboarding submitted for HR review. Dashboard access remains restricted.', () => saveJson('/api/v1/onboarding/submit', 'POST', {}))}>Submit onboarding to HR</button>}
@@ -888,13 +891,13 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
     <div className="onboarding-progress"><div className="onboarding-stage"><span>Server status</span><strong>{formatEnumText(snapshot.status.stage)}</strong></div>
       <div className="onboarding-tabs" role="tablist" aria-label="Onboarding sections">{onboardingSections.map((label, index) => {
         const unlocked = onboardingSectionUnlocked(index, passwordConfirmed, snapshot.policies, snapshot.orientation);
-        return <button key={label} type="button" role="tab" aria-selected={index === section} className={index === section ? 'active' : ''} disabled={!unlocked} onClick={() => { if (unlocked) setSection(index); }}>{index + 1}. {label}</button>;
+        return <button key={label} type="button" role="tab" aria-selected={index === section} className={index === section ? 'active' : ''} disabled={!unlocked} onClick={() => { if (unlocked) { setError(''); setNotice(''); setSection(index); } }}>{index + 1}. {label}</button>;
       })}</div>
     </div>
     {error && <p className="form-error" role="alert">{error}</p>}{notice && <p className="success-notice" role="status">{notice}</p>}
     {sectionBody}
-    <div className="onboarding-actions"><button type="button" className="secondary-button" disabled={section === 0} onClick={() => setSection(Math.max(0, section - 1))}>Previous</button>
-      <button type="button" className="secondary-button" disabled={!canAdvance} onClick={() => { if (canAdvance) setSection(section + 1); }}>Next section</button>
+    <div className="onboarding-actions"><button type="button" className="secondary-button" disabled={section === 0} onClick={() => { setError(''); setNotice(''); setSection(Math.max(0, section - 1)); }}>Previous</button>
+      <button type="button" className="secondary-button" disabled={!canAdvance} onClick={() => { if (canAdvance) { setError(''); setNotice(''); setSection(section + 1); } }}>Next section</button>
       <button type="button" className="text-button" disabled={busy} onClick={() => void perform('Saved progress reloaded.', async () => {
         setPersonalDraft(null);
         setAddressesDraft(null);
