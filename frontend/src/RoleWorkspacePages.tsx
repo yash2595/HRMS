@@ -426,7 +426,35 @@ function cleanSummaryText(row: Row, excludeKeys: string[] = []): string {
   return fields.slice(0, 6).map(([k, v]) => `${k}: ${v}`).join(' · ');
 }
 
-export function expandPanelRows(payload: unknown): Array<{ id: string; title: string; fields: Array<[string, string]> }> {
+function notificationEventKey(row: Row): string | undefined {
+  const raw = row.data;
+  let data: Row | null = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Row : null;
+  if (!data && typeof raw === 'string' && raw.trim().startsWith('{')) {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) data = parsed as Row;
+    } catch {
+      data = null;
+    }
+  }
+  const eventKey = row.event_key ?? data?.event_key;
+  return typeof eventKey === 'string' ? eventKey : undefined;
+}
+
+export function notificationAction(role: Role, eventKey?: string): { label: string; path: string } | null {
+  if (role === 'HR' && eventKey === 'onboarding.submitted') {
+    return { label: 'Review onboarding', path: '/onboarding' };
+  }
+  if (['HR', 'Admin'].includes(role) && eventKey === 'invitation.issued') {
+    return { label: 'Manage invitation', path: '/employees' };
+  }
+  if (['HR', 'Admin'].includes(role) && eventKey === 'invitation.accepted') {
+    return { label: 'View employee', path: '/employees' };
+  }
+  return null;
+}
+
+export function expandPanelRows(payload: unknown): Array<{ id: string; title: string; fields: Array<[string, string]>; eventKey?: string }> {
   const raw = payload && typeof payload === 'object' && 'data' in (payload as Record<string, unknown>)
     ? (payload as Record<string, unknown>).data
     : payload;
@@ -464,6 +492,7 @@ export function expandPanelRows(payload: unknown): Array<{ id: string; title: st
         id: String(row.id ?? row.employee_id ?? index),
         title: extractRowTitle(row, index),
         fields: cleanRecordFields(row),
+        eventKey: notificationEventKey(row),
       }));
     }
     const ignoredKeys = new Set(['links', 'meta', 'first_page_url', 'last_page_url', 'next_page_url', 'prev_page_url', 'path']);
@@ -501,6 +530,7 @@ export function expandPanelRows(payload: unknown): Array<{ id: string; title: st
     id: String(row.id ?? row.employee_id ?? index),
     title: extractRowTitle(row, index),
     fields: cleanRecordFields(row),
+    eventKey: notificationEventKey(row),
   }));
 }
 
@@ -564,8 +594,9 @@ function PermissionsDirectory() {
   </div>;
 }
 
-function DataPanel({ panel, data, error, errorStatus, pending, retry }: { panel: Panel; data?: PagePayload; error: boolean; errorStatus?: number; pending: boolean; retry: () => void }) {
+function DataPanel({ panel, data, error, errorStatus, pending, retry, role }: { panel: Panel; data?: PagePayload; error: boolean; errorStatus?: number; pending: boolean; retry: () => void; role?: Role }) {
   const values = expandPanelRows(data);
+  const showActions = (role === 'HR' || role === 'Admin') && panel.endpoint.startsWith('/api/v1/notifications?');
   const errorText = errorStatus === 426
     ? 'Desktop device endpoints require a verified HTTPS connection.'
     : 'This resource is unavailable to the active workspace or could not be loaded.';
@@ -573,13 +604,14 @@ function DataPanel({ panel, data, error, errorStatus, pending, retry }: { panel:
     {panel.description && <p>{panel.description}</p>}
     {pending ? <p role="status">Loading authorized records…</p> : error ? <><p role="alert" className="status error">{errorText}</p><button className="secondary-button" onClick={retry}>Retry</button></>
       : values.length === 0 ? <p className="status">No records found.</p>
-        : <div className="employee-table-wrap"><table><thead><tr><th>Record</th><th>Details</th></tr></thead><tbody>{values.map((row) => {
+        : <div className="employee-table-wrap"><table><thead><tr><th>Record</th><th>Details</th>{showActions && <th>Action</th>}</tr></thead><tbody>{values.map((row) => {
           const cleanFields = row.fields.filter(([key, value]) => !(key === 'Name' && value === row.title) && !(key === 'Title' && value === row.title));
+          const action = role ? notificationAction(role, row.eventKey) : null;
           return <tr key={row.id}><td className="role-record-title">{row.title}</td><td>{cleanFields.length === 0 ? '—' : <div className="role-fields-wrap">{cleanFields.map(([key, value]) => {
             const isStatus = key === 'Status';
             const statusSlug = value.toLowerCase().replace(/[^a-z]+/g, '-');
             return <span className={isStatus ? `role-field role-status-badge status-${statusSlug}` : 'role-field'} key={key}><b>{key}:</b> {isStatus ? formatEnumText(value) : value}</span>;
-          })}</div>}</td></tr>;
+          })}</div>}</td>{showActions && <td>{action ? <Link className="secondary-button" to={action.path}>{action.label}</Link> : '—'}</td>}</tr>;
         })}</tbody></table></div>}
   </section>;
 }
@@ -1683,7 +1715,7 @@ export function RoleWorkspacePage({ role, item }: { role: Role; item: Item }) {
     {item.path === '/notifications' && <RoleNotificationActions notifications={queries[0]?.data} />}
     {item.path === '/approvals' || item.path === '/tcr' || item.path === '/leave' || item.path === '/wfh' || item.path === '/overtime' || item.path === '/on-duty' ? <ApprovalQueue /> : null}
     {panels.length === 0 && item.path !== '/import' && item.path !== '/exit' && item.path !== '/policies' && !(role === 'Manager' && item.path === '/finance') && !((role === 'HR' || role === 'Admin') && item.path === '/assets') && <section className="glass-card"><h2>{item.label}</h2><p className="status">This module is not available for the current workspace.</p></section>}
-    <div className="role-panel-grid">{visiblePanels.map((panel, index) => <DataPanel key={panel.endpoint} panel={panel} data={queries[index]?.data} pending={queries[index]?.isPending ?? false} error={queries[index]?.isError ?? false} errorStatus={queries[index]?.error instanceof ApiError ? queries[index].error.status : undefined} retry={() => void queries[index]?.refetch()} />)}</div>
+    <div className="role-panel-grid">{visiblePanels.map((panel, index) => <DataPanel key={panel.endpoint} panel={panel} role={role} data={queries[index]?.data} pending={queries[index]?.isPending ?? false} error={queries[index]?.isError ?? false} errorStatus={queries[index]?.error instanceof ApiError ? queries[index].error.status : undefined} retry={() => void queries[index]?.refetch()} />)}</div>
   </div>;
 }
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { attendanceExportApi, automationApi, dashboardPresentation, employeeExitApi, employeeInvitationIdentity, expandPanelRows, notificationRuleApi, officeGeofenceApi, roleWorkspacePanels, safeFields, shiftScheduleApi, teamLeadershipApi, teamMembershipApi } from './RoleWorkspacePages';
+import { attendanceExportApi, automationApi, dashboardPresentation, employeeExitApi, employeeInvitationIdentity, expandPanelRows, notificationAction, notificationRuleApi, officeGeofenceApi, roleWorkspacePanels, safeFields, shiftScheduleApi, teamLeadershipApi, teamMembershipApi } from './RoleWorkspacePages';
 
 describe('employee invitation identity display', () => {
   it('keeps the employee number separate from the one-time activation code', () => {
@@ -29,6 +29,20 @@ describe('workspace dashboard presentation', () => {
     expect(dashboardPresentation('attendance_trend', [])).toEqual({ metrics: [], groups: [] });
     expect(dashboardPresentation('recorded_task_duration', { recorded_seconds: 3660, duration_notice: 'internal note', basis: 'internal' }).metrics)
       .toEqual([{ label: 'Recorded time', value: '1 h 1 min' }]);
+  });
+});
+
+describe('onboarding notification actions', () => {
+  it('gives HR a direct route to the onboarding review queue', () => {
+    expect(notificationAction('HR', 'onboarding.submitted')).toEqual({ label: 'Review onboarding', path: '/onboarding' });
+    expect(notificationAction('Admin', 'onboarding.submitted')).toBeNull();
+    expect(notificationAction('Admin', 'invitation.issued')).toEqual({ label: 'Manage invitation', path: '/employees' });
+    expect(notificationAction('HR', 'invitation.accepted')).toEqual({ label: 'View employee', path: '/employees' });
+  });
+
+  it('retains the submitted event key needed to render the HR action', () => {
+    const [row] = expandPanelRows({ data: [{ id: 'notice-1', data: JSON.stringify({ title: 'Onboarding ready for review', event_key: 'onboarding.submitted' }) }] });
+    expect(row?.eventKey).toBe('onboarding.submitted');
   });
 });
 

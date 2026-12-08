@@ -51,7 +51,8 @@ class NotificationController extends Controller
         $workspace = app(WorkspaceContext::class)->activeWorkspace($request, $actor);
         abort_unless($workspace !== null, 403);
         $versionKey = 'notif_ver:'.$actor->getKey();
-        $cacheKey = 'notif_cnt:'.$actor->getKey().':'.($workspace['id'] ?? '0');
+        $activeRole = app(WorkspaceContext::class)->activeRoleName($actor) ?? 'none';
+        $cacheKey = 'notif_cnt:'.$actor->getKey().':'.($workspace['id'] ?? '0').':'.$activeRole;
         $hit = VersionedCache::get($versionKey, $cacheKey);
         if ($hit['hit'] && is_int($hit['payload'])) {
             return response()->json(['data' => ['unread' => $hit['payload']]]);
@@ -83,7 +84,7 @@ class NotificationController extends Controller
         $workspace = app(WorkspaceContext::class)->activeWorkspace($request, $actor);
         abort_unless($workspace !== null, 403);
 
-        return DB::table('notifications')->where('notifiable_type', $actor->getMorphClass())
+        $query = DB::table('notifications')->where('notifiable_type', $actor->getMorphClass())
             ->where('notifiable_id', $actor->getKey())->where('channel', 'in_app')
             ->where(function ($query) use ($workspace): void {
                 $query->whereNull('data->required_permission');
@@ -91,5 +92,16 @@ class NotificationController extends Controller
                     $query->orWhereIn('data->required_permission', $workspace['permissions']);
                 }
             });
+
+        // Historical submissions may have been sent to Admin before review was made HR-only.
+        // Keep them out of Admin's list and unread badge; other onboarding notices remain visible.
+        if (app(WorkspaceContext::class)->activeRoleName($actor) !== 'HR') {
+            $query->where(static function ($notifications): void {
+                $notifications->whereNull('data->event_key')
+                    ->orWhere('data->event_key', '<>', 'onboarding.submitted');
+            });
+        }
+
+        return $query;
     }
 }
