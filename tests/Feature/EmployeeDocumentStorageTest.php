@@ -21,6 +21,8 @@ use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -91,6 +93,7 @@ class EmployeeDocumentStorageTest extends TestCase
             DB::table('employee_policy_acceptances')->whereIn('employee_id', $this->created['employees'])->delete();
             DB::table('employee_orientation_video_progress')->whereIn('employee_id', $this->created['employees'])->delete();
             DB::table('employee_payroll_bank_details')->whereIn('employee_id', $this->created['employees'])->delete();
+            DB::table('employee_onboarding_submission_history')->whereIn('employee_id', $this->created['employees'])->delete();
             DB::table('employee_addresses')->whereIn('employee_id', $this->created['employees'])->delete();
             DB::table('employee_emergency_contacts')->whereIn('employee_id', $this->created['employees'])->delete();
             DB::table('employee_personal_details')->whereIn('employee_id', $this->created['employees'])->delete();
@@ -103,7 +106,7 @@ class EmployeeDocumentStorageTest extends TestCase
                 DB::table('employee_documents')->where('id', $documentId)->delete();
             }
             DB::table('policy_documents')->whereIn('id', $this->created['policy_documents'])->delete();
-            if (\Illuminate\Support\Facades\Schema::hasTable('onboarding_orientation_configs')) {
+            if (Schema::hasTable('onboarding_orientation_configs')) {
                 DB::table('onboarding_orientation_configs')->whereIn('uploaded_by_user_id', $this->created['users'])->delete();
             }
             DB::table('employment_history')->whereIn('employee_id', $this->created['employees'])->delete();
@@ -2438,6 +2441,88 @@ class EmployeeDocumentStorageTest extends TestCase
             ->assertJsonPath('data.employee.id', $employee->id);
     }
 
+    public function test_submission_snapshot_and_private_document_bytes_are_saved_to_database_and_reviewed_as_one_dossier(): void
+    {
+        Storage::fake('private');
+        config(['employee-documents.storage_disk' => 'database']);
+        $employee = $this->owner();
+        $this->draft($employee);
+        $employee->forceFill([
+            'pre_onboarding_date' => '2026-11-29', 'employment_type' => 'full_time',
+            'employment_category' => 'fresher', 'declared_experience_years' => 0,
+            'declared_experience_months' => 0, 'previous_employer_count' => 0,
+        ])->save();
+        $employee->personalDetails()->create([
+            'father_name' => 'Synthetic Parent', 'mother_name' => 'Synthetic Parent Two',
+            'date_of_birth' => '1998-04-15', 'gender' => 'female', 'personal_email' => 'personal@example.test',
+            'mobile_number' => '9876543210', 'alternate_number' => '9123456780',
+        ]);
+        $this->cleanScanner();
+        $document = $this->upload($employee);
+        $this->assertSame([], Storage::disk('private')->allFiles());
+        $this->assertSame(1, DB::table('employee_document_media_chunks')->where('employee_document_id', $document->id)->count());
+
+        $address = $employee->addresses()->create([
+            'address_type' => 'current', 'line_1' => '100 Synthetic Road', 'city' => 'Pune',
+            'state' => 'Maharashtra', 'postal_code' => '411001', 'country_code' => 'IN',
+            'effective_from' => '2026-11-29',
+        ]);
+        $address->forceFill(['proof_document_id' => $document->id, 'verification_status' => 'pending'])->save();
+        $employee->emergencyContacts()->create([
+            'contact_name' => 'Synthetic Contact', 'relationship' => 'Sibling', 'phone_number' => '9988776655',
+            'alternate_phone_number' => '8877665544', 'is_primary' => true, 'effective_from' => '2026-11-29',
+        ]);
+        $employee->educationRecords()->create([
+            'qualification' => 'BSc', 'course' => 'Computer Science', 'institution' => 'Synthetic University',
+            'board_or_university' => 'Synthetic University Board', 'passing_year' => 2020, 'score_type' => 'percentage',
+            'score_value' => 82.5, 'certificate_document_id' => $document->id,
+        ]);
+        $employee->employmentHistory()->create([
+            'company_name' => 'Synthetic Employer', 'company_address' => 'Pune', 'joined_on' => '2020-01-01',
+            'left_on' => '2022-12-31', 'designation' => 'Intern', 'department' => 'Engineering',
+            'reporting_manager_name' => 'Synthetic Manager', 'reporting_manager_email' => 'manager@example.test',
+            'reporting_manager_phone' => '9000000000', 'currency' => 'INR',
+        ]);
+
+        $this->mock(OnboardingEmploymentClassificationService::class)
+            ->shouldReceive('validateForSubmission')->once();
+        $this->mock(EmployeeDocumentService::class)
+            ->shouldReceive('assertRequirementsReady')->once();
+        $this->partialMock(EmployeeOnboardingService::class)
+            ->shouldReceive('stage')->once()->andReturn('ready_for_review');
+        app(EmployeeOnboardingService::class)->submit($employee->user);
+        $this->assertDatabaseHas('employee_onboarding_submission_history', [
+            'employee_id' => $employee->id, 'submission_version' => 1, 'status' => 'submitted',
+        ]);
+
+        $hr = $this->owner('HR');
+        $this->authenticate($hr, 'HR');
+        $details = $this->getJson('/api/v1/employees/'.$employee->id.'/onboarding/review-details')->assertOk()
+            ->assertJsonPath('data.employee.department', $employee->designation->department->name)
+            ->assertJsonPath('data.personal_information.father_name', 'Synthetic Parent')
+            ->assertJsonPath('data.addresses.0.proof_document_id', $document->id)
+            ->assertJsonPath('data.emergency_contacts.0.contact_name', 'Synthetic Contact')
+            ->assertJsonPath('data.education_records.0.course', 'Computer Science')
+            ->assertJsonPath('data.employment_history.0.reporting_manager_email', 'manager@example.test')
+            ->assertJsonPath('data.documents.0.can_download', true)
+            ->assertJsonPath('data.documents.0.can_review', true)
+            ->assertJsonPath('data.submission_history.0.version', 1);
+        $this->assertStringNotContainsString('storage_key', $details->getContent());
+        $this->assertStringNotContainsString('payload_base64', $details->getContent());
+
+        $this->get('/api/v1/employees/'.$employee->id.'/documents/'.$document->id.'/download')->assertOk()
+            ->assertHeader('Cache-Control', 'private, no-store');
+        $this->assertSame([], Storage::disk('private')->allFiles());
+
+        $this->postJson('/api/v1/employees/'.$employee->id.'/onboarding/review', [
+            'decision' => 'correction_required', 'notes' => 'Please correct the address proof.',
+        ])->assertOk();
+        $this->assertDatabaseHas('employee_onboarding_submission_history', [
+            'employee_id' => $employee->id, 'submission_version' => 1,
+            'status' => 'correction_required', 'review_notes' => 'Please correct the address proof.',
+        ]);
+    }
+
     public function test_onboarding_submission_notifies_authorized_hr_and_admin_without_profile_details(): void
     {
         $employee = $this->owner();
@@ -2596,7 +2681,7 @@ class EmployeeDocumentStorageTest extends TestCase
         ]);
         $this->created['offices'][] = $office->id;
         $employee->forceFill(['office_id' => $office->id])->save();
-        $employee->user->forceFill(['password' => \Illuminate\Support\Facades\Hash::make('InitialPass!123')])->save();
+        $employee->user->forceFill(['password' => Hash::make('InitialPass!123')])->save();
         $this->app['auth']->forgetGuards();
         $this->get('/sanctum/csrf-cookie')->assertNoContent();
         $this->postJson('/login', [

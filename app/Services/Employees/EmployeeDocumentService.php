@@ -28,6 +28,7 @@ class EmployeeDocumentService
         private readonly EmployeeDocumentValidator $validator,
         private readonly DocumentMalwareScanner $scanner,
         private readonly OrganizationAudit $audit,
+        private readonly EmployeeDocumentMediaStore $mediaStore,
     ) {}
 
     public function upload(
@@ -103,17 +104,23 @@ class EmployeeDocumentService
 
         $key = 'employees/'.$employee->id.'/'.Str::uuid().'.'.$info['extension'];
         $disk = Storage::disk('private');
+        $storageDisk = (string) config('employee-documents.storage_disk', 'private');
+        if (! in_array($storageDisk, ['private', 'database'], true)) {
+            throw new ServiceUnavailableHttpException(null, 'Document storage is unavailable.');
+        }
         $committed = false;
         try {
-            $stored = $disk->putFileAs(dirname($key), $file, basename($key), ['visibility' => 'private']);
-            if ($stored !== $key) {
-                throw new ServiceUnavailableHttpException(null, 'Document storage is unavailable.');
+            if ($storageDisk === 'private') {
+                $stored = $disk->putFileAs(dirname($key), $file, basename($key), ['visibility' => 'private']);
+                if ($stored !== $key) {
+                    throw new ServiceUnavailableHttpException(null, 'Document storage is unavailable.');
+                }
+                $storedHash = hash_file('sha256', $disk->path($key));
+                if (! is_string($storedHash) || ! hash_equals($info['hash'], $storedHash)) {
+                    throw new ServiceUnavailableHttpException(null, 'Document storage is unavailable.');
+                }
             }
-            $storedHash = hash_file('sha256', $disk->path($key));
-            if (! is_string($storedHash) || ! hash_equals($info['hash'], $storedHash)) {
-                throw new ServiceUnavailableHttpException(null, 'Document storage is unavailable.');
-            }
-            $document = DB::transaction(function () use ($actor, $employee, $type, $key, $info, $employment, $employmentHistoryId, $expectedDocumentId, $employmentEvidencePeriod, $salarySlip, $context, $currentSalaryDocument, $onStored): EmployeeDocument {
+            $document = DB::transaction(function () use ($actor, $employee, $type, $key, $info, $employment, $employmentHistoryId, $expectedDocumentId, $employmentEvidencePeriod, $salarySlip, $context, $currentSalaryDocument, $onStored, $sourcePath, $storageDisk): EmployeeDocument {
                 $locked = Employee::query()->lockForUpdate()->findOrFail($employee->id);
                 $lockedActor = User::query()->lockForUpdate()->findOrFail($actor->id);
                 Gate::forUser($lockedActor)->authorize('upload', [EmployeeDocument::class, $locked]);
@@ -170,7 +177,7 @@ class EmployeeDocumentService
                 $document = new EmployeeDocument;
                 $attributes = [
                     'employee_id' => $locked->id, 'uploaded_by_user_id' => $actor->id,
-                    'document_type' => $type, 'storage_disk' => 'private', 'storage_key' => $key,
+                    'document_type' => $type, 'storage_disk' => $storageDisk, 'storage_key' => $key,
                     // Do not retain potentially sensitive client filenames.
                     'original_filename' => 'document.'.$info['extension'], 'mime_type' => $info['mime'],
                     'size_bytes' => $info['bytes'], 'sha256' => $info['hash'],
@@ -184,6 +191,9 @@ class EmployeeDocumentService
                     ];
                 }
                 $document->forceFill($attributes)->save();
+                if ($storageDisk === 'database') {
+                    $this->mediaStore->store((int) $document->id, $sourcePath, (int) $info['bytes'], (string) $info['hash']);
+                }
                 $this->audit->record($actor, 'employee_document.uploaded', 'employee_document', $document->id, null, [
                     'employee_id' => $locked->id, 'document_type' => $type,
                     'previous_document_id' => $previous?->id, 'scan' => 'clean',
@@ -203,10 +213,10 @@ class EmployeeDocumentService
         } catch (\Throwable) {
             throw new ServiceUnavailableHttpException(null, 'Document storage is unavailable.');
         } finally {
-            if (! $committed) {
+            if (! $committed && $storageDisk === 'private') {
                 try {
                     // A commit acknowledgement may be lost after the database commits.
-                    $referenced = EmployeeDocument::query()->where('storage_disk', 'private')->where('storage_key', $key)->exists();
+                    $referenced = EmployeeDocument::query()->where('storage_disk', $storageDisk)->where('storage_key', $key)->exists();
                     if (! $referenced && ! $disk->delete($key)) {
                         Log::critical('Private document compensation requires reconciliation.', ['employee_id' => $employee->id]);
                     }
@@ -229,21 +239,54 @@ class EmployeeDocumentService
 
     private function assertStoredIntegrity(Employee $employee, EmployeeDocument $document): void
     {
-        abort_unless($document->storage_disk === 'private'
+        [$path, $temporary] = $this->verifiedStoredPath($employee, $document);
+        if ($temporary) {
+            @unlink($path);
+        }
+    }
+
+    /** @return array{string, bool} Path and whether the caller must remove it. */
+    private function verifiedStoredPath(Employee $employee, EmployeeDocument $document): array
+    {
+        abort_unless(in_array($document->storage_disk, ['private', 'database'], true)
             && preg_match('#^employees/'.$employee->id.'/[a-f0-9-]{36}\.(pdf|png|jpe?g)$#D', $document->storage_key) === 1, 404);
         try {
+            $temporary = $document->storage_disk === 'database';
             $disk = Storage::disk('private');
-            if (! $disk->exists($document->storage_key) || $document->size_bytes < 1
-                || $document->size_bytes > config('employee-documents.max_bytes')
-                || $disk->size($document->storage_key) !== $document->size_bytes
-                || ! is_string($document->sha256)
-                || ! hash_equals($document->sha256, hash_file('sha256', $disk->path($document->storage_key)))) {
+            if ($temporary) {
+                $path = $this->mediaStore->materialize($document);
+            } else {
+                if (! $disk->exists($document->storage_key)) {
+                    throw new ServiceUnavailableHttpException(null, 'Document is unavailable. Ask HR to reupload it.');
+                }
+                $path = $disk->path($document->storage_key);
+            }
+            if ($document->size_bytes < 1 || $document->size_bytes > config('employee-documents.max_bytes')
+                || filesize($path) !== $document->size_bytes
+                || ! is_string($document->sha256) || ! hash_equals($document->sha256, hash_file('sha256', $path))) {
+                if ($temporary) {
+                    @unlink($path);
+                }
                 throw new ServiceUnavailableHttpException(null, 'Document integrity verification failed.');
             }
+
+            return [$path, $temporary];
         } catch (ServiceUnavailableHttpException $e) {
             throw $e;
         } catch (\Throwable) {
             throw new ServiceUnavailableHttpException(null, 'Document storage is unavailable.');
+        }
+    }
+
+    private function assertStoredFileScansClean(Employee $employee, EmployeeDocument $document): void
+    {
+        [$path, $temporary] = $this->verifiedStoredPath($employee, $document);
+        try {
+            $this->scanner->assertCleanStoredFile($path, (string) $document->sha256);
+        } finally {
+            if ($temporary) {
+                @unlink($path);
+            }
         }
     }
 
@@ -304,7 +347,7 @@ class EmployeeDocumentService
             throw new ConflictHttpException('Reviewed legacy evidence requires an authorized reconciliation workflow.');
         }
         $this->assertAvailableForLink($actor, $employee, $document);
-        $this->scanner->assertCleanStoredFile(Storage::disk('private')->path($document->storage_key), $document->sha256);
+        $this->assertStoredFileScansClean($employee, $document);
 
         try {
             return DB::transaction(function () use ($actor, $employee, $historyId, $document, $context): EmployeeDocument {
@@ -579,8 +622,7 @@ class EmployeeDocumentService
             || ! in_array($reasonCode, ['hr_approved', 'incorrect_employer', 'missing_pages', 'illegible', 'document_unavailable'], true)) {
             throw ValidationException::withMessages(['verification_status' => 'Select an approved review decision.']);
         }
-        $this->assertStoredIntegrity($employee, $document);
-        $this->scanner->assertCleanStoredFile(Storage::disk('private')->path($document->storage_key), $document->sha256);
+        $this->assertStoredFileScansClean($employee, $document);
 
         try {
             return DB::transaction(function () use ($actor, $employee, $document, $status, $reasonCode): EmployeeDocument {
@@ -904,17 +946,10 @@ class EmployeeDocumentService
     public function download(User $actor, Employee $employee, EmployeeDocument $document): string
     {
         Gate::forUser($actor)->authorize('download', [$document, $employee]);
-        abort_unless($document->storage_disk === 'private'
-            && preg_match('#^employees/'.$employee->id.'/[a-f0-9-]{36}\.(pdf|png|jpe?g)$#D', $document->storage_key) === 1, 404);
+        [$path, $temporary] = $this->verifiedStoredPath($employee, $document);
         try {
-            $disk = Storage::disk('private');
-            abort_unless($disk->exists($document->storage_key), 404);
-            if ($document->size_bytes < 1 || $document->size_bytes > config('employee-documents.max_bytes')
-                || $disk->size($document->storage_key) !== $document->size_bytes) {
-                throw new ServiceUnavailableHttpException(null, 'Document integrity verification failed.');
-            }
-            $this->scanner->assertCleanStoredFile($disk->path($document->storage_key), $document->sha256);
-            $content = $disk->get($document->storage_key);
+            $this->scanner->assertCleanStoredFile($path, (string) $document->sha256);
+            $content = file_get_contents($path);
             if (strlen($content) !== $document->size_bytes || ! is_string($document->sha256)
                 || ! hash_equals($document->sha256, hash('sha256', $content))) {
                 throw new ServiceUnavailableHttpException(null, 'Document integrity verification failed.');
@@ -924,7 +959,8 @@ class EmployeeDocumentService
                 $lockedActor = User::query()->lockForUpdate()->findOrFail($actor->id);
                 $current = EmployeeDocument::query()->lockForUpdate()->findOrFail($document->id);
                 Gate::forUser($lockedActor)->authorize('download', [$current, $locked]);
-                abort_unless($current->storage_key === $document->storage_key && $current->sha256 === $document->sha256, 409);
+                abort_unless($current->storage_disk === $document->storage_disk
+                    && $current->storage_key === $document->storage_key && $current->sha256 === $document->sha256, 409);
                 $this->audit->record($lockedActor, 'employee_document.downloaded', 'employee_document', $document->id, null, ['employee_id' => $employee->id]);
             });
 
@@ -933,6 +969,10 @@ class EmployeeDocumentService
             throw $e;
         } catch (\Throwable) {
             throw new ServiceUnavailableHttpException(null, 'Document storage is unavailable.');
+        } finally {
+            if ($temporary) {
+                @unlink($path);
+            }
         }
     }
 }

@@ -4,7 +4,7 @@ import { ApiError, api } from './api';
 import { InvitationActivationCode } from './InvitationActivationCode';
 import { PolicyPdfReader } from './PolicyPdfReader';
 import { activeProvisioningRows, buildEmployeeProvisioningPayload, changeProvisioningDepartment, changeProvisioningOffice, employeeEmploymentTypeOptions, provisioningDesignations, provisioningTeams } from './employeeProvisioning';
-import { cleanRecordFields, formatDateOnly, formatDurationSeconds, formatEnumText, formatFieldLabel, formatTimestamp } from './format';
+import { formatDateOnly, formatEnumText, formatFieldLabel, formatTimestamp } from './format';
 import {
   apiBlob, buildEmploymentClassification, loadCandidate, loadReviewDetails, loadReviewQueue, onboardingPoliciesComplete,
   onboardingSections, onboardingSectionUnlocked, onboardingVideoComplete, openDocument, parseYoutubePlaybackMessage, policyContentPath,
@@ -802,47 +802,49 @@ export function CandidateReviewSummary({ details }: { details: Record<string, un
   const employment = Array.isArray(details.employment_history) ? details.employment_history as Array<Record<string, unknown>> : [];
   const policies = Array.isArray(details.policy_acceptances) ? details.policy_acceptances as Array<Record<string, unknown>> : [];
   const orientation = details.orientation && typeof details.orientation === 'object' ? details.orientation as Record<string, unknown> : null;
+  const history = Array.isArray(details.submission_history) ? details.submission_history as Array<Record<string, unknown>> : [];
+  const teams = emp && Array.isArray(emp.teams) ? emp.teams as Array<Record<string, unknown>> : [];
+  const managers = emp && Array.isArray(emp.reporting_managers) ? emp.reporting_managers as Array<Record<string, unknown>> : [];
 
   return <div className="review-detail">
-    {emp && <div className="onboarding-record">
-      <strong>{String(emp.name ?? 'Candidate')} · {String(emp.employee_number ?? '')}</strong>
-      <span>{[
-        emp.official_email ? `Email: ${String(emp.official_email)}` : null,
-        emp.joining_date ? `Joining: ${formatDateOnly(String(emp.joining_date))}` : null,
-        emp.employment_category ? `Category: ${formatEnumText(String(emp.employment_category))}` : null,
-        sub?.version ? `Submission v${String(sub.version)}` : null,
-        sub?.submitted_at_utc ? `Submitted ${formatTimestamp(String(sub.submitted_at_utc))}` : null,
-      ].filter(Boolean).join(' · ')}</span>
-    </div>}
-    {personal && <div className="onboarding-record">
-      <strong>Personal details</strong>
-      <span>{cleanRecordFields(personal).map(([k, v]) => `${k}: ${v}`).join(' · ')}</span>
-    </div>}
-    {addresses.length > 0 && <div className="onboarding-record">
-      <strong>Addresses</strong>
-      {addresses.map((addr, i) => <span key={i}>{formatEnumText(String(addr.address_type ?? 'address'))}: {[addr.line_1, addr.line_2, addr.locality, addr.city, addr.district, addr.state, addr.postal_code, addr.country_code].filter(Boolean).map(String).join(', ')}</span>)}
-    </div>}
-    {contacts.length > 0 && <div className="onboarding-record">
-      <strong>Emergency contacts</strong>
-      {contacts.map((c, i) => <span key={i}>{String(c.contact_name ?? 'Contact')} ({String(c.relationship ?? '—')}) · {String(c.phone_number ?? '')}{c.is_primary ? ' · Primary' : ''}</span>)}
-    </div>}
-    {education.length > 0 && <div className="onboarding-record">
-      <strong>Education</strong>
-      {education.map((ed, i) => <span key={String(ed.id ?? i)}>{String(ed.qualification ?? 'Qualification')} — {String(ed.institution ?? '')}{ed.passing_year ? ` (${String(ed.passing_year)})` : ''} · {formatEnumText(String(ed.qualification_status ?? ''))} · {formatEnumText(String(ed.verification_status ?? 'pending'))}</span>)}
-    </div>}
-    {employment.length > 0 && <div className="onboarding-record">
-      <strong>Employment history</strong>
-      {employment.map((job, i) => <span key={String(job.id ?? i)}>{String(job.company_name ?? 'Employer')}{job.designation ? ` · ${String(job.designation)}` : ''} · {job.joined_on ? formatDateOnly(String(job.joined_on)) : '—'} to {job.left_on ? formatDateOnly(String(job.left_on)) : 'Current'}</span>)}
-    </div>}
-    {policies.length > 0 && <div className="onboarding-record">
-      <strong>Accepted policies</strong>
-      {policies.map((pol, i) => <span key={i}>{formatFieldLabel(String(pol.policy_type ?? 'Policy'))} v{String(pol.version ?? '—')} · Accepted {pol.accepted_at_utc ? formatTimestamp(String(pol.accepted_at_utc)) : '—'}</span>)}
-    </div>}
-    {orientation && <div className="onboarding-record">
-      <strong>Orientation</strong>
-      <span>Version {String(orientation.content_version ?? '—')} · Watched {typeof orientation.watched_seconds === 'number' ? formatDurationSeconds(orientation.watched_seconds) : '0s'}{orientation.completed_at_utc ? ` · Completed ${formatTimestamp(String(orientation.completed_at_utc))}` : ` · ${formatEnumText(String(orientation.tracking_state ?? 'in_progress'))}`}</span>
-    </div>}
+    <section className="review-section review-profile-section">
+      <div className="review-profile-heading"><div><p className="review-kicker">Employee profile</p><h4>{String(emp?.name ?? 'Employee')}</h4><p>{String(emp?.employee_number ?? 'Employee ID unavailable')} · {String(emp?.official_email ?? 'Official email not provided')}</p></div><span className="review-version-badge">Submission v{String(sub?.version ?? '—')}</span></div>
+      <ReviewFieldGrid record={emp} exclude={['id', 'name', 'official_email', 'teams', 'reporting_managers']} />
+      <div className="review-assignment-grid">
+        <div><span>Teams</span><strong>{teams.length ? teams.map((team) => `${String(team.name ?? 'Team')}${team.membership_type ? ` · ${formatEnumText(String(team.membership_type))}` : ''}`).join(', ') : 'No team assigned'}</strong></div>
+        <div><span>Reporting manager</span><strong>{managers.length ? managers.map((manager) => `${String(manager.name ?? 'Manager')}${manager.employee_number ? ` · ${String(manager.employee_number)}` : ''}`).join(', ') : 'Not assigned'}</strong></div>
+      </div>
+      <p className="review-submitted-at">Submitted {sub?.submitted_at_utc ? formatTimestamp(String(sub.submitted_at_utc)) : 'time unavailable'} · Status: {formatEnumText(String(sub?.status ?? 'submitted'))}</p>
+      {typeof sub?.review_notes === 'string' && sub.review_notes !== '' && <p className="review-notes-callout"><strong>Latest reviewer notes:</strong> {sub.review_notes}</p>}
+    </section>
+    <section className="review-section"><div className="review-section-heading"><div><p className="review-kicker">01 · Personal</p><h4>Personal information</h4></div></div><ReviewFieldGrid record={personal} /></section>
+    <section className="review-section"><div className="review-section-heading"><div><p className="review-kicker">02 · Address history</p><h4>Addresses</h4></div><span>{addresses.length} record{addresses.length === 1 ? '' : 's'}</span></div>{addresses.length === 0 ? <p className="review-empty">No address records were submitted.</p> : addresses.map((address, index) => <article className="review-record-card" key={String(address.id ?? index)}><h5>{formatEnumText(String(address.address_type ?? 'Address'))} address</h5><ReviewFieldGrid record={address} exclude={['id']} /></article>)}</section>
+    <section className="review-section"><div className="review-section-heading"><div><p className="review-kicker">03 · Emergency</p><h4>Emergency contacts</h4></div><span>{contacts.length} record{contacts.length === 1 ? '' : 's'}</span></div>{contacts.length === 0 ? <p className="review-empty">No emergency contacts were submitted.</p> : contacts.map((contact, index) => <article className="review-record-card" key={String(contact.id ?? index)}><h5>{String(contact.contact_name ?? 'Contact')}</h5><ReviewFieldGrid record={contact} exclude={['id', 'contact_name']} /></article>)}</section>
+    <section className="review-section"><div className="review-section-heading"><div><p className="review-kicker">04 · Qualifications</p><h4>Education</h4></div><span>{education.length} record{education.length === 1 ? '' : 's'}</span></div>{education.length === 0 ? <p className="review-empty">No education records were submitted.</p> : education.map((record, index) => <article className="review-record-card" key={String(record.id ?? index)}><h5>{String(record.qualification ?? 'Qualification')}{record.institution ? ` · ${String(record.institution)}` : ''}</h5><ReviewFieldGrid record={record} exclude={['id']} /></article>)}</section>
+    <section className="review-section"><div className="review-section-heading"><div><p className="review-kicker">05 · Experience</p><h4>Employment history</h4></div><span>{employment.length} record{employment.length === 1 ? '' : 's'}</span></div>{employment.length === 0 ? <p className="review-empty">No prior employment records were submitted.</p> : employment.map((job, index) => <article className="review-record-card" key={String(job.id ?? index)}><h5>{String(job.company_name ?? 'Employer')}{job.designation ? ` · ${String(job.designation)}` : ''}</h5><ReviewFieldGrid record={job} exclude={['id']} /></article>)}<p className="review-privacy-note">Payroll and bank-account values remain in their separately permissioned review workflow.</p></section>
+    <section className="review-section"><div className="review-section-heading"><div><p className="review-kicker">06 · Acknowledgements</p><h4>Company policies</h4></div><span>{policies.length} accepted</span></div>{policies.length === 0 ? <p className="review-empty">No policy acceptance records were found for this submission.</p> : policies.map((policy, index) => <article className="review-record-card review-policy-record" key={`${String(policy.policy_type ?? 'policy')}:${String(policy.version ?? index)}`}><h5>{String(policy.title ?? formatFieldLabel(String(policy.policy_type ?? 'Policy')))} · v{String(policy.version ?? '—')}</h5><ReviewFieldGrid record={policy} exclude={['policy_type', 'version', 'title']} /></article>)}</section>
+    <section className="review-section"><div className="review-section-heading"><div><p className="review-kicker">07 · Orientation</p><h4>Policy video progress</h4></div></div>{orientation ? <ReviewFieldGrid record={orientation} /> : <p className="review-empty">No orientation progress record was saved.</p>}</section>
+    {history.length > 0 && <section className="review-section"><div className="review-section-heading"><div><p className="review-kicker">Record history</p><h4>Submission and review timeline</h4></div></div><div className="review-history-list">{history.map((entry, index) => <article className="review-history-item" key={String(entry.version ?? index)}><strong>Submission v{String(entry.version ?? '—')} · {formatEnumText(String(entry.status ?? 'submitted'))}</strong><span>Submitted {entry.submitted_at_utc ? formatTimestamp(String(entry.submitted_at_utc)) : '—'}{entry.reviewed_at_utc ? ` · Reviewed ${formatTimestamp(String(entry.reviewed_at_utc))}` : ''}{entry.reviewer_name ? ` · ${String(entry.reviewer_name)}` : ''}</span>{typeof entry.review_notes === 'string' && entry.review_notes !== '' && <p>{entry.review_notes}</p>}</article>)}</div></section>}
   </div>;
+}
+
+function ReviewFieldGrid({ record, exclude = [] }: { record: Record<string, unknown> | null | undefined; exclude?: string[] }) {
+  const fields = record ? Object.entries(record).filter(([key]) => !exclude.includes(key)) : [];
+  return fields.length === 0 ? <p className="review-empty">No values were provided for this section.</p> : <dl className="review-field-grid">{fields.map(([key, value]) => <div className="review-field" key={key}><dt>{formatFieldLabel(key)}</dt><dd>{formatReviewValue(value, key)}</dd></div>)}</dl>;
+}
+
+function formatReviewValue(value: unknown, key: string): string {
+  if (value === null || value === undefined || value === '') return 'Not provided';
+  if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+  if (typeof value === 'string') {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return formatDateOnly(value);
+    if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/.test(value)) return formatTimestamp(value);
+    if (key.endsWith('_status') || key.endsWith('_type') || ['gender', 'country_code'].includes(key)) return formatEnumText(value);
+    return value;
+  }
+  if (Array.isArray(value)) return value.length ? value.map((item) => typeof item === 'object' ? JSON.stringify(item) : String(item)).join(', ') : 'None';
+  if (typeof value === 'object') return Object.entries(value as Record<string, unknown>).map(([name, item]) => `${formatFieldLabel(name)}: ${formatReviewValue(item, name)}`).join(' · ');
+  return String(value);
 }
 
 export function OnboardingWorkflow({ role, employeeId, mode }: Props) {

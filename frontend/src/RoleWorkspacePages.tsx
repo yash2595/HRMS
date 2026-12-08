@@ -1970,35 +1970,77 @@ export function EmployeeProvisioning({ workspace = 'HR' }: { workspace?: 'HR' | 
 }
 
 export function OnboardingReviewQueue() {
-  const client = useQueryClient(); const query = useQuery({ queryKey: ['hr-onboarding-review'], queryFn: () => api<PagePayload>('/api/v1/onboarding/review-queue?per_page=50') });
+  const client = useQueryClient();
+  const [page, setPage] = useState(1);
+  const query = useQuery({ queryKey: ['hr-onboarding-review', page], queryFn: () => api<PagePayload>(`/api/v1/onboarding/review-queue?per_page=25&page=${page}`) });
   const [decision, setDecision] = useState<Record<string, string>>({}); const [notes, setNotes] = useState<Record<string, string>>({});
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [documentNotice, setDocumentNotice] = useState('');
+  const [documentChoices, setDocumentChoices] = useState<Record<string, { status: string; reason: string }>>({});
+  const reviewRows = rows(query.data?.data);
+  const reviewMeta = query.data?.meta ?? {};
+  const currentPage = Number(reviewMeta.current_page ?? page);
+  const lastPage = Math.max(1, Number(reviewMeta.last_page ?? 1));
+  const totalReviews = Number(reviewMeta.total ?? reviewRows.length);
   const details = useQuery({ queryKey: ['onboarding-review-details', selectedId], queryFn: () => loadReviewDetails(selectedId!), enabled: selectedId !== null, staleTime: 0 });
-  const review = useMutation({ mutationFn: ({ id, value }: { id: string; value: string }) => api(`/api/v1/employees/${encodeURIComponent(id)}/onboarding/review`, { method: 'POST', body: JSON.stringify({ decision: value, notes: notes[id]?.trim() || undefined }) }), onSuccess: () => { void client.invalidateQueries({ queryKey: ['hr-onboarding-review'] }); void client.invalidateQueries({ queryKey: ['onboarding-review-details'] }); } });
-  return <section className="glass-card employee-data-card"><h2>Candidate onboarding reviews</h2>{query.isPending && <p role="status">Loading review queue…</p>}{query.isError && <p role="alert" className="status error">Onboarding queue is unavailable for this workspace.</p>}
-    {!query.isPending && !query.isError && rows(query.data?.data).length === 0 && <p className="role-empty">No pending candidate onboarding reviews.</p>}
-    {rows(query.data?.data).map((row, index) => { const id = String(row.employee_id ?? row.id ?? ''); if (!id) return null; const selected = decision[id] ?? 'approved'; return <form key={id || index} className="role-approval-row" onSubmit={(event) => { event.preventDefault(); review.mutate({ id, value: selected }); }}><p>{cleanSummaryText(row)}</p><label>Review decision<select value={selected} onChange={(e) => setDecision((s) => ({ ...s, [id]: e.target.value }))}><option value="approved">Approve</option><option value="correction_required">Request corrections</option><option value="rejected">Reject</option></select></label>{selected !== 'approved' && <label>Required review notes<textarea required minLength={1} maxLength={2000} value={notes[id] ?? ''} onChange={(e) => setNotes((s) => ({ ...s, [id]: e.target.value }))} /></label>}<div className="role-action-row"><button className="secondary-button" type="button" onClick={() => setSelectedId((current) => current === Number(id) ? null : Number(id))}>{selectedId === Number(id) ? 'Hide details' : 'Review details'}</button><button className="primary-button" disabled={review.isPending || (selected !== 'approved' && !notes[id]?.trim())}>Save review</button></div></form>; })}
-    {selectedId !== null && <div className="role-lifecycle-row"><h3>Candidate review details</h3>{details.isPending ? <p role="status">Loading scoped candidate record…</p> : details.isError ? <p role="alert" className="status error">Details are unavailable or outside your review scope.</p> : details.data ? <>
-      <CandidateReviewSummary details={details.data} />
-      <h4>Uploaded private documents</h4>
-      {rows(details.data.documents).length === 0 ? <p className="status">No reviewable documents are attached to this submission.</p> : <div className="document-row-list">{rows(details.data.documents).map((documentRecord) => {
-        const documentId = String(documentRecord.id ?? '');
-        return <div className="document-row" key={documentId}>
-          <span>{formatEnumText(String(documentRecord.document_type ?? 'Document'))} · {formatEnumText(String(documentRecord.verification_status ?? 'pending'))}{documentRecord.uploaded_at_utc ? ` · ${formatTimestamp(String(documentRecord.uploaded_at_utc))}` : ''}</span>
-          <button type="button" className="secondary-button" disabled={!documentId} onClick={() => {
-            void apiBlob(`/api/v1/employees/${selectedId}/documents/${encodeURIComponent(documentId)}/download`).then((blob) => {
-              const url = URL.createObjectURL(blob); const link = document.createElement('a');
-              link.href = url; link.rel = 'noopener'; link.click();
-              window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
-              setDocumentNotice(`Private ${formatEnumText(String(documentRecord.document_type ?? 'document'))} download started.`);
-            }).catch((error: unknown) => setDocumentNotice(error instanceof ApiError ? error.message : 'Private document could not be downloaded.'));
-          }}>Download private document</button>
-        </div>;
-      })}</div>}
-    </> : null}</div>}
+  const review = useMutation({ mutationFn: ({ id, value }: { id: string; value: string }) => api(`/api/v1/employees/${encodeURIComponent(id)}/onboarding/review`, { method: 'POST', body: JSON.stringify({ decision: value, notes: notes[id]?.trim() || undefined }) }), onSuccess: () => { void client.invalidateQueries({ queryKey: ['hr-onboarding-review'] }); void client.invalidateQueries({ queryKey: ['onboarding-review-details'] }); setSelectedId(null); if (reviewRows.length === 1 && currentPage > 1) setPage(currentPage - 1); } });
+  const documentReview = useMutation({
+    mutationFn: ({ employeeId, documentId, choice }: { employeeId: number; documentId: string; choice: { status: string; reason: string } }) => api(`/api/v1/employees/${employeeId}/documents/${encodeURIComponent(documentId)}/review`, { method: 'PUT', body: JSON.stringify({ verification_status: choice.status, decision_reason_code: choice.reason }) }),
+    onSuccess: () => { setDocumentNotice('Document decision was saved securely.'); void client.invalidateQueries({ queryKey: ['onboarding-review-details', selectedId] }); void client.invalidateQueries({ queryKey: ['hr-document-review'] }); },
+  });
+  const selectedRow = reviewRows.find((row) => Number(row.employee_id ?? row.id) === selectedId);
+  const selectedDecision = selectedId === null ? 'approved' : decision[String(selectedId)] ?? 'approved';
+  return <section className="glass-card employee-data-card onboarding-review-queue"><div className="review-queue-heading"><div><p className="review-kicker">Employee records</p><h2>Onboarding review</h2><p>Review the submitted form and its private files together. Decisions and each submitted version are stored by the server.</p></div><span className="review-queue-count">{totalReviews} awaiting review</span></div>
+    {query.isPending && <p role="status">Loading review queue…</p>}{query.isError && <p role="alert" className="status error">Onboarding queue is unavailable for this workspace.</p>}
+    {!query.isPending && !query.isError && reviewRows.length === 0 && <p className="role-empty">No pending candidate onboarding reviews.</p>}
+    <div className="review-employee-list">{reviewRows.map((row, index) => {
+      const id = String(row.employee_id ?? row.id ?? ''); if (!id) return null;
+      const opened = selectedId === Number(id);
+      return <article className={`review-employee-card${opened ? ' is-open' : ''}`} key={id || index}>
+        <div className="review-employee-identity"><div><h3>{String(row.employee_name ?? 'Employee')}</h3><p>{String(row.employee_number ?? 'Employee ID unavailable')}</p></div><div className="review-employee-submission"><span>Submission v{String(row.submission_version ?? '1')}</span><time>{row.submitted_at_utc ? formatTimestamp(String(row.submitted_at_utc)) : 'Submission time unavailable'}</time></div></div>
+        <button className={opened ? 'secondary-button' : 'primary-button'} type="button" onClick={() => { setDocumentNotice(''); setSelectedId((current) => current === Number(id) ? null : Number(id)); }}>{opened ? 'Close employee dossier' : 'Review complete employee dossier'}</button>
+      </article>;
+    })}</div>
+    {lastPage > 1 && <nav className="review-pagination" aria-label="Employee review pages"><button className="secondary-button" type="button" disabled={currentPage <= 1 || query.isFetching} onClick={() => setPage(Math.max(1, currentPage - 1))}>Previous employees</button><span>Page {currentPage} of {lastPage} · {totalReviews} submitted employees</span><button className="secondary-button" type="button" disabled={currentPage >= lastPage || query.isFetching} onClick={() => setPage(Math.min(lastPage, currentPage + 1))}>More employees</button></nav>}
+    {selectedId !== null && <div className="review-dossier-shell"><form className="onboarding-review-form" onSubmit={(event) => { event.preventDefault(); review.mutate({ id: String(selectedId), value: selectedDecision }); }}>
+      <div className="review-form-heading"><div><p className="review-kicker">Full submitted record</p><h3>{String(selectedRow?.employee_name ?? 'Employee dossier')}</h3><p>Every section below reflects the saved onboarding submission. Review supporting files using the private, audited actions.</p></div><span className="review-submission-status">Awaiting HR/Admin review</span></div>
+      {details.isPending ? <p role="status">Loading scoped candidate record…</p> : details.isError ? <p role="alert" className="status error">Details are unavailable or outside your review scope.</p> : details.data ? <>
+        <CandidateReviewSummary details={details.data} />
+        <section className="review-section review-documents"><div className="review-section-heading"><div><p className="review-kicker">Private files</p><h4>Uploaded documents</h4></div><span>{rows(details.data.documents).length} file{rows(details.data.documents).length === 1 ? '' : 's'}</span></div>
+          {rows(details.data.documents).length === 0 ? <p className="review-empty">No files were attached to this submitted version. If the employee uploaded files, verify their upload status in the employee record before approving.</p> : <div className="review-document-list">{rows(details.data.documents).map((documentRecord) => {
+            const documentId = String(documentRecord.id ?? '');
+            const choice = documentChoices[documentId] ?? { status: 'verified', reason: 'hr_approved' };
+            return <article className="review-document-card" key={documentId}>
+              <div className="review-document-meta"><strong>{formatEnumText(String(documentRecord.document_type ?? 'Document'))}</strong><span>{formatEnumText(String(documentRecord.verification_status ?? 'pending'))} · {formatReadableValue('size_bytes', documentRecord.size_bytes)}{documentRecord.mime_type ? ` · ${String(documentRecord.mime_type)}` : ''}</span><time>{documentRecord.uploaded_at_utc ? formatTimestamp(String(documentRecord.uploaded_at_utc)) : 'Upload time unavailable'}</time>{typeof documentRecord.employment_evidence_period === 'string' && <small>Evidence period: {formatDateOnly(documentRecord.employment_evidence_period)}</small>}{documentRecord.file_unavailable === true && <small role="alert">This uploaded file is unavailable; ask the employee to upload it again.</small>}</div>
+              <div className="review-document-actions">{documentRecord.can_download === true && <button type="button" className="secondary-button" disabled={!documentId} onClick={() => {
+                void apiBlob(`/api/v1/employees/${selectedId}/documents/${encodeURIComponent(documentId)}/download`).then((blob) => {
+                  const url = URL.createObjectURL(blob); const link = document.createElement('a');
+                  link.href = url; link.target = '_blank'; link.rel = 'noopener'; link.click();
+                  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+                  setDocumentNotice(`Private ${formatEnumText(String(documentRecord.document_type ?? 'document'))} opened.`);
+                }).catch((error: unknown) => setDocumentNotice(error instanceof ApiError ? error.message : 'Private document could not be opened.'));
+              }}>Open private file</button>}
+                {documentRecord.can_review === true && <div className="review-document-decision"><label>Document decision<select aria-label={`${formatEnumText(String(documentRecord.document_type ?? 'Document'))} decision`} value={choice.status} onChange={(event) => setDocumentChoices((current) => ({ ...current, [documentId]: { ...choice, status: event.target.value, reason: event.target.value === 'verified' ? 'hr_approved' : choice.reason === 'hr_approved' ? 'illegible' : choice.reason } }))}><option value="verified">Verify</option><option value="rejected">Request replacement</option></select></label>{choice.status === 'rejected' && <label>Reason<select aria-label="Document replacement reason" value={choice.reason} onChange={(event) => setDocumentChoices((current) => ({ ...current, [documentId]: { ...choice, reason: event.target.value } }))}><option value="incorrect_employer">Incorrect employer</option><option value="missing_pages">Missing pages</option><option value="illegible">Illegible</option><option value="document_unavailable">Document unavailable</option></select></label>}<button className="secondary-button" type="button" disabled={documentReview.isPending} onClick={() => documentReview.mutate({ employeeId: selectedId, documentId, choice })}>{documentReview.isPending ? 'Saving…' : 'Save document review'}</button></div>}
+              </div>
+            </article>;
+          })}</div>}
+        </section>
+        <section className="review-section review-decision-section"><div className="review-section-heading"><div><p className="review-kicker">HR decision</p><h4>Return, reject or approve onboarding</h4></div></div>
+          <label>Review decision<select value={selectedDecision} onChange={(event) => setDecision((current) => ({ ...current, [String(selectedId)]: event.target.value }))}><option value="approved">Approve onboarding</option><option value="correction_required">Request employee corrections</option><option value="rejected">Reject onboarding</option></select></label>
+          {selectedDecision !== 'approved' && (
+            <label>Required review notes
+              <textarea required minLength={3} maxLength={2000} value={notes[String(selectedId)] ?? ''}
+                onChange={(event) => setNotes((current) => ({ ...current, [String(selectedId)]: event.target.value }))}
+                placeholder="Describe exactly what the employee needs to correct." />
+            </label>
+          )}
+          <div className="role-action-row"><button className="primary-button" disabled={review.isPending || details.isPending || details.isError || (selectedDecision !== 'approved' && !notes[String(selectedId)]?.trim())}>{review.isPending ? 'Saving decision…' : 'Save HR review'}</button></div>
+        </section>
+      </> : null}
+    </form></div>}
     {documentNotice && <p role="status">{documentNotice}</p>}
-    {review.isError && <p role="alert" className="status error">{review.error instanceof ApiError ? review.error.message : 'Review was not saved.'}</p>}{review.isSuccess && <p role="status">Review saved through the onboarding API.</p>}</section>;
+    {documentReview.isError && <p role="alert" className="status error">{documentReview.error instanceof ApiError ? documentReview.error.message : 'Document decision was not saved.'}</p>}
+    {review.isError && <p role="alert" className="status error">{review.error instanceof ApiError ? review.error.message : 'Review was not saved.'}</p>}{review.isSuccess && <p role="status">Review saved in the onboarding history.</p>}</section>;
 }
 
 export function OnboardingDocumentReviewQueue() {
