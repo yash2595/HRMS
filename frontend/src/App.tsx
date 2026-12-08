@@ -6,7 +6,7 @@ import {
   ownDesktopDevices, prepareSignInCsrf, requestPasswordReset, resetPassword, safeDesktopDownloadUrl, safeDesktopLaunchUrl, safeDesktopPairUrl, safeDesktopShutdownUrl, signIn,
   switchWorkspace, verifyMfa, type AuthenticationResponse, type CurrentUser, type DesktopHandoff,
 } from './api';
-import { captureLoginLocation, LocationCaptureError, signInWithLocationFallback } from './auth';
+import { captureLoginLocation, LocationCaptureError, LOGIN_LOCATION_CAPTURE_TIMEOUT_MS, signInWithLocationFallback, formatLocationCaptureError } from './auth';
 import { BrandLogoSvg, PortalIcon, type PortalIconName } from './charts';
 import { initialsFromName } from './format';
 const OnboardingWorkflow = lazy(() => import('./OnboardingWorkflow').then((module) => ({ default: module.OnboardingWorkflow })));
@@ -145,21 +145,6 @@ function AuthPanel({ title, description, children }: { title: string; descriptio
   return <div className="login-page"><section className="login-panel"><div className="brand-mark">E</div><h1>{title}</h1><p>{description}</p>{children}</section></div>;
 }
 
-function describeLocationFailure(reason: string, accuracyMeters?: number): string {
-  const messages: Record<string, string> = {
-    denied: 'Browser location permission was denied. Allow location access for onsite sign-in.',
-    unavailable: 'Your device could not determine a location. Check location services and try again.',
-    timeout: 'Location lookup timed out. Move to a place with a clearer signal and retry.',
-    unsupported: 'This browser does not provide location. Use a supported browser or contact your administrator.',
-    invalid: 'The browser returned unusable location data. Try again with precise location enabled.',
-  };
-  if (reason === 'inaccurate') {
-    const accuracy = Number.isFinite(accuracyMeters) ? ` (±${Math.round(accuracyMeters!)} m)` : '';
-    return `Location is not precise enough${accuracy}; this sign-in requires accuracy within 100 m. Keep Wi-Fi and your device's location services on, then retry. Any WFH exemption is checked by the server.`;
-  }
-  return messages[reason] ?? 'Location could not be captured.';
-}
-
 function describeAuthFailure(error: unknown): string {
   if (!(error instanceof ApiError)) return 'Connection failed. Check the server and try again.';
   if (error.code === 'location_required') return 'Location is required for this sign-in. Allow precise location and retry. Approved WFH eligibility is checked by the server.';
@@ -210,7 +195,7 @@ function Login({ onSuccess, expiredMessage, shutdownUrl }: { onSuccess: (respons
           },
           () => {
             setLocationPending(true);
-            setLocationNote('This account requires office location verification. Requesting a fresh location…');
+            setLocationNote(`This account requires office location verification. Requesting a fresh, high-accuracy location; this can take up to ${Math.ceil(LOGIN_LOCATION_CAPTURE_TIMEOUT_MS / 1000)} seconds. Keep this tab open.`);
           },
         );
         if (result.code === 'mfa_required' && result.challenge_id) {
@@ -221,7 +206,7 @@ function Login({ onSuccess, expiredMessage, shutdownUrl }: { onSuccess: (respons
     } catch (failure) {
       if (failure instanceof LocationCaptureError) {
         setLocationPending(false);
-        setLocationNote(describeLocationFailure(failure.reason, failure.accuracyMeters));
+        setLocationNote(formatLocationCaptureError(failure));
       } else {
         setError(describeAuthFailure(failure));
       }

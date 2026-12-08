@@ -3,6 +3,9 @@ import { ApiError, type AuthenticationResponse, type LoginLocation } from './api
 type SignInRequest = (identity: string, password: string, location?: LoginLocation) => Promise<AuthenticationResponse>;
 
 export type LocationFailure = 'unsupported' | 'denied' | 'unavailable' | 'timeout' | 'invalid' | 'inaccurate';
+// Keep capture patient; the server independently enforces these location rules.
+const LOGIN_LOCATION_ACCURACY_TARGET_METERS = 100;
+export const LOGIN_LOCATION_CAPTURE_TIMEOUT_MS = 45_000;
 
 export class LocationCaptureError extends Error {
   constructor(public readonly reason: LocationFailure, public readonly accuracyMeters?: number) {
@@ -18,17 +21,13 @@ export function formatLocationCaptureError(error: unknown): string {
   if (error.reason === 'unsupported') return 'Location services are unavailable in this browser.';
   if (error.reason === 'inaccurate') {
     const acc = error.accuracyMeters ? ` (±${Math.round(error.accuracyMeters)} m)` : '';
-    return `Location accuracy${acc} is outside the 100 m limit required for office geofence verification.`;
+    return `Your browser's location estimate${acc} is too uncertain; this sign-in requires ${LOGIN_LOCATION_ACCURACY_TARGET_METERS} m or better. This is the estimate's uncertainty, not your distance from the office. On Windows, turn on Location services and desktop app access, allow location for this site in Brave, and keep Wi-Fi on. Then retry; the server still checks the assigned office geofence.`;
   }
-  if (error.reason === 'timeout') return 'Location capture timed out before an accurate reading was obtained.';
+  if (error.reason === 'timeout') return `No sufficiently accurate location fix arrived within ${Math.ceil(LOGIN_LOCATION_CAPTURE_TIMEOUT_MS / 1000)} seconds. Check Windows and browser location access, keep Wi-Fi on, and retry.`;
   return 'A valid location reading could not be obtained from this browser.';
 }
 
 type GeolocationSource = Pick<Geolocation, 'watchPosition' | 'clearWatch'>;
-
-// This is only a client-side capture target. The server remains authoritative for policy.
-const LOGIN_LOCATION_ACCURACY_TARGET_METERS = 100;
-const LOGIN_LOCATION_CAPTURE_TIMEOUT_MS = 15_000;
 
 export async function signInWithLocationFallback(
   identity: string,

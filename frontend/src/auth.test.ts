@@ -13,7 +13,7 @@ function source(onWatch: (success: PositionCallback, error: PositionErrorCallbac
   const clearWatch = vi.fn();
   return {
     watchPosition(success, error, options) {
-      expect(options).toMatchObject({ enableHighAccuracy: true, maximumAge: 0, timeout: 15_000 });
+      expect(options).toMatchObject({ enableHighAccuracy: true, maximumAge: 0, timeout: 45_000 });
       onWatch(success, error, options);
       return 1;
     },
@@ -47,7 +47,7 @@ describe('browser login location capture', () => {
     vi.useFakeTimers();
     const capture = captureLoginLocation(source((success) => success(position(245))));
     const result = expect(capture).rejects.toMatchObject({ reason: 'inaccurate', accuracyMeters: 245, constructor: LocationCaptureError });
-    await vi.advanceTimersByTimeAsync(15_000);
+    await vi.advanceTimersByTimeAsync(45_000);
     await result;
   });
 
@@ -63,7 +63,7 @@ describe('browser login location capture', () => {
       ...position(), coords: { ...position().coords, latitude: 99 },
     } as GeolocationPosition)));
     const invalid = expect(capture).rejects.toMatchObject({ reason: 'invalid' });
-    await vi.advanceTimersByTimeAsync(15_000);
+    await vi.advanceTimersByTimeAsync(45_000);
     await invalid;
     await expect(captureLoginLocation(undefined)).rejects.toMatchObject({ reason: 'unsupported' });
   });

@@ -24,6 +24,7 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Password;
 use Illuminate\Support\Facades\Route;
@@ -1080,6 +1081,7 @@ class AuthenticationApiTest extends TestCase
 
     public function test_login_enforces_assigned_office_boundary_and_rejects_replayed_location(): void
     {
+        Log::spy();
         [$user, $password] = $this->createActiveEmployee();
         $credentials = ['email' => $user->email, 'password' => $password];
         $reading = ['latitude' => 19.076, 'longitude' => 72.8777, 'accuracy_meters' => 20,
@@ -1100,6 +1102,8 @@ class AuthenticationApiTest extends TestCase
         parent::postJson('/login', $credentials + ['location' => array_replace($reading, [
             'latitude' => 19.08, 'captured_at' => CarbonImmutable::now('UTC')->toIso8601String(),
         ])])->assertUnprocessable()->assertJsonPath('code', 'location_invalid');
+        Log::shouldHaveReceived('notice')->with('auth.location_rejected', ['reason' => 'location_replayed'])->once();
+        Log::shouldHaveReceived('notice')->with('auth.location_rejected', ['reason' => 'office_geofence'])->once();
     }
 
     public function test_missing_or_invalid_location_never_creates_a_session(): void
