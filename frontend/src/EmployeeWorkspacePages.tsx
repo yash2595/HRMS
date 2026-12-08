@@ -279,7 +279,16 @@ function DataCard({ path, value, filter }: { path: string; value: unknown; filte
 
   return <section className="glass-card employee-data-card"><h2>{title}</h2>{visibleRows.length === 0
     ? <p className="status">{allRows.length === 0 ? 'No records returned for this date range.' : 'No matching records for the current filter.'}</p>
-    : <div className="employee-table-wrap"><table><thead><tr><th>Record</th><th>Details</th></tr></thead><tbody>{visibleRows.map((row) => <tr key={row.id}><td>{row.title}</td><td>{row.fields.length === 0 ? '—' : row.fields.map(([label, val]) => <span className="role-field" key={label}><b>{label}:</b> {val}</span>)}</td></tr>)}</tbody></table></div>}
+    : <div className="employee-table-wrap"><table><thead><tr><th>Record</th><th>Details</th></tr></thead><tbody>{visibleRows.map((row) => {
+      const cleanFields = row.fields.filter(([label, val]) => !(label === 'Name' && val === row.title));
+      const nonTimestamp = cleanFields.filter(([label]) => label !== 'Created' && label !== 'Updated');
+      const displayFields = nonTimestamp.length > 0 ? nonTimestamp : cleanFields;
+      return <tr key={row.id}><td className="role-record-title">{row.title}</td><td><div className="role-fields-wrap">{displayFields.length === 0 ? '—' : displayFields.map(([label, val]) => {
+        const isStatus = label === 'Status';
+        const statusSlug = val.toLowerCase().replace(/[^a-z]+/g, '-');
+        return <span className={isStatus ? `role-field role-status-badge status-${statusSlug}` : 'role-field'} key={label}><b>{label}:</b> {isStatus ? formatEnumText(val) : val}</span>;
+      })}</div></td></tr>;
+    })}</tbody></table></div>}
   </section>;
 }
 
