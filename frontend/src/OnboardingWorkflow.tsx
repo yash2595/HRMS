@@ -61,7 +61,7 @@ function ensureYoutubeIframeApi(): Promise<NonNullable<WindowWithYoutubeApi['YT'
   return youtubeApiPromise;
 }
 
-type Props = { role: string; employeeId: number | null };
+type Props = { role: string; employeeId: number | null; mode?: 'candidate' | 'manage' };
 type RecordValue = Record<string, string>;
 
 const emptyAddress = () => ({ line_1: '', line_2: '', locality: '', city: '', district: '', state: '', postal_code: '', country_code: 'IN', proof_document_id: '' });
@@ -940,7 +940,7 @@ function HrOnboarding({ role }: { role: string }) {
   }
   if (!canProvision) return <Panel title="Onboarding management"><p role="alert">HR onboarding management requires an authorized HR/Admin workspace. Backend permissions remain authoritative.</p></Panel>;
 
-  return <div className="onboarding-page"><div className="hero compact"><div><div className="hero-kicker">HR workspace</div><h1>Candidate onboarding</h1><p>Provision invitations and review only employees in your authorized scope.</p></div></div>
+  return <div className="onboarding-page"><div className="hero compact"><div><div className="hero-kicker">{role === 'Admin' ? 'Admin workspace' : 'HR workspace'}</div><h1>Candidate onboarding</h1><p>Provision invitations and review submitted employee forms and private documents within your authorized scope.</p></div></div>
     {error && <p role="alert" className="form-error">{error}</p>}{notice && <p role="status" className="success-notice">{notice}</p>}
     {issuedActivation && <Panel title="One-time employee activation code">
       <div className="invitation-identity-grid">
@@ -980,7 +980,7 @@ function HrOnboarding({ role }: { role: string }) {
       <button className="primary-button" disabled={busy}>{busy ? 'Submitting…' : 'Create candidate and send invitation'}</button>
       <p className="status">Invitation delivery is completed only by the backend mail service. If mail configuration or delivery is unavailable, the API will return an error and the account will remain pending.</p>
     </form>}</Panel>
-    <Panel title="Submitted onboarding review queue">{queue.isPending ? <p role="status">Loading scoped review queue…</p> : queue.isError ? <div><p role="alert">Review queue is unavailable or not authorized.</p><button onClick={() => void queue.refetch()}>Retry</button></div>
+    <Panel title="Submitted onboarding review queue">{queue.isPending ? <p role="status">Loading scoped review queue…</p> : queue.isError ? <div><p role="alert">Review queue is unavailable or not authorized.</p><button className="secondary-button" type="button" onClick={() => void queue.refetch()}>Retry</button></div>
       : queue.data?.data.length ? queue.data.data.map((candidate) => <div className="onboarding-record" key={String(candidate.employee_id)}><strong>{String(candidate.employee_name)} · {String(candidate.employee_number)}</strong>
         <span>Submission {String(candidate.submission_version)} · {candidate.submitted_at_utc ? formatTimestamp(String(candidate.submitted_at_utc)) : 'Recently submitted'}</span>
         <button className="secondary-button" type="button" onClick={() => setSelected(Number(candidate.employee_id))}>Review details</button>
@@ -988,7 +988,7 @@ function HrOnboarding({ role }: { role: string }) {
     {selected !== null && <Panel title="Candidate review details">{details.isPending ? <p role="status">Loading scoped candidate record…</p> : details.isError ? <p role="alert">Details are unavailable or outside your review scope.</p> : details.data ? <>
       <CandidateReviewSummary details={details.data} />
       <h3>Authorized documents</h3><div className="document-row-list">{Array.isArray(details.data.documents) && (details.data.documents as DocumentItem[]).map((doc) => <div className="document-row" key={doc.id}><span>{formatEnumText(doc.document_type)} · {formatEnumText(doc.verification_status)}</span>
-        <button type="button" className="text-button" disabled={busy} onClick={() => void perform('Protected document access link prepared.', async () => { const blob = await apiBlob(`/api/v1/employees/${selected}/documents/${doc.id}/download`); const url = URL.createObjectURL(blob); const link = document.createElement('a'); link.href = url; link.target = '_blank'; link.rel = 'noopener'; link.click(); window.setTimeout(() => URL.revokeObjectURL(url), 60_000); }, false)}>Open approved document</button></div>)}</div>
+        <button type="button" className="text-button" disabled={busy} onClick={() => void perform('Protected document opened in a private, audited download.', async () => { const blob = await apiBlob(`/api/v1/employees/${selected}/documents/${doc.id}/download`); const url = URL.createObjectURL(blob); const link = document.createElement('a'); link.href = url; link.target = '_blank'; link.rel = 'noopener'; link.click(); window.setTimeout(() => URL.revokeObjectURL(url), 60_000); }, false)}>Open private document</button></div>)}</div>
       <form className="onboarding-form" onSubmit={(event) => { event.preventDefault(); void perform('Review decision saved. The candidate remains restricted until server eligibility allows access.', () => reviewOnboarding(selected, decision, notes)); }}>
         <SelectField label="Review decision" value={decision} onChange={setDecision} options={[["approved", "Approve"], ["correction_required", "Request corrections"], ["rejected", "Reject"]]} required />
         <label className="onboarding-field">Review notes<textarea value={notes} onChange={(event) => setNotes(event.target.value)} rows={4} required={decision !== 'approved'} maxLength={2000} /></label>
@@ -1052,8 +1052,8 @@ export function CandidateReviewSummary({ details }: { details: Record<string, un
   </div>;
 }
 
-export function OnboardingWorkflow({ role, employeeId }: Props) {
-  if (role === 'HR' || role === 'Admin') return <HrOnboarding role={role} />;
+export function OnboardingWorkflow({ role, employeeId, mode }: Props) {
+  if (mode !== 'candidate' && (role === 'HR' || role === 'Admin')) return <HrOnboarding role={role} />;
   if (employeeId === null) return <Panel title="Onboarding unavailable"><p role="alert">No employee identity is linked to this authenticated account.</p></Panel>;
   return <CandidateOnboarding employeeId={employeeId} />;
 }

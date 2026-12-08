@@ -93,9 +93,9 @@ class NotificationController extends Controller
                 }
             });
 
-        // Historical submissions may have been sent to Admin before review was made HR-only.
-        // Keep them out of Admin's list and unread badge; other onboarding notices remain visible.
-        if (app(WorkspaceContext::class)->activeRoleName($actor) !== 'HR') {
+        // Historical submissions may have been sent to roles without a review workspace.
+        // Keep those dead-end alerts out while HR and Admin have the authorized review flow.
+        if (! in_array(app(WorkspaceContext::class)->activeRoleName($actor), ['HR', 'Admin'], true)) {
             $query->where(static function ($notifications): void {
                 $notifications->whereNull('data->event_key')
                     ->orWhere('data->event_key', '<>', 'onboarding.submitted');
