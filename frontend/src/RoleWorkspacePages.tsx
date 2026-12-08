@@ -476,7 +476,7 @@ function RoleNotificationActions({ notifications }: { notifications?: PagePayloa
 
 function ApprovalQueue() {
   const queryClient = useQueryClient();
-  const query = useQuery({ queryKey: ['role-approval-queue'], queryFn: () => api<PagePayload>('/api/v1/approvals?per_page=50'), refetchInterval: 30_000 });
+  const query = useQuery({ queryKey: ['role-approval-queue'], queryFn: () => api<PagePayload>('/api/v1/approvals?per_page=50'), refetchInterval: 60_000, refetchIntervalInBackground: false });
   const [reasons, setReasons] = useState<Record<string, string>>({}); const [choices, setChoices] = useState<Record<string, string>>({}); const [minutes, setMinutes] = useState<Record<string, string>>({});
   const [selectedTcr, setSelectedTcr] = useState<{ category: string; id: string } | null>(null);
   const [entryDurations, setEntryDurations] = useState<Record<string, { hours: string; minutes: string }>>({});
@@ -1370,8 +1370,8 @@ function ShiftScheduleManager() {
 export function RoleWorkspacePage({ role, item }: { role: Role; item: Item }) {
   const panels = useMemo(() => roleWorkspacePanels(role, item.path), [role, item.path]);
   const visiblePanels = (role === 'Admin' && ['/automations', '/settings', '/offices', '/shifts'].includes(item.path)) || item.path === '/meetings' || item.path === '/performance' || (role === 'HR' && item.path === '/leave') ? [] : panels;
-  const panelInterval = item.path === '/notifications' ? 15_000 : ['/approvals', '/tcr', '/leave', '/wfh', '/overtime', '/on-duty', '/automations'].includes(item.path) ? 30_000 : false;
-  const queries = useQueries({ queries: visiblePanels.map((panel) => ({ queryKey: ['role-panels', panel.endpoint], queryFn: () => api<PagePayload>(panel.endpoint), refetchInterval: panelInterval })) });
+  const panelInterval = item.path === '/notifications' ? 60_000 : ['/approvals', '/tcr', '/leave', '/wfh', '/overtime', '/on-duty', '/automations'].includes(item.path) ? 60_000 : false;
+  const queries = useQueries({ queries: visiblePanels.map((panel) => ({ queryKey: ['role-panels', panel.endpoint], queryFn: () => api<PagePayload>(panel.endpoint), refetchInterval: panelInterval, refetchIntervalInBackground: false })) });
   return <div className="resource-page role-workspace-page"><div className="hero compact"><div><div className="hero-kicker">{role} workspace</div><h1>{item.label}</h1></div></div>
     {(role === 'HR' || role === 'Admin') && item.path === '/import' && <ImportPreview />}
     {(role === 'HR' || role === 'Admin') && item.path === '/employees' && <EmployeeProvisioning workspace={role} />}
@@ -1459,7 +1459,8 @@ export function EmployeeProvisioning({ workspace = 'HR' }: { workspace?: 'HR' | 
   const invitations = useQuery({
     queryKey: ['employee-invitations', 'pending'],
     queryFn: () => api<PagePayload>('/api/v1/employee-invitations?status=pending&per_page=50'),
-    refetchInterval: 30_000,
+    refetchInterval: 60_000,
+    refetchIntervalInBackground: false,
   });
   const emptyForm = { full_name: '', official_email: '', mobile_number: '', department_id: '', designation_id: '', office_id: '', reporting_manager_employee_id: '', team_id: '', joining_date: '', pre_onboarding_date: '', employment_type: '', role: 'Employee' };
   const [form, setForm] = useState(emptyForm);
@@ -2221,7 +2222,8 @@ function LiveDesktopPresencePanel() {
   const query = useQuery({
     queryKey: ['desktop-live-presence'],
     queryFn: () => api<PagePayload>('/api/v1/desktop/presence?per_page=50'),
-    refetchInterval: (q) => (q.state.error instanceof ApiError && q.state.error.status === 426 ? false : 15_000),
+    refetchInterval: (q) => (q.state.error instanceof ApiError && q.state.error.status === 426 ? false : 45_000),
+    refetchIntervalInBackground: false,
   });
   const items = rows(query.data?.data);
   return <section className="glass-card employee-data-card">

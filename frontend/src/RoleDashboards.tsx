@@ -100,7 +100,9 @@ export function RoleDashboardRouter({ role, name, unread = 0 }: { role: Role; na
   const dashboardQuery = useQuery({
     queryKey: ['role-dashboard', role],
     queryFn: () => api<PagePayload>('/api/v1/dashboard'),
-    refetchInterval: 30_000,
+    staleTime: 60_000,
+    refetchInterval: 120_000,
+    refetchIntervalInBackground: false,
   });
 
   const payload = asObj(dashboardQuery.data?.data);

@@ -470,15 +470,17 @@ export function App() {
     queryKey: ['portal-access', user?.id, workspace?.id],
     queryFn: () => api<{ data: { unread: number } }>('/api/v1/notifications/counts'),
     enabled: Boolean(user && !user.initial_setup_required && role && onboardingAllowed),
-    staleTime: 30_000,
-    refetchInterval: 30_000,
+    staleTime: 60_000,
+    refetchInterval: 90_000,
+    refetchIntervalInBackground: false,
     refetchOnWindowFocus: false,
   });
   const desktopPresenceQuery = useQuery({
     queryKey: ['topbar-desktop-presence', user?.id, workspace?.id],
     queryFn: () => api<{ data?: { connection_state?: string; work_state?: string; today_productivity_percent?: number | null }[] }>('/api/v1/desktop/presence?per_page=5'),
     enabled: Boolean(user && !user.initial_setup_required && role === 'Employee' && onboardingAllowed),
-    refetchInterval: (q) => (q.state.error instanceof ApiError && q.state.error.status === 426 ? false : 15_000),
+    refetchInterval: (q) => (q.state.error instanceof ApiError && q.state.error.status === 426 ? false : 60_000),
+    refetchIntervalInBackground: false,
     retry: false,
   });
   const style = useMemo(() => themeStyles(theme), [theme]);
@@ -487,7 +489,7 @@ export function App() {
     queryKey: ['desktop-devices', user?.id, workspace?.id],
     queryFn: ownDesktopDevices,
     enabled: Boolean(accessQuery.isSuccess && workspace?.permissions.includes('desktop.devices.manage-own')),
-    staleTime: 0,
+    staleTime: 60_000,
   });
   const activeDesktopDevices = desktopDevicesQuery.data?.filter((device) => device.status === 'active') ?? [];
   const restoredDesktopHandoff: DesktopHandoff = desktopDevicesQuery.isSuccess

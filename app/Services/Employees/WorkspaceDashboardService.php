@@ -48,7 +48,7 @@ class WorkspaceDashboardService
         };
 
         if (app()->isProduction()) {
-            return Cache::remember("ws-dash:{$actor->getKey()}:{$workspace}:{$from}:{$to}", 15, $build);
+            return Cache::remember("ws-dash:{$actor->getKey()}:{$workspace}:{$from}:{$to}", 60, $build);
         }
 
         return $build();
@@ -252,12 +252,20 @@ class WorkspaceDashboardService
             'activity_reports' => $this->ready(null, '/api/v1/attendance/employees/{employee}/activity-report'),
             'recent_activity' => $this->unavailable('no_reviewed_admin_activity_feed_contract'),
             'desktop_connectivity' => $this->scope->hasPermission($actor, 'desktop.presence.view.all')
-                ? $this->ready([
-                    'active_devices' => DB::table('desktop_devices')->where('status', 'active')->count(),
-                    'recent_heartbeat_devices' => DB::table('desktop_devices')->where('status', 'active')
-                        ->where('last_heartbeat_at_utc', '>=', CarbonImmutable::now('UTC')
-                            ->subSeconds((int) config('desktop.presence_online_seconds', 180)))->count(),
-                ], '/api/v1/desktop/presence') : $this->unavailable('permission_required'),
+                ? $this->ready((function (): array {
+                    $cutoff = CarbonImmutable::now('UTC')
+                        ->subSeconds((int) config('desktop.presence_online_seconds', 180))
+                        ->format('Y-m-d H:i:s');
+                    $row = DB::table('desktop_devices')
+                        ->where('status', 'active')
+                        ->selectRaw('COUNT(*) AS active_devices, COALESCE(SUM(CASE WHEN last_heartbeat_at_utc >= ? THEN 1 ELSE 0 END), 0) AS recent_heartbeat_devices', [$cutoff])
+                        ->first();
+
+                    return [
+                        'active_devices' => (int) ($row->active_devices ?? 0),
+                        'recent_heartbeat_devices' => (int) ($row->recent_heartbeat_devices ?? 0),
+                    ];
+                })(), '/api/v1/desktop/presence') : $this->unavailable('permission_required'),
         ];
         if ($workspace === 'Admin') {
             $sections['archived_employees'] = $this->scope->hasPermission($actor, 'employees.lifecycle.manage')
@@ -297,11 +305,20 @@ class WorkspaceDashboardService
     /** @return array<string, int> */
     private function ownPendingRequests(int $employeeId): array
     {
+        $row = DB::selectOne(
+            'SELECT
+                (SELECT COUNT(*) FROM employee_wfh_requests WHERE employee_id = ? AND status = ?) AS wfh,
+                (SELECT COUNT(*) FROM overtime_requests WHERE employee_id = ? AND status = ?) AS overtime,
+                (SELECT COUNT(*) FROM official_duty_requests WHERE employee_id = ? AND status = ?) AS official_duty,
+                (SELECT COUNT(*) FROM attendance_correction_requests WHERE employee_id = ? AND status = ?) AS attendance_corrections',
+            [$employeeId, 'pending', $employeeId, 'submitted', $employeeId, 'pending', $employeeId, 'pending'],
+        );
+
         return [
-            'wfh' => DB::table('employee_wfh_requests')->where('employee_id', $employeeId)->where('status', 'pending')->count(),
-            'overtime' => DB::table('overtime_requests')->where('employee_id', $employeeId)->where('status', 'submitted')->count(),
-            'official_duty' => DB::table('official_duty_requests')->where('employee_id', $employeeId)->where('status', 'pending')->count(),
-            'attendance_corrections' => DB::table('attendance_correction_requests')->where('employee_id', $employeeId)->where('status', 'pending')->count(),
+            'wfh' => (int) ($row->wfh ?? 0),
+            'overtime' => (int) ($row->overtime ?? 0),
+            'official_duty' => (int) ($row->official_duty ?? 0),
+            'attendance_corrections' => (int) ($row->attendance_corrections ?? 0),
         ];
     }
 
@@ -336,16 +353,26 @@ class WorkspaceDashboardService
         $today = CarbonImmutable::now((string) config('app.business_timezone', 'Asia/Kolkata'))->toDateString();
         $statusCounts = (clone $tasks)->select('status')->selectRaw('COUNT(*) AS total')->groupBy('status')
             ->get()->mapWithKeys(fn ($row) => [$row->status => (int) $row->total])->all();
-        $activeTasks = (clone $tasks)->whereNotIn('status', ['completed', 'cancelled']);
+        $activeTaskCount = 0;
+        foreach ($statusCounts as $status => $count) {
+            if (! in_array($status, ['completed', 'cancelled'], true)) {
+                $activeTaskCount += $count;
+            }
+        }
+        $aggregates = (clone $tasks)
+            ->selectRaw(
+                'COALESCE(SUM(CASE WHEN due_on IS NOT NULL AND due_on < ? AND status NOT IN (?, ?, ?) THEN 1 ELSE 0 END), 0) AS overdue_task_count, COUNT(DISTINCT CASE WHEN status NOT IN (?, ?) AND assigned_employee_id IS NOT NULL THEN assigned_employee_id END) AS assigned_employee_count',
+                [$today, 'completed', 'cancelled', 'on_hold', 'completed', 'cancelled'],
+            )
+            ->first();
 
         return [
             'project_count' => (clone $projects)->count(),
             'task_status_counts' => $statusCounts,
-            'active_task_count' => (clone $activeTasks)->count(),
-            'pending_review_count' => (clone $tasks)->where('status', 'pending_review')->count(),
-            'overdue_task_count' => (clone $tasks)->whereNotNull('due_on')->where('due_on', '<', $today)
-                ->whereNotIn('status', ['completed', 'cancelled', 'on_hold'])->count(),
-            'assigned_employee_count' => (clone $activeTasks)->whereNotNull('assigned_employee_id')->distinct()->count('assigned_employee_id'),
+            'active_task_count' => $activeTaskCount,
+            'pending_review_count' => (int) ($statusCounts['pending_review'] ?? 0),
+            'overdue_task_count' => (int) ($aggregates->overdue_task_count ?? 0),
+            'assigned_employee_count' => (int) ($aggregates->assigned_employee_count ?? 0),
             'workload_basis' => 'currently_visible_projects_and_authorized_project_tasks',
         ];
     }
@@ -455,9 +482,16 @@ class WorkspaceDashboardService
             $meetingQuery->whereIn('participants.employee_id', (clone $employees)->select('employees.id'));
         }
         $meetings = $this->scope->hasPermission($actor, $meetingPermission)
-            ? $this->ready(['upcoming_or_recent_count' => $meetingQuery->count(),
-                'attended_count' => (clone $meetingQuery)->where('participants.response_status', 'attended')->count()],
-                '/api/v1/meetings') : $this->unavailable('permission_required');
+            ? $this->ready((function () use ($meetingQuery): array {
+                $row = $meetingQuery
+                    ->selectRaw('COUNT(*) AS upcoming_or_recent_count, COALESCE(SUM(CASE WHEN participants.response_status = ? THEN 1 ELSE 0 END), 0) AS attended_count', ['attended'])
+                    ->first();
+
+                return [
+                    'upcoming_or_recent_count' => (int) ($row->upcoming_or_recent_count ?? 0),
+                    'attended_count' => (int) ($row->attended_count ?? 0),
+                ];
+            })(), '/api/v1/meetings') : $this->unavailable('permission_required');
 
         $performancePermission = $workspace === 'Employee' ? 'performance.view.own'
             : ($workspace === 'Manager' || $workspace === 'Team Leader' ? 'performance.review.team' : 'performance.review.all');

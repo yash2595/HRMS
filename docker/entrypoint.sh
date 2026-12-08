@@ -24,10 +24,13 @@ esac
     echo "DB_CONNECTION must be mysql; SQLite is not enabled for this service." >&2
     exit 1
 }
-[ "${SESSION_DRIVER:-}" = "database" ] || {
-    echo "SESSION_DRIVER must use the shared database store." >&2
-    exit 1
-}
+case "${SESSION_DRIVER:-}" in
+    database|file) ;;
+    *)
+        echo "SESSION_DRIVER must be database or file." >&2
+        exit 1
+        ;;
+esac
 case "${CACHE_STORE:-}" in
     database|file) ;;
     *)

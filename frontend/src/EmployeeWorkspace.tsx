@@ -74,19 +74,24 @@ export function EmployeeWorkspaceDashboard({ name = 'Employee', unread = 0, offi
   const dashboardQuery = useQuery({
     queryKey: ['workspace-dashboard', 'Employee'],
     queryFn: () => api<DashboardData>('/api/v1/dashboard'),
-    refetchInterval: 30_000,
+    staleTime: 60_000,
+    refetchInterval: 120_000,
+    refetchIntervalInBackground: false,
   });
 
   const daysQuery = useQuery({
     queryKey: ['employee-dashboard-days', weekFrom, todayStr],
     queryFn: () => api<{ data?: unknown }>(`/api/v1/attendance/me/days?from=${weekFrom}&to=${todayStr}&per_page=31`),
-    refetchInterval: 30_000,
+    staleTime: 60_000,
+    refetchInterval: 120_000,
+    refetchIntervalInBackground: false,
   });
 
   const timerQuery = useQuery({
     queryKey: ['employee-task-timer'],
     queryFn: () => api<TaskTimerPayload>('/api/v1/attendance/me/task-time/current'),
-    refetchInterval: 15_000,
+    refetchInterval: 45_000,
+    refetchIntervalInBackground: false,
   });
 
   const projectsQuery = useQuery({
@@ -107,7 +112,8 @@ export function EmployeeWorkspaceDashboard({ name = 'Employee', unread = 0, offi
   const presenceQuery = useQuery({
     queryKey: ['employee-dashboard-desktop-presence'],
     queryFn: () => api<{ data?: { device_name?: string; connection_state?: string; work_state?: string; today_active_seconds?: number; today_idle_seconds?: number; today_productivity_percent?: number | null; last_heartbeat_at_utc?: string | null }[] }>('/api/v1/desktop/presence?per_page=5'),
-    refetchInterval: (q) => (q.state.error instanceof ApiError && q.state.error.status === 426 ? false : 15_000),
+    refetchInterval: (q) => (q.state.error instanceof ApiError && q.state.error.status === 426 ? false : 45_000),
+    refetchIntervalInBackground: false,
     retry: false,
   });
 

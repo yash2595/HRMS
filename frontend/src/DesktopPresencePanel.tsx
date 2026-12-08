@@ -30,7 +30,7 @@ export function DesktopPresencePanel({ enabled = true }: { enabled?: boolean }) 
     queryKey: ['desktop-presence-dashboard'],
     queryFn: () => api<PresencePayload>('/api/v1/desktop/presence?per_page=100'),
     enabled,
-    refetchInterval: 15000,
+    refetchInterval: 45_000,
     refetchIntervalInBackground: false,
   });
   const rows = Array.isArray(query.data?.data) ? query.data.data : [];
