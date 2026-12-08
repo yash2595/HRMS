@@ -4551,3 +4551,58 @@ small,
   gap: 4px;
   font-size: 13px;
 }
+
+
+.leave-types-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 12px;
+}
+
+.leave-type-item {
+  padding: 14px 16px;
+  border: 1px solid var(--ln);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, .04);
+  display: grid;
+  gap: 8px;
+}
+
+.leave-type-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.leave-type-head strong {
+  font-size: 14px;
+  color: var(--ink);
+}
+
+.leave-type-item p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--mu);
+}
+
+.leave-pay-pill {
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.leave-pay-pill.paid {
+  background: rgba(16, 185, 129, .18);
+  color: #6ee7b7;
+  border: 1px solid rgba(16, 185, 129, .35);
+}
+
+.leave-pay-pill.unpaid {
+  background: rgba(148, 163, 184, .18);
+  color: var(--mu);
+  border: 1px solid var(--ln);
+}

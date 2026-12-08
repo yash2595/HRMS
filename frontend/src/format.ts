@@ -311,6 +311,7 @@ export function formatReadableValue(
   if (typeof value === 'boolean') return value ? 'Yes' : 'No';
   if (typeof value === 'number') {
     if (!Number.isFinite(value)) return '—';
+    if (/^(is_|has_|requires_|allow_|half_day)/i.test(key) && (value === 0 || value === 1)) return value === 1 ? 'Yes' : 'No';
     if (key.endsWith('_seconds')) return formatDurationSeconds(value);
     if (key.endsWith('_minutes') || key === 'hours') {
       return key === 'hours' ? `${value} h` : formatDurationMinutes(value);

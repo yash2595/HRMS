@@ -368,10 +368,12 @@ export function EmployeeWorkspacePage({ item, user }: { item: PageItem; user: Cu
           : item.path === '/meetings' ? '/api/v1/meetings' : '';
   const requestList = queries.data?.find(({ path }) => path.split('?')[0] === requestListPath)?.payload;
   const notificationList = queries.data?.find(({ path }) => path.startsWith('/api/v1/notifications'))?.payload;
-  const cardPaths = queries.data?.filter(({ path }) => !path.includes('/salary-documents') && !path.includes('/tcr/daily/') && !path.endsWith('/me/mfa') && !(item.path === '/leave-calendar' && path.split('?')[0] === '/api/v1/calendar')) ?? [];
+  const leaveTypesPayload = queries.data?.find(({ path }) => path.split('?')[0] === '/api/v1/leave/types')?.payload;
+  const cardPaths = queries.data?.filter(({ path }) => !path.includes('/salary-documents') && !path.includes('/tcr/daily/') && !path.endsWith('/me/mfa') && !(item.path === '/leave-calendar' && path.split('?')[0] === '/api/v1/calendar') && !(item.path === '/leave' && path.split('?')[0] === '/api/v1/leave/types')) ?? [];
   return <main className="employee-module"><header className="hero compact"><div><div className="hero-kicker">Employee workspace</div><h1>{item.label}</h1></div><label className="employee-filter">Filter rows<input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Search visible results" /></label></header>
     {queries.isPending && <p role="status">Loading current records…</p>}{queries.isError && <div role="alert" className="inline-error">{queries.error instanceof ApiError && queries.error.status === 403 ? 'This account cannot access these records in the active workspace.' : 'The service is unavailable. Your current page data was not changed.'}<button onClick={() => void queries.refetch()}>Retry</button></div>}
     {item.path === '/leave-calendar' && <MonthlyCalendarCard filter={filter} />}
+    {item.path === '/leave' && leaveTypesPayload && <LeaveTypesCard value={leaveTypesPayload} filter={filter} />}
     {cardPaths.map(({ path, payload }) => <DataCard key={path} path={path} value={payload} filter={filter} />)}
     {item.path === '/policies' && <EmployeePolicyLibrary />}
     {item.path === '/notifications' && <NotificationActions notifications={notificationList} onChanged={() => void queries.refetch()} />}
@@ -979,5 +981,31 @@ function MonthlyCalendarCard({ filter }: { filter: string }) {
         ? <p className="status">{selectedIsSunday ? 'Sunday weekly off.' : 'No scheduled events or leaves on this date.'}</p>
         : <ul className="employee-cal-list">{selectedEvents.map((ev) => <li key={ev.id}><strong>{ev.title}</strong> <span>· {formatEnumText(ev.source)}{ev.status ? ` (${formatEnumText(ev.status)})` : ''}</span></li>)}</ul>}
     </div>
+  </section>;
+}
+
+
+function LeaveTypesCard({ value, filter }: { value: unknown; filter: string }) {
+  const queryText = filter.trim().toLowerCase();
+  const rows = (records(value) as Array<Record<string, unknown>>).filter((row) => {
+    if (!queryText) return true;
+    const text = `${String(row.name ?? '')} ${String(row.code ?? '')} ${String(row.description ?? '')}`.toLowerCase();
+    return text.includes(queryText);
+  });
+
+  return <section className="glass-card employee-data-card">
+    <h2>Leave Types</h2>
+    {rows.length === 0 ? <p className="status">No leave types available.</p> : <div className="leave-types-grid">
+      {rows.map((row, idx) => {
+        const paid = Boolean(Number(row.is_paid ?? 1));
+        return <article className="leave-type-item" key={String(row.id ?? row.code ?? idx)}>
+          <div className="leave-type-head">
+            <strong>{String(row.name ?? row.code ?? 'Leave')}</strong>
+            <span className={`leave-pay-pill ${paid ? 'paid' : 'unpaid'}`}>{paid ? 'Paid' : 'Unpaid'}</span>
+          </div>
+          {row.description ? <p>{String(row.description)}</p> : null}
+        </article>;
+      })}
+    </div>}
   </section>;
 }
