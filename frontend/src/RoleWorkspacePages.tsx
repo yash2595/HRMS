@@ -2436,7 +2436,7 @@ function OnboardingContentManager() {
   const policyFileRef = useRef<HTMLInputElement>(null);
   const [policyMessage, setPolicyMessage] = useState('');
   const [editingPolicyId, setEditingPolicyId] = useState<number | null>(null);
-  const [editPolicyForm, setEditPolicyForm] = useState({ title: '', mandatory: true, version: '' });
+  const [editPolicyForm, setEditPolicyForm] = useState({ title: '', mandatory: true, version: '', originalVersion: '' });
   const [editPolicyFile, setEditPolicyFile] = useState<File | null>(null);
 
   const [videoForm, setVideoForm] = useState({ title: '', provider: 'private_file', duration_seconds: '60', max_playback_rate: '1', youtube_video_id: '' });
@@ -2451,10 +2451,13 @@ function OnboardingContentManager() {
 
   const invalidatePolicies = () => {
     void client.invalidateQueries({ queryKey: ['onboarding-policies-manage'] });
+    void client.invalidateQueries({ queryKey: ['employee-policy-library'] });
+    void client.invalidateQueries({ queryKey: ['onboarding'] });
     void client.invalidateQueries({ queryKey: ['role-panels'] });
   };
   const invalidateVideos = () => {
     void client.invalidateQueries({ queryKey: ['onboarding-orientation-manage'] });
+    void client.invalidateQueries({ queryKey: ['onboarding'] });
   };
 
   const uploadPolicy = useMutation({
@@ -2473,8 +2476,14 @@ function OnboardingContentManager() {
       return created;
     },
     onSuccess: () => {
-      setPolicyMessage(policyForm.publishNow ? 'Policy PDF uploaded and published for onboarding.' : 'Policy PDF saved as a draft.');
-      setPolicyForm({ title: '', policy_type: 'employee_handbook', version: 'v1', mandatory: true, publishNow: true });
+      setPolicyMessage(policyForm.publishNow ? 'New policy published and previous policy replaced cleanly.' : 'Policy PDF saved as a draft.');
+      setPolicyForm((prev) => ({
+        title: '',
+        policy_type: prev.policy_type,
+        version: /^v(\d+)$/i.test(prev.version.trim()) ? `v${Number(prev.version.trim().slice(1)) + 1}` : `v${Date.now().toString().slice(-4)}`,
+        mandatory: true,
+        publishNow: true,
+      }));
       setPolicyFile(null);
       if (policyFileRef.current) policyFileRef.current.value = '';
       invalidatePolicies();
@@ -2484,28 +2493,34 @@ function OnboardingContentManager() {
 
   const publishDraftPolicy = useMutation({
     mutationFn: (id: number) => api(`/api/v1/onboarding/policies/${id}/publish`, { method: 'POST', body: '{}' }),
-    onSuccess: () => { setPolicyMessage('Policy published. New employees must accept this version until HR or Admin updates it.'); invalidatePolicies(); },
+    onSuccess: () => { setPolicyMessage('Policy published. Previous published policy has been replaced automatically.'); invalidatePolicies(); },
     onError: (err) => setPolicyMessage(err instanceof ApiError ? err.message : 'Policy could not be published.'),
   });
 
   const savePolicyEdit = useMutation({
     mutationFn: async () => {
       if (!editingPolicyId) throw new Error('Select a policy to edit.');
+      const trimmedVersion = editPolicyForm.version.trim();
+      const versionChanged = trimmedVersion !== '' && trimmedVersion !== editPolicyForm.originalVersion;
       if (editPolicyFile) {
         const body = new FormData();
         body.set('title', editPolicyForm.title.trim());
         body.set('mandatory', editPolicyForm.mandatory ? '1' : '0');
-        if (editPolicyForm.version.trim()) body.set('version', editPolicyForm.version.trim());
+        if (versionChanged) body.set('version', trimmedVersion);
         body.set('file', editPolicyFile);
         return api(`/api/v1/onboarding/policies/${editingPolicyId}/update`, { method: 'POST', body });
       }
       return api(`/api/v1/onboarding/policies/${editingPolicyId}`, {
         method: 'PATCH',
-        body: JSON.stringify({ title: editPolicyForm.title.trim(), mandatory: editPolicyForm.mandatory }),
+        body: JSON.stringify({
+          title: editPolicyForm.title.trim(),
+          mandatory: editPolicyForm.mandatory,
+          ...(versionChanged ? { version: trimmedVersion } : {}),
+        }),
       });
     },
     onSuccess: () => {
-      setPolicyMessage('Policy updated and saved. Active published version remains in effect until changed.');
+      setPolicyMessage('Policy updated and saved. The latest version is now active.');
       setEditingPolicyId(null);
       setEditPolicyFile(null);
       invalidatePolicies();
@@ -2590,13 +2605,17 @@ function OnboardingContentManager() {
   };
 
   const policies = policiesQuery.data?.data?.policies ?? [];
+  const activePolicies = policies.filter((policy) => policy.status !== 'retired');
+  const retiredPolicies = policies.filter((policy) => policy.status === 'retired');
   const videos = videosQuery.data?.data?.videos ?? [];
+  const activeVideos = videos.filter((video) => video.status !== 'retired');
+  const retiredVideos = videos.filter((video) => video.status === 'retired');
   const fallbackVideo = videosQuery.data?.data?.fallback ?? null;
 
   return <>
     <section className="glass-card employee-data-card">
       <h2>Onboarding Policy Documents (Upload &amp; Edit)</h2>
-      <p className="status">Upload company policy PDFs for new employees. Once published, a policy stays active for every new joiner until HR or Admin updates or replaces it.</p>
+      <p className="status">Upload a company policy PDF for onboarding employees. Publishing a new or updated policy automatically replaces the previous published policy.</p>
       <form className="role-form" onSubmit={(event: FormEvent) => { event.preventDefault(); setPolicyMessage(''); uploadPolicy.mutate(); }}>
         <label>Policy title<input required maxLength={190} value={policyForm.title} onChange={(e) => setPolicyForm({ ...policyForm, title: e.target.value })} placeholder="e.g. Company Handbook & Code of Conduct" /></label>
         <label>Policy type<select value={policyForm.policy_type} onChange={(e) => setPolicyForm({ ...policyForm, policy_type: e.target.value })}>{policyTypeOptions.map(([val, label]) => <option key={val} value={val}>{label}</option>)}</select></label>
@@ -2607,10 +2626,10 @@ function OnboardingContentManager() {
         <button className="primary-button" disabled={uploadPolicy.isPending}>{uploadPolicy.isPending ? 'Uploading policy…' : policyForm.publishNow ? 'Upload & publish policy' : 'Save policy draft'}</button>
       </form>
       {policyMessage && <p role={uploadPolicy.isError || savePolicyEdit.isError ? 'alert' : 'status'} className={`status ${uploadPolicy.isError || savePolicyEdit.isError ? 'error' : ''}`}>{policyMessage}</p>}
-      <h3>Uploaded policy documents</h3>
+      <h3>Active policy documents</h3>
       {policiesQuery.isPending && <p role="status">Loading policies…</p>}
-      {!policiesQuery.isPending && policies.length === 0 && <p className="status">No onboarding policy PDFs have been uploaded yet.</p>}
-      {policies.map((policy) => {
+      {!policiesQuery.isPending && activePolicies.length === 0 && <p className="status">No active onboarding policy PDFs have been uploaded yet.</p>}
+      {activePolicies.map((policy) => {
         const id = Number(policy.id);
         const isEditing = editingPolicyId === id;
         return <div className="role-lifecycle-row" key={id}>
@@ -2621,20 +2640,30 @@ function OnboardingContentManager() {
             {policy.status === 'draft' && <button type="button" className="primary-button" disabled={publishDraftPolicy.isPending} onClick={() => publishDraftPolicy.mutate(id)}>Publish</button>}
             <button type="button" className="secondary-button" onClick={() => {
               if (isEditing) { setEditingPolicyId(null); setEditPolicyFile(null); return; }
+              const currentVersion = String(policy.version ?? '');
               setEditingPolicyId(id);
               setEditPolicyFile(null);
-              setEditPolicyForm({ title: String(policy.title ?? ''), mandatory: Boolean(policy.mandatory), version: '' });
+              setEditPolicyForm({ title: String(policy.title ?? ''), mandatory: Boolean(policy.mandatory), version: currentVersion, originalVersion: currentVersion });
             }}>{isEditing ? 'Close editor' : 'Edit policy'}</button>
           </div>
           {isEditing && <form className="role-form" onSubmit={(e) => { e.preventDefault(); setPolicyMessage(''); savePolicyEdit.mutate(); }}>
             <label>Updated title<input required maxLength={190} value={editPolicyForm.title} onChange={(e) => setEditPolicyForm({ ...editPolicyForm, title: e.target.value })} /></label>
-            <label>Replacement PDF (optional — uploads &amp; publishes new version)<input type="file" accept="application/pdf" onChange={(e) => setEditPolicyFile(e.target.files?.[0] ?? null)} /></label>
-            {editPolicyFile && <label>New version code (optional)<input maxLength={32} pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,31}" value={editPolicyForm.version} onChange={(e) => setEditPolicyForm({ ...editPolicyForm, version: e.target.value })} placeholder="Auto-generated if blank" /></label>}
+            <label>Version<input maxLength={32} pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,31}" value={editPolicyForm.version} onChange={(e) => setEditPolicyForm({ ...editPolicyForm, version: e.target.value })} placeholder="Auto-versioned if unchanged" /></label>
+            <label>Replacement PDF (optional — replaces &amp; publishes new version)<input type="file" accept="application/pdf" onChange={(e) => setEditPolicyFile(e.target.files?.[0] ?? null)} /></label>
             <label><input type="checkbox" checked={editPolicyForm.mandatory} onChange={(e) => setEditPolicyForm({ ...editPolicyForm, mandatory: e.target.checked })} /> Mandatory</label>
             <button className="primary-button" disabled={savePolicyEdit.isPending}>{savePolicyEdit.isPending ? 'Saving…' : 'Save policy changes'}</button>
           </form>}
         </div>;
       })}
+      {retiredPolicies.length > 0 && <details className="role-history-details" style={{ marginTop: 12 }}>
+        <summary style={{ cursor: 'pointer', fontSize: 13, color: 'var(--mu)' }}>Previous replaced versions ({retiredPolicies.length})</summary>
+        <div style={{ marginTop: 8, display: 'grid', gap: 8 }}>
+          {retiredPolicies.map((policy) => <div className="role-lifecycle-row" key={Number(policy.id)} style={{ opacity: 0.78 }}>
+            <strong>{String(policy.title ?? policy.policy_type)} · Version {String(policy.version)} (Replaced)</strong>
+            <p>{formatEnumText(String(policy.policy_type ?? ''))}{policy.retired_at_utc ? ` · Replaced ${formatTimestamp(String(policy.retired_at_utc))}` : ''}</p>
+          </div>)}
+        </div>
+      </details>}
     </section>
 
     <section className="glass-card employee-data-card">
@@ -2659,11 +2688,11 @@ function OnboardingContentManager() {
         <button className="primary-button" disabled={uploadVideo.isPending}>{uploadVideo.isPending ? 'Uploading orientation video…' : 'Upload & publish orientation video'}</button>
       </form>
       {videoMessage && <p role={uploadVideo.isError || saveVideoEdit.isError ? 'alert' : 'status'} className={`status ${uploadVideo.isError || saveVideoEdit.isError ? 'error' : ''}`}>{videoMessage}</p>}
-      <h3>Published &amp; archived orientation videos</h3>
+      <h3>Active orientation video</h3>
       {videosQuery.isPending && <p role="status">Loading orientation videos…</p>}
-      {!videosQuery.isPending && videos.length === 0 && !fallbackVideo && <p className="status">No orientation video uploaded yet.</p>}
-      {!videosQuery.isPending && videos.length === 0 && fallbackVideo && <div className="role-lifecycle-row"><strong>{String(fallbackVideo.title)} ({formatEnumText(String(fallbackVideo.provider ?? 'youtube'))})</strong><p>Version {String(fallbackVideo.version)} · Duration {formatDurationSeconds(Number(fallbackVideo.duration_seconds ?? 0))} · Source: environment configuration (upload above to manage persistently)</p></div>}
-      {videos.map((video) => {
+      {!videosQuery.isPending && activeVideos.length === 0 && !fallbackVideo && <p className="status">No active orientation video uploaded yet.</p>}
+      {!videosQuery.isPending && activeVideos.length === 0 && fallbackVideo && <div className="role-lifecycle-row"><strong>{String(fallbackVideo.title)} ({formatEnumText(String(fallbackVideo.provider ?? 'youtube'))})</strong><p>Version {String(fallbackVideo.version)} · Duration {formatDurationSeconds(Number(fallbackVideo.duration_seconds ?? 0))} · Source: environment configuration (upload above to manage persistently)</p></div>}
+      {activeVideos.map((video) => {
         const id = Number(video.id);
         const isEditing = editingVideoId === id;
         return <div className="role-lifecycle-row" key={id}>
@@ -2695,6 +2724,15 @@ function OnboardingContentManager() {
           </form>}
         </div>;
       })}
+      {retiredVideos.length > 0 && <details className="role-history-details" style={{ marginTop: 12 }}>
+        <summary style={{ cursor: 'pointer', fontSize: 13, color: 'var(--mu)' }}>Previous replaced videos ({retiredVideos.length})</summary>
+        <div style={{ marginTop: 8, display: 'grid', gap: 8 }}>
+          {retiredVideos.map((video) => <div className="role-lifecycle-row" key={Number(video.id)} style={{ opacity: 0.78 }}>
+            <strong>{String(video.title)} (Replaced)</strong>
+            <p>Duration {formatDurationSeconds(Number(video.duration_seconds ?? 0))}{video.retired_at_utc ? ` · Replaced ${formatTimestamp(String(video.retired_at_utc))}` : ''}</p>
+          </div>)}
+        </div>
+      </details>}
       {previewVideoUrl && <div className="role-preview"><video controls src={previewVideoUrl} style={{ width: '100%', maxWidth: 640, borderRadius: 12 }} /></div>}
       {previewYoutubeUrl && <div className="role-preview"><iframe title="Orientation preview" src={previewYoutubeUrl} style={{ width: '100%', maxWidth: 640, height: 360, border: 0, borderRadius: 12 }} /></div>}
     </section>

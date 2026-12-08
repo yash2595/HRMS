@@ -310,15 +310,15 @@ class OnboardingPolicyService
             if ($target === null) {
                 throw new NotFoundHttpException;
             }
-            // Lock a stable row for this policy type so two HR publishers cannot make different versions current at once.
-            DB::table('policy_documents')->where('policy_type', $target->policy_type)->orderBy('id')->lockForUpdate()->first();
+            // Lock published policy rows and target row so concurrent publishes replace prior active versions atomically.
+            DB::table('policy_documents')->where('status', 'published')->orderBy('id')->lockForUpdate()->get(['id']);
             $policy = DB::table('policy_documents')->where('id', $policyId)->lockForUpdate()->first();
             if ($policy === null || $policy->status !== 'draft') {
                 throw ValidationException::withMessages(['policy' => 'Only an unpublished draft can be published.']);
             }
             $this->verifiedPath($policy);
             $now = CarbonImmutable::now('UTC');
-            DB::table('policy_documents')->where('policy_type', $policy->policy_type)->where('status', 'published')
+            DB::table('policy_documents')->where('status', 'published')->where('id', '!=', $policyId)
                 ->update(['status' => 'retired', 'retired_at_utc' => $now, 'updated_at' => $now]);
             DB::table('policy_documents')->where('id', $policyId)->update([
                 'status' => 'published', 'published_by_user_id' => $user->id,
@@ -378,6 +378,16 @@ class OnboardingPolicyService
             }
             if (array_key_exists('mandatory', $data)) {
                 $updates['mandatory'] = (bool) $data['mandatory'];
+            }
+            if (array_key_exists('version', $data) && $data['version'] !== $policy->version) {
+                if (DB::table('policy_documents')
+                    ->where('policy_type', $policy->policy_type)
+                    ->where('version', $data['version'])
+                    ->where('id', '!=', $policyId)
+                    ->exists()) {
+                    throw new ConflictHttpException('This policy version already exists. Choose a different version identifier.');
+                }
+                $updates['version'] = $data['version'];
             }
             DB::table('policy_documents')->where('id', $policyId)->update($updates);
             $updated = DB::table('policy_documents')->where('id', $policyId)->first();
