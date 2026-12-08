@@ -507,6 +507,8 @@ export function App() {
   const [theme, setTheme] = useState<ThemeChoice>(loadTheme); const [themeOpen, setThemeOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false); const [switchError, setSwitchError] = useState('');
   const [logoutError, setLogoutError] = useState(''); const [authNotice, setAuthNotice] = useState('');
+  const [logoutPending, setLogoutPending] = useState(false);
+  const logoutLock = useRef(false);
   const [desktopHandoff, setDesktopHandoff] = useState<DesktopHandoff | null>(null);
   const [desktopShutdownUrl, setDesktopShutdownUrl] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
@@ -675,6 +677,9 @@ export function App() {
   }
 
   async function signOut(): Promise<void> {
+    if (logoutLock.current) return;
+    logoutLock.current = true;
+    setLogoutPending(true);
     setLogoutError('');
     try {
       const result = await logout();
@@ -686,7 +691,14 @@ export function App() {
       if (failure instanceof ApiError && failure.status === 401) {
         queryClient.clear(); setDesktopHandoff(null); setAuthNotice('Your session has ended. Sign in again to continue.');
         navigate('/', { replace: true });
-      } else setLogoutError('Sign out could not be confirmed. Check the connection and retry.');
+      } else if (failure instanceof DOMException && failure.name === 'AbortError') {
+        setLogoutError('Sign out took too long. Check the connection and try again.');
+      } else setLogoutError(failure instanceof ApiError
+        ? `Sign out failed (HTTP ${failure.status}). Refresh the page and retry.`
+        : 'Sign out could not be confirmed. Check the connection and retry.');
+    } finally {
+      logoutLock.current = false;
+      setLogoutPending(false);
     }
   }
 
@@ -704,37 +716,39 @@ export function App() {
 
   if (user.initial_setup_required) return <div className="auth-app" style={style}><DesktopInstallerFallback description="Your account is signed in. Download the desktop companion now; activity tracking remains unavailable until your account and device are authorized." /><Suspense fallback={<div className="app-loading" style={style}>Loading secure organization setup…</div>}>
     <InitialOrganizationSetup employee={{ id: user.employee?.id ?? 0, name: user.name }} onSetupComplete={() => window.location.replace('/')} />
-    <button className="signout-button" type="button" onClick={() => void signOut()}>Sign out</button>
+    <button className="signout-button" type="button" disabled={logoutPending} aria-busy={logoutPending} onClick={() => void signOut()}>{logoutPending ? 'Signing out…' : 'Sign out'}</button>
+    {logoutError && <p className="inline-error" role="alert">{logoutError}</p>}
   </Suspense></div>;
 
   if (!role) return <div className="auth-app" style={style}><WorkspaceSelection user={user} busy={changeWorkspace.isPending} onSelect={(id) => changeWorkspace.mutate(id)} />
-    {switchError && <p className="form-error" role="alert">{switchError}</p>}<button className="text-button" onClick={() => void signOut()}>Sign out</button></div>;
+    {(switchError || logoutError) && <p className="form-error" role="alert">{switchError || logoutError}</p>}<button className="text-button" type="button" disabled={logoutPending} aria-busy={logoutPending} onClick={() => void signOut()}>{logoutPending ? 'Signing out…' : 'Sign out'}</button></div>;
 
   if (!hasUserOnboardingStage && onboardingQuery.isPending && !onboardingQuery.data) return <div className="app-loading" style={style}>Verifying onboarding and account eligibility…</div>;
   if (!hasUserOnboardingStage && onboardingQuery.isError && (!onboardingQuery.data || (onboardingQuery.error instanceof ApiError && (onboardingQuery.error.status === 401 || onboardingQuery.error.status === 403)))) return <div className="auth-app" style={style}><AuthPanel title="Access is restricted" description="The server could not verify your onboarding status. Regular workspace data remains closed.">
-    <button className="primary-button" onClick={() => void onboardingQuery.refetch()}>Retry verification</button><button className="text-button" onClick={() => void signOut()}>Sign out</button>
+    <button className="primary-button" onClick={() => void onboardingQuery.refetch()}>Retry verification</button><button className="text-button" type="button" disabled={logoutPending} aria-busy={logoutPending} onClick={() => void signOut()}>{logoutPending ? 'Signing out…' : 'Sign out'}</button>{logoutError && <p className="inline-error" role="alert">{logoutError}</p>}
   </AuthPanel></div>;
   if (!onboardingAllowed) return <div className="auth-app onboarding-shell" style={style}>
     <DesktopInstallerFallback description="Download EEV Workforce Desktop. System Work becomes available only after onboarding is approved and the desktop is securely paired." />
     <header className="onboarding-topbar">
       <span className="onboarding-topbar-brand">EEV Workforce Portal</span>
-      <button className="secondary-button signout-button" type="button" onClick={() => void signOut()}>Sign out</button>
+      <button className="secondary-button signout-button" type="button" disabled={logoutPending} aria-busy={logoutPending} onClick={() => void signOut()}>{logoutPending ? 'Signing out…' : 'Sign out'}</button>
     </header>
+    {logoutError && <p className="inline-error" role="alert">{logoutError}</p>}
     <OnboardingWorkflow role={role} employeeId={user.employee?.id ?? null} mode="candidate" />
   </div>;
 
   if (accessQuery.isError && (!accessQuery.data || (accessQuery.error instanceof ApiError && (accessQuery.error.status === 401 || accessQuery.error.status === 403)))) {
     if (accessQuery.error instanceof ApiError && accessQuery.error.code === 'employment_not_started') {
       return <div className="auth-app" style={style}><AuthPanel title="Your joining date has not started" description="The server has not enabled regular workspace access yet. No client-side setting can change this date.">
-        <button className="primary-button" onClick={() => void accessQuery.refetch()}>Check eligibility again</button><button className="text-button" onClick={() => void signOut()}>Sign out</button>
+        <button className="primary-button" onClick={() => void accessQuery.refetch()}>Check eligibility again</button><button className="text-button" type="button" disabled={logoutPending} aria-busy={logoutPending} onClick={() => void signOut()}>{logoutPending ? 'Signing out…' : 'Sign out'}</button>{logoutError && <p className="inline-error" role="alert">{logoutError}</p>}
       </AuthPanel></div>;
     }
     if (accessQuery.error instanceof ApiError && accessQuery.error.code === 'onboarding_required') {
-      return <div className="auth-app" style={style}><OnboardingWorkflow role={role} employeeId={user.employee?.id ?? null} mode="candidate" /><button className="text-button" onClick={() => void signOut()}>Sign out</button></div>;
+      return <div className="auth-app" style={style}><OnboardingWorkflow role={role} employeeId={user.employee?.id ?? null} mode="candidate" /><button className="text-button" type="button" disabled={logoutPending} aria-busy={logoutPending} onClick={() => void signOut()}>{logoutPending ? 'Signing out…' : 'Sign out'}</button>{logoutError && <p className="inline-error" role="alert">{logoutError}</p>}</div>;
     }
     return <div className="auth-app" style={style}><AuthPanel title="Access is restricted" description="The server could not verify this workspace. Dashboard data remains closed.">
       <p className="form-error" role="alert">{accessQuery.error instanceof ApiError && accessQuery.error.status === 403 ? 'This account or workspace is not eligible.' : 'The secure access check failed.'}</p>
-      <button className="primary-button" onClick={() => void accessQuery.refetch()}>Retry verification</button><button className="text-button" onClick={() => void signOut()}>Sign out</button>
+      <button className="primary-button" onClick={() => void accessQuery.refetch()}>Retry verification</button><button className="text-button" type="button" disabled={logoutPending} aria-busy={logoutPending} onClick={() => void signOut()}>{logoutPending ? 'Signing out…' : 'Sign out'}</button>{logoutError && <p className="inline-error" role="alert">{logoutError}</p>}
     </AuthPanel></div>;
   }
 
@@ -924,7 +938,7 @@ export function App() {
               <small>{role}</small>
             </div>
           </Link>
-          <button className="signout-button" type="button" onClick={() => void signOut()}>Sign out</button>
+          <button className="signout-button" type="button" disabled={logoutPending} aria-busy={logoutPending} onClick={() => void signOut()}>{logoutPending ? 'Signing out…' : 'Sign out'}</button>
         </div>
       </header>
       {(switchError || logoutError) && <p className="inline-error" role="alert">{switchError || logoutError}</p>}
