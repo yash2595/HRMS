@@ -459,11 +459,19 @@ export function expandPanelRows(payload: unknown): Array<{ id: string; title: st
       }
       if (sectionRows.length > 0) return sectionRows;
     }
-    const arrayEntries = Object.entries(obj).filter(([, value]) => Array.isArray(value));
+    if (Array.isArray(obj.data) && ('current_page' in obj || 'first_page_url' in obj || 'per_page' in obj || 'links' in obj)) {
+      return rows(obj.data).map((row, index) => ({
+        id: String(row.id ?? row.employee_id ?? index),
+        title: extractRowTitle(row, index),
+        fields: cleanRecordFields(row),
+      }));
+    }
+    const ignoredKeys = new Set(['links', 'meta', 'first_page_url', 'last_page_url', 'next_page_url', 'prev_page_url', 'path']);
+    const arrayEntries = Object.entries(obj).filter(([key, value]) => !ignoredKeys.has(key) && Array.isArray(value));
     if (arrayEntries.length > 0) {
       const expanded: Array<{ id: string; title: string; fields: Array<[string, string]> }> = [];
       const scalarFields = cleanRecordFields(
-        Object.fromEntries(Object.entries(obj).filter(([, value]) => !Array.isArray(value) && (typeof value !== 'object' || value === null))),
+        Object.fromEntries(Object.entries(obj).filter(([key, value]) => !ignoredKeys.has(key) && !Array.isArray(value) && (typeof value !== 'object' || value === null))),
       );
       if (scalarFields.length > 0) {
         expanded.push({ id: 'summary-metrics', title: 'Summary', fields: scalarFields });
