@@ -2,10 +2,17 @@
 
 namespace Tests\Unit;
 
+use App\Events\EmployeeInvitationIssued;
 use App\Mail\EmployeeInvitationMail;
+use App\Models\Employee;
 use App\Models\EmployeeInvitation;
+use App\Services\Employees\EmployeeInvitationDelivery;
 use App\Services\Employees\EmployeeInvitationService;
 use Carbon\CarbonImmutable;
+use Illuminate\Http\Exceptions\HttpResponseException;
+use Illuminate\Mail\PendingMail;
+use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Validation\ValidationException;
 use Tests\TestCase;
 
@@ -39,6 +46,39 @@ class EmployeeInvitationSecurityTest extends TestCase
 
         $this->assertArrayNotHasKey('token_hash', $invitation->toArray());
         $this->assertSame('pending', $invitation->toArray()['status']);
+    }
+
+    public function test_failed_email_delivery_returns_the_one_time_code_without_caching_it(): void
+    {
+        $code = str_repeat('b', 64);
+        config(['app.invitation_url' => 'https://portal.example.test/activate-invitation']);
+        Event::listen(EmployeeInvitationIssued::class, static fn () => null);
+
+        $employee = new Employee(['employee_number' => 'EEV-123']);
+        $invitation = new EmployeeInvitation([
+            'employee_id' => 1,
+            'user_id' => 2,
+            'issued_by_user_id' => 3,
+            'recipient_email' => 'employee@example.test',
+            'token_hash' => hash('sha256', $code),
+            'expires_at' => CarbonImmutable::now('UTC')->addDay(),
+        ]);
+        $invitation->setRelation('employee', $employee);
+
+        $pendingMail = \Mockery::mock(PendingMail::class);
+        Mail::shouldReceive('to')->once()->with('employee@example.test')->andReturn($pendingMail);
+        $pendingMail->shouldReceive('send')->once()->andThrow(new \Symfony\Component\Mailer\Exception\TransportException('test transport failure'));
+
+        try {
+            app(EmployeeInvitationDelivery::class)->send(new EmployeeInvitationIssued($invitation, $code));
+            $this->fail('Failed email delivery must return a one-time code to the authorized inviter.');
+        } catch (HttpResponseException $exception) {
+            $response = $exception->getResponse();
+            $this->assertSame(503, $response->getStatusCode());
+            $this->assertSame($code, $response->getData(true)['data']['activation_code']);
+            $this->assertSame('no-store, private', $response->headers->get('Cache-Control'));
+            $this->assertSame('no-cache', $response->headers->get('Pragma'));
+        }
     }
 
     public function test_activation_rejects_malformed_token_before_any_database_lookup(): void

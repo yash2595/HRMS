@@ -1897,6 +1897,82 @@ textarea:focus-visible {
   border-top: 1px solid var(--ln);
 }
 
+.invitation-identity-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  gap: 9px;
+}
+
+.invitation-identity-grid>div {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--ln);
+  border-radius: 10px;
+  background: var(--pn);
+}
+
+.invitation-identity-grid span {
+  color: var(--mu);
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.invitation-identity-grid strong {
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+
+.invitation-code-card {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--a);
+  border-radius: 12px;
+  background: var(--pn);
+}
+
+.invitation-code-card h4,
+.invitation-code-card p {
+  margin: 0;
+}
+
+.invitation-code-card h4 {
+  margin-bottom: 5px;
+  font-size: 14px;
+}
+
+.invitation-code-card>div:first-child>p {
+  color: var(--mu);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.invitation-code-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 9px;
+}
+
+.invitation-code-line code {
+  flex: 1 1 320px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--ln);
+  border-radius: 9px;
+  background: var(--cd);
+  color: var(--ink);
+  font: 600 13px/1.55 ui-monospace, SFMono-Regular, Consolas, monospace;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.invitation-copy-status {
+  font-size: 12px;
+}
+
 .role-approval-row label,
 .role-lifecycle-row label,
 .role-form label {

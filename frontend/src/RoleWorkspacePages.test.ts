@@ -2,12 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { attendanceExportApi, automationApi, dashboardPresentation, employeeExitApi, employeeInvitationIdentity, expandPanelRows, notificationRuleApi, officeGeofenceApi, roleWorkspacePanels, safeFields, shiftScheduleApi, teamLeadershipApi, teamMembershipApi } from './RoleWorkspacePages';
 
 describe('employee invitation identity display', () => {
-  it('labels employee numbers so they cannot be mistaken for one-time activation codes', () => {
+  it('keeps the employee number separate from the one-time activation code', () => {
     expect(employeeInvitationIdentity({ employee_name: 'Yash Mishra', employee_number: 'EEV-A6E55B' })).toEqual({
       employeeName: 'Yash Mishra',
-      employeeIdLabel: 'Employee ID (not activation code): EEV-A6E55B',
+      employeeNumber: 'EEV-A6E55B',
     });
-    expect(employeeInvitationIdentity({ employee_name: 'Yash Mishra' }).employeeIdLabel).toBeNull();
+    expect(employeeInvitationIdentity({ employee_name: 'Yash Mishra' }).employeeNumber).toBeNull();
   });
 });
 

@@ -41,7 +41,8 @@ class EmployeeProvisioningController extends Controller
                 'invitation_status' => $invitation->status,
                 'invitation_delivery_status' => 'sent',
                 'invitation_expires_at' => $invitation->expires_at,
+                'activation_code' => $result['activation_code'],
             ],
-        ], 201);
+        ], 201)->header('Cache-Control', 'no-store, private')->header('Pragma', 'no-cache');
     }
 }
