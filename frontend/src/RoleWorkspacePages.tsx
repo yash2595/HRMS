@@ -442,7 +442,7 @@ function notificationEventKey(row: Row): string | undefined {
 }
 
 export function notificationAction(role: Role, eventKey?: string): { label: string; path: string } | null {
-  if (role === 'HR' && eventKey === 'onboarding.submitted') {
+  if ((role === 'HR' || role === 'Admin') && eventKey === 'onboarding.submitted') {
     return { label: 'Review onboarding', path: '/onboarding' };
   }
   if (['HR', 'Admin'].includes(role) && eventKey === 'invitation.issued') {

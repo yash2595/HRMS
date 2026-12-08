@@ -33,9 +33,9 @@ describe('workspace dashboard presentation', () => {
 });
 
 describe('onboarding notification actions', () => {
-  it('gives HR a direct route to the onboarding review queue', () => {
+  it('gives HR and Admin a direct route to onboarding review', () => {
     expect(notificationAction('HR', 'onboarding.submitted')).toEqual({ label: 'Review onboarding', path: '/onboarding' });
-    expect(notificationAction('Admin', 'onboarding.submitted')).toBeNull();
+    expect(notificationAction('Admin', 'onboarding.submitted')).toEqual({ label: 'Review onboarding', path: '/onboarding' });
     expect(notificationAction('Admin', 'invitation.issued')).toEqual({ label: 'Manage invitation', path: '/employees' });
     expect(notificationAction('HR', 'invitation.accepted')).toEqual({ label: 'View employee', path: '/employees' });
   });

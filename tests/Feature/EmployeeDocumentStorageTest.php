@@ -2380,13 +2380,24 @@ class EmployeeDocumentStorageTest extends TestCase
             'decision' => 'approved',
         ])->assertForbidden();
 
+        $adminCandidate = $this->owner();
+        $this->draft($adminCandidate);
+        DB::table('employee_onboarding_records')->where('employee_id', $adminCandidate->id)->update([
+            'status' => 'submitted', 'submitted_at_utc' => now('UTC'),
+        ]);
         $admin = $this->owner('Admin');
         $this->authenticate($admin, 'Admin');
-        $this->getJson('/api/v1/onboarding/review-queue')->assertForbidden();
-        $this->getJson('/api/v1/employees/'.$employee->id.'/onboarding/review-details')->assertForbidden();
-        $this->postJson('/api/v1/employees/'.$employee->id.'/onboarding/review', [
+        $this->getJson('/api/v1/onboarding/review-queue')->assertOk()
+            ->assertJsonPath('data.0.employee_id', $adminCandidate->id);
+        $this->getJson('/api/v1/employees/'.$adminCandidate->id.'/onboarding/review-details')->assertOk()
+            ->assertJsonPath('data.employee.id', $adminCandidate->id);
+        $this->postJson('/api/v1/employees/'.$adminCandidate->id.'/onboarding/review', [
             'decision' => 'correction_required', 'notes' => 'Please correct the current address.',
-        ])->assertForbidden();
+        ])->assertOk();
+        $this->assertDatabaseHas('employee_onboarding_records', [
+            'employee_id' => $adminCandidate->id, 'status' => 'correction_required',
+            'review_notes' => 'Please correct the current address.',
+        ]);
     }
 
     public function test_onboarding_review_details_are_scoped_and_exclude_salary_and_private_storage_fields(): void
@@ -2422,10 +2433,11 @@ class EmployeeDocumentStorageTest extends TestCase
 
         $admin = $this->owner('Admin');
         $this->authenticate($admin, 'Admin');
-        $this->getJson('/api/v1/employees/'.$employee->id.'/onboarding/review-details')->assertForbidden();
+        $this->getJson('/api/v1/employees/'.$employee->id.'/onboarding/review-details')->assertOk()
+            ->assertJsonPath('data.employee.id', $employee->id);
     }
 
-    public function test_onboarding_submission_notifies_authorized_hr_without_profile_details(): void
+    public function test_onboarding_submission_notifies_authorized_hr_and_admin_without_profile_details(): void
     {
         $employee = $this->owner();
         $employee->personalDetails()->create(['mobile_number' => '9876543210']);
@@ -2445,13 +2457,15 @@ class EmployeeDocumentStorageTest extends TestCase
             ->where('category', 'onboarding')->where('reference_type', 'employee')->where('reference_id', $employee->id)->first();
         $this->assertNotNull($notification);
         $payload = json_decode($notification->data, true, flags: JSON_THROW_ON_ERROR);
-        $this->assertSame('A submitted employee onboarding record is ready. Open HR workspace → Onboarding to review it.', $payload['body']);
+        $this->assertSame('An employee submitted onboarding for review. Open Onboarding to review the form and documents.', $payload['body']);
         $this->assertSame('employees.provision', $payload['required_permission']);
         $this->assertStringNotContainsString('9876543210', $notification->data);
 
-        $this->assertSame(0, DB::table('notifications')->where('notifiable_id', $admin->user_id)
+        $adminReviewNotification = DB::table('notifications')->where('notifiable_id', $admin->user_id)
             ->where('category', 'onboarding')->where('reference_type', 'employee')
-            ->where('reference_id', $employee->id)->count());
+            ->where('reference_id', $employee->id)->first();
+        $this->assertNotNull($adminReviewNotification);
+        $this->assertSame('onboarding.submitted', json_decode($adminReviewNotification->data, true, flags: JSON_THROW_ON_ERROR)['event_key']);
 
         // Old releases sent submission alerts to Admin. They must not remain as dead-end notices.
         $legacyId = (string) Str::uuid();
@@ -2475,9 +2489,9 @@ class EmployeeDocumentStorageTest extends TestCase
         $this->authenticate($admin, 'Admin');
         $adminNotifications = $this->getJson('/api/v1/notifications?per_page=50')->assertOk()->json('data');
         $adminNotificationIds = array_column($adminNotifications, 'id');
-        $this->assertNotContains($legacyId, $adminNotificationIds);
+        $this->assertContains($legacyId, $adminNotificationIds);
         $this->assertContains($invitationId, $adminNotificationIds);
-        $this->assertSame(1, $this->getJson('/api/v1/notifications/counts')->assertOk()->json('data.unread'));
+        $this->assertSame(3, $this->getJson('/api/v1/notifications/counts')->assertOk()->json('data.unread'));
     }
 
     private function assertRequirementStillBlocksOnboarding(Employee $employee): void

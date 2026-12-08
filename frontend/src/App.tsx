@@ -143,6 +143,7 @@ const navigation: Record<Role, NavItem[]> = {
   Admin: [
     { label: 'Dashboard', path: '/', icon: 'home', group: 'Overview' },
     { label: 'Employees', path: '/employees', icon: 'users', group: 'Directory' },
+    { label: 'Onboarding review', path: '/onboarding', icon: 'uadd', group: 'Directory' },
     { label: 'Organization', path: '/organization', icon: 'layers', group: 'Directory' },
     { label: 'Offices', path: '/offices', icon: 'building', group: 'Infrastructure' },
     { label: 'Devices', path: '/devices', icon: 'mon', group: 'Infrastructure' },
@@ -917,7 +918,7 @@ export function App() {
       <main className="content-panel">
         <DesktopHandoffNotice handoff={desktopHandoff ?? restoredDesktopHandoff} refreshing={refreshDesktop.isPending || desktopDevicesQuery.isFetching} onRefresh={(id) => refreshDesktop.mutate(id)} onHandoffReady={setDesktopHandoff} canPair={workspace!.permissions.includes('desktop.devices.manage-own')} desktopHeartbeatFresh={desktopHeartbeatFresh} />
         <Suspense fallback={<p role="status" className="status">Loading workspace page…</p>}>
-          <Routes><Route path="/onboarding" element={role === 'HR' ? <RoleWorkspacePage role={role} item={{ label: 'Onboarding review', path: '/onboarding' }} /> : <OnboardingWorkflow role={role} employeeId={user.employee?.id ?? null} />} />
+          <Routes><Route path="/onboarding" element={<OnboardingWorkflow role={role} employeeId={user.employee?.id ?? null} />} />
             <Route path="/" element={<Dashboard user={user} role={role} unread={accessQuery.data?.data.unread} />} />
             {items.filter((item) => item.path !== '/' && item.path !== '/onboarding').map((item) => <Route key={item.path} path={item.path} element={<ResourcePage item={item} role={role} user={user} />} />)}
             <Route path="*" element={<Card title="Page unavailable"><Empty label="This page is not part of the active workspace." /></Card>} /></Routes>
