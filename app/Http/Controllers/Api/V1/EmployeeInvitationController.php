@@ -91,9 +91,10 @@ class EmployeeInvitationController extends Controller
         abort_unless($issuer instanceof User, 401);
 
         $issued = DB::transaction(function () use ($invitations, $issuer, $data): array {
+            $configuredExpiry = (int) config('auth.employee_invitation_expire_minutes', 1440);
             $expiry = isset($data['expires_at'])
                 ? CarbonImmutable::parse($data['expires_at'])->utc()
-                : CarbonImmutable::now('UTC')->addMinutes((int) config('auth.employee_invitation_expire_minutes', 1440));
+                : CarbonImmutable::now('UTC')->addMinutes($configuredExpiry > 0 ? min(1440, $configuredExpiry) : 1440);
             $issued = $invitations->issue($issuer, (int) $data['employee_id'], $expiry);
             event(new EmployeeInvitationIssued($issued['invitation'], $issued['token']));
 
@@ -127,9 +128,10 @@ class EmployeeInvitationController extends Controller
         abort_unless($issuer instanceof User, 401);
 
         $issued = DB::transaction(function () use ($invitations, $issuer, $invitation, $data): array {
+            $configuredExpiry = (int) config('auth.employee_invitation_expire_minutes', 1440);
             $expiry = isset($data['expires_at'])
                 ? CarbonImmutable::parse($data['expires_at'])->utc()
-                : CarbonImmutable::now('UTC')->addMinutes((int) config('auth.employee_invitation_expire_minutes', 1440));
+                : CarbonImmutable::now('UTC')->addMinutes($configuredExpiry > 0 ? min(1440, $configuredExpiry) : 1440);
             $issued = $invitations->reissue($issuer, $invitation, $expiry);
             event(new EmployeeInvitationIssued($issued['invitation'], $issued['token']));
 

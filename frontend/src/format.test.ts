@@ -74,6 +74,7 @@ describe('shared data formatting helpers', () => {
     expect(rendered).toContain('Welcome to Q4 Sprint');
     expect(rendered).not.toContain('{\\"title');
     expect(rendered).not.toContain('/api/v1/');
+    expect(extractRowTitle(notificationRow, 0)).toBe('Welcome to Q4 Sprint');
     expect(notificationSelectOption(notificationRow)).toEqual({
       id: 'notif-1',
       label: 'Welcome to Q4 Sprint · Unread',

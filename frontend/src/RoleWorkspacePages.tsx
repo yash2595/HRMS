@@ -13,6 +13,7 @@ import {
   extractRowTitle,
   formatCurrencyAmount,
   formatDateOnly,
+  formatDurationMinutes,
   formatDurationSeconds,
   formatEnumText,
   formatFieldLabel,
@@ -848,98 +849,228 @@ function AttendanceExportPanel() {
   </section>;
 }
 
+const AUTOMATION_CATALOG: Record<string, { title: string; summary: string; audience: string }> = {
+  approval_reminders: {
+    title: 'Pending Approval Reminders',
+    summary: 'Automatically notifies managers and HR when leave, WFH, overtime, TCR, or attendance correction requests sit unreviewed.',
+    audience: 'Managers & HR approvers',
+  },
+  work_summary_reminders: {
+    title: 'Daily Work Summary Reminders',
+    summary: 'Reminds employees to save and submit their daily session work summary before finishing their workday.',
+    audience: 'Employees with pending summaries',
+  },
+  attendance_exception_reminders: {
+    title: 'Attendance Discrepancy Alerts',
+    summary: 'Flags missed check-outs or unverified attendance records so team leads and HR can resolve them quickly.',
+    audience: 'Team leads & HR',
+  },
+};
+
 function AutomationControlCentre() {
   const client = useQueryClient();
   const rules = useQuery({ queryKey: ['admin-automation-rules'], queryFn: () => api<PagePayload>(automationApi.rules) });
   const executions = useQuery({ queryKey: ['admin-automation-executions'], queryFn: () => api<PagePayload>(automationApi.executions) });
+  const [editingType, setEditingType] = useState<string | null>(null);
+  const [nextEnabledState, setNextEnabledState] = useState(true);
+  const [reason, setReason] = useState('');
   const [proof, setProof] = useState({ current_password: '', mfa_code: '' });
-  const [reasons, setReasons] = useState<Record<string, string>>({});
-  const [desiredStates, setDesiredStates] = useState<Record<string, boolean>>({});
+  const [retryingId, setRetryingId] = useState<string | null>(null);
+  const [statusFilter, setStatusFilter] = useState<'all' | 'failed'>('all');
+  const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
+
   const configure = useMutation({
-    mutationFn: ({ rule, enabled, reason }: { rule: Row; enabled: boolean; reason: string }) => api(automationApi.update(String(rule.type)), {
+    mutationFn: ({ rule, enabled, changeReason }: { rule: Row; enabled: boolean; changeReason: string }) => api(automationApi.update(String(rule.type)), {
       method: 'PUT',
       body: JSON.stringify({
-        expected_version: Number(rule.version ?? 0), enabled,
+        expected_version: Number(rule.version ?? 0),
+        enabled,
         current_password: proof.current_password,
         ...(proof.mfa_code ? { mfa_code: proof.mfa_code } : {}),
-        reason: reason.trim(),
+        reason: changeReason.trim(),
       }),
     }),
-    onSuccess: () => {
+    onSuccess: (_, vars) => {
+      const meta = AUTOMATION_CATALOG[String(vars.rule.type)];
+      setNotice({ text: `${meta?.title ?? 'Automation'} is now ${vars.enabled ? 'active' : 'paused'}.` });
+      setEditingType(null);
+      setReason('');
       setProof({ current_password: '', mfa_code: '' });
-      setReasons({});
-      setDesiredStates({});
       void client.invalidateQueries({ queryKey: ['admin-automation-rules'] });
       void client.invalidateQueries({ queryKey: ['admin-automation-executions'] });
     },
+    onError: (error) => {
+      setNotice({ text: error instanceof ApiError ? error.message : 'Automation change could not be saved.', error: true });
+    },
   });
+
   const retry = useMutation({
     mutationFn: (executionId: string) => api(automationApi.retry(executionId), {
       method: 'POST',
       body: JSON.stringify({ current_password: proof.current_password, ...(proof.mfa_code ? { mfa_code: proof.mfa_code } : {}) }),
     }),
     onSuccess: () => {
+      setNotice({ text: 'Retry queued. Status will update after the next scheduler cycle.' });
+      setRetryingId(null);
       setProof({ current_password: '', mfa_code: '' });
       void client.invalidateQueries({ queryKey: ['admin-automation-executions'] });
     },
+    onError: (error) => {
+      setNotice({ text: error instanceof ApiError ? error.message : 'Execution could not be queued for retry.', error: true });
+    },
   });
+
   const ruleRows = rows(rules.data?.data);
   const executionRows = rows(executions.data?.data);
+  const activeCount = ruleRows.filter((r) => Boolean(r.enabled)).length;
+  const failedCount = executionRows.filter((e) => e.status === 'failed').length;
+  const visibleExecutions = statusFilter === 'failed'
+    ? executionRows.filter((e) => e.status === 'failed')
+    : executionRows;
   const proofReady = proof.current_password.length > 0 && (!proof.mfa_code || /^\d{6}$/.test(proof.mfa_code));
 
-  return <div className="role-task-workspace">
-    <section className="glass-card employee-action-form">
-      <h2>Automation rules</h2>
-      <p>Only the server-supported reminder automations are available here. Changes require current-password confirmation, a reason and MFA when the account requires it.</p>
-      {rules.isPending && <p role="status">Loading automation rules…</p>}
-      {rules.isError && <p role="alert" className="status error">Automation rules are unavailable for the active Admin workspace.</p>}
-      {!rules.isPending && !rules.isError && ruleRows.length === 0 && <p className="status">No supported automation rules are configured.</p>}
-      {ruleRows.map((rule, index) => {
-        const type = String(rule.type ?? '');
-        const currentEnabled = Boolean(rule.enabled);
-        const enabled = desiredStates[type] ?? currentEnabled;
-        const reason = reasons[type] ?? '';
-        return <article className="role-lifecycle-row" key={type || index}>
-          <h3>{formatFieldLabel(type)}</h3>
-          <p>{formatEnumText(String(rule.status ?? 'unknown'))} · Version {String(rule.version ?? 0)} · Notification rule {rule.notification_enabled ? 'enabled' : 'disabled'}</p>
-          <p>First reminder after {String(rule.after_minutes ?? 'not configured')} min · Repeat every {String(rule.repeat_minutes ?? 'not configured')} min</p>
-          <label>New state<select aria-label={`Automation state for ${type}`} value={enabled ? 'enabled' : 'disabled'} onChange={(event) => {
-            const nextEnabled = event.target.value === 'enabled';
-            setDesiredStates({ ...desiredStates, [type]: nextEnabled });
-          }}>
-            <option value="enabled">Enabled</option><option value="disabled">Disabled</option>
-          </select></label>
-          <label>Change reason<textarea minLength={10} maxLength={500} value={reason} onChange={(event) => setReasons({ ...reasons, [type]: event.target.value })} /></label>
-          <button className="secondary-button" disabled={!proofReady || reason.trim().length < 10 || configure.isPending || enabled === currentEnabled}
-            onClick={() => configure.mutate({ rule, enabled, reason })}>
-            Save automation state
-          </button>
-        </article>;
-      })}
-      <div className="role-form">
-        <label>Current password<input type="password" autoComplete="current-password" value={proof.current_password} onChange={(event) => setProof({ ...proof, current_password: event.target.value })} /></label>
-        <label>MFA code, if enabled<input inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={proof.mfa_code} onChange={(event) => setProof({ ...proof, mfa_code: event.target.value.replace(/\D/g, '').slice(0, 6) })} /></label>
+  return <div className="automation-centre">
+    <section className="glass-card">
+      <div className="automation-header-row">
+        <div>
+          <h2>Workflow Automations</h2>
+          <p>Turn automatic background reminders on or off for your organization. Reminder timings and email delivery are managed in Notification Settings.</p>
+        </div>
+        <Link className="automation-link-btn" to="/settings">Reminder timings &amp; Settings →</Link>
       </div>
-      {configure.isError && <p role="alert" className="status error">{configure.error instanceof ApiError ? configure.error.message : 'Automation configuration was not saved.'}</p>}
-      {configure.isSuccess && <p role="status">Automation configuration saved. The server returned a new version.</p>}
+      <dl className="dashboard-metrics">
+        <div className="dashboard-metric"><dt>Active workflows</dt><dd>{activeCount} / {ruleRows.length || 3}</dd></div>
+        <div className="dashboard-metric"><dt>Recent scheduler runs</dt><dd>{executionRows.length}</dd></div>
+        <div className="dashboard-metric"><dt>Failed runs</dt><dd>{failedCount}</dd></div>
+      </dl>
+    </section>
+
+    {notice && <p role={notice.error ? 'alert' : 'status'} className={notice.error ? 'status error' : 'status'}>{notice.text}</p>}
+
+    <section className="glass-card">
+      {rules.isPending && <p role="status">Loading automation workflows…</p>}
+      {rules.isError && <p role="alert" className="status error">Automation workflows are unavailable for the active Admin workspace.</p>}
+      {!rules.isPending && !rules.isError && ruleRows.length === 0 && <p className="status">No automation workflows are configured.</p>}
+      <div className="automation-cards-grid">
+        {ruleRows.map((rule, index) => {
+          const type = String(rule.type ?? '');
+          const isEnabled = Boolean(rule.enabled);
+          const meta = AUTOMATION_CATALOG[type] ?? {
+            title: formatFieldLabel(type),
+            summary: 'Scheduled system check.',
+            audience: 'Authorized staff',
+          };
+          const afterMin = typeof rule.after_minutes === 'number' ? formatDurationMinutes(rule.after_minutes) : 'Default';
+          const repeatMin = typeof rule.repeat_minutes === 'number' ? formatDurationMinutes(rule.repeat_minutes) : 'Default';
+          const isEditing = editingType === type;
+
+          return <article className="automation-card" key={type || index}>
+            <div className="automation-card-top">
+              <h3>{meta.title}</h3>
+              <span className={`role-field role-status-badge ${isEnabled ? 'status-active' : 'status-draft'}`}>
+                {isEnabled ? 'Active' : 'Paused'}
+              </span>
+            </div>
+            <p className="automation-card-desc">{meta.summary}</p>
+            <div className="automation-meta-list">
+              <div className="automation-meta-row"><span>Audience</span><b>{meta.audience}</b></div>
+              <div className="automation-meta-row"><span>First reminder</span><b>{afterMin}</b></div>
+              <div className="automation-meta-row"><span>Repeat interval</span><b>{repeatMin}</b></div>
+              <div className="automation-meta-row"><span>Delivery rule</span><b>{rule.notification_enabled ? 'Enabled in Settings' : 'Paused in Settings'}</b></div>
+            </div>
+            {!isEditing ? <div className="role-action-row">
+              <button
+                type="button"
+                className={isEnabled ? 'secondary-button' : 'primary-button'}
+                onClick={() => {
+                  setEditingType(type);
+                  setNextEnabledState(!isEnabled);
+                  setReason('');
+                  setRetryingId(null);
+                  setNotice(null);
+                }}
+              >
+                {isEnabled ? 'Pause automation' : 'Turn on automation'}
+              </button>
+            </div> : <form className="automation-confirm-box" onSubmit={(event) => { event.preventDefault(); configure.mutate({ rule, enabled: nextEnabledState, changeReason: reason }); }}>
+              <strong>{nextEnabledState ? 'Turn on' : 'Pause'} “{meta.title}”</strong>
+              <label>Reason for change (min 10 characters)
+                <textarea required minLength={10} maxLength={500} placeholder="e.g., Enabling automatic approval reminders for active teams" value={reason} onChange={(e) => setReason(e.target.value)} />
+              </label>
+              <label>Admin password
+                <input required type="password" autoComplete="current-password" value={proof.current_password} onChange={(e) => setProof((p) => ({ ...p, current_password: e.target.value }))} />
+              </label>
+              <label>MFA code (if enabled on your account)
+                <input inputMode="numeric" autoComplete="one-time-code" maxLength={6} placeholder="6-digit code" value={proof.mfa_code} onChange={(e) => setProof((p) => ({ ...p, mfa_code: e.target.value.replace(/\D/g, '').slice(0, 6) }))} />
+              </label>
+              <div className="role-action-row">
+                <button type="submit" className="primary-button" disabled={!proofReady || reason.trim().length < 10 || configure.isPending}>
+                  {configure.isPending ? 'Saving…' : 'Confirm'}
+                </button>
+                <button type="button" className="text-button" onClick={() => setEditingType(null)}>Cancel</button>
+              </div>
+            </form>}
+          </article>;
+        })}
+      </div>
     </section>
 
     <section className="glass-card employee-data-card">
-      <h2>Execution history</h2>
-      {executions.isPending && <p role="status">Loading automation executions…</p>}
-      {executions.isError && <p role="alert" className="status error">Execution history is unavailable.</p>}
-      {!executions.isPending && !executions.isError && executionRows.length === 0 && <p className="status">No automation executions are recorded.</p>}
-      {executionRows.map((execution, index) => {
-        const id = String(execution.id ?? '');
-        const eligible = execution.status === 'failed' && Number(execution.attempt_count ?? 0) < 3;
-        return <div className="role-lifecycle-row" key={id || index}>
-          <p>{cleanSummaryText(execution)}</p>
-          {eligible && <button className="secondary-button" disabled={!proofReady || retry.isPending} onClick={() => retry.mutate(id)}>Retry failed execution</button>}
-        </div>;
-      })}
-      {retry.isError && <p role="alert" className="status error">{retry.error instanceof ApiError ? retry.error.message : 'The execution is not eligible for retry.'}</p>}
-      {retry.isSuccess && <p role="status">A retry was queued. Its execution status will update after the scheduler processes it.</p>}
-      <button className="text-button" disabled={executions.isFetching} onClick={() => void executions.refetch()}>Refresh executions</button>
+      <div className="automation-filter-bar">
+        <h2>Recent Run Activity</h2>
+        <div className="role-action-row">
+          <button type="button" className={statusFilter === 'all' ? 'secondary-button' : 'text-button'} onClick={() => setStatusFilter('all')}>All runs ({executionRows.length})</button>
+          <button type="button" className={statusFilter === 'failed' ? 'secondary-button' : 'text-button'} onClick={() => setStatusFilter('failed')}>Failed ({failedCount})</button>
+          <button type="button" className="text-button" disabled={executions.isFetching} onClick={() => void executions.refetch()}>{executions.isFetching ? 'Refreshing…' : 'Refresh'}</button>
+        </div>
+      </div>
+
+      {executions.isPending && <p role="status">Loading recent automation runs…</p>}
+      {executions.isError && <p role="alert" className="status error">Automation run history is unavailable.</p>}
+      {!executions.isPending && !executions.isError && visibleExecutions.length === 0 && (
+        <p className="dashboard-empty">
+          {statusFilter === 'failed'
+            ? 'No failed runs right now.'
+            : 'No automated runs recorded yet. Runs appear automatically once active workflows are triggered by the server scheduler.'}
+        </p>
+      )}
+
+      {visibleExecutions.length > 0 && <div className="employee-table-wrap">
+        <table>
+          <thead><tr><th>Workflow</th><th>Status</th><th>Triggered</th><th>Attempts</th><th>Action / Notes</th></tr></thead>
+          <tbody>
+            {visibleExecutions.map((execution, index) => {
+              const id = String(execution.id ?? index);
+              const eventKey = String(execution.event_key ?? '');
+              const title = AUTOMATION_CATALOG[eventKey]?.title ?? formatFieldLabel(eventKey || 'Automation');
+              const status = String(execution.status ?? 'unknown');
+              const attempts = Number(execution.attempt_count ?? 0);
+              const eligible = status === 'failed' && attempts < 3;
+              const isRetryingThis = retryingId === id;
+              const statusSlug = status === 'completed' || status === 'succeeded' ? 'active' : status === 'failed' ? 'rejected' : 'draft';
+              return <tr key={id}>
+                <td className="role-record-title">{title}</td>
+                <td><span className={`role-field role-status-badge status-${statusSlug}`}>{formatEnumText(status)}</span></td>
+                <td>{typeof execution.triggered_at_utc === 'string' ? formatTimestamp(execution.triggered_at_utc) : '—'}</td>
+                <td>{attempts} / 3</td>
+                <td>
+                  {execution.failure_code ? <span>{formatEnumText(String(execution.failure_code))} </span> : null}
+                  {eligible && !isRetryingThis && <button type="button" className="secondary-button" onClick={() => { setRetryingId(id); setEditingType(null); setNotice(null); }}>Retry run</button>}
+                  {!eligible && !execution.failure_code && (execution.completed_at_utc && typeof execution.completed_at_utc === 'string' ? `Completed ${formatTimestamp(execution.completed_at_utc)}` : '—')}
+                  {isRetryingThis && <form className="automation-confirm-box" style={{ marginTop: 8 }} onSubmit={(event) => { event.preventDefault(); retry.mutate(id); }}>
+                    <label>Admin password<input required type="password" autoComplete="current-password" value={proof.current_password} onChange={(e) => setProof((p) => ({ ...p, current_password: e.target.value }))} /></label>
+                    <label>MFA code (if enabled)<input inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={proof.mfa_code} onChange={(e) => setProof((p) => ({ ...p, mfa_code: e.target.value.replace(/\D/g, '').slice(0, 6) }))} /></label>
+                    <div className="role-action-row">
+                      <button type="submit" className="primary-button" disabled={!proofReady || retry.isPending}>{retry.isPending ? 'Queuing…' : 'Confirm retry'}</button>
+                      <button type="button" className="text-button" onClick={() => setRetryingId(null)}>Cancel</button>
+                    </div>
+                  </form>}
+                </td>
+              </tr>;
+            })}
+          </tbody>
+        </table>
+      </div>}
     </section>
   </div>;
 }

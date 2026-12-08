@@ -25,7 +25,8 @@ class EmployeeInvitationService
         $now = CarbonImmutable::now('UTC');
         $expiry = CarbonImmutable::instance($expiresAt)->utc();
 
-        $expiryLimitMinutes = min(1440, max(1, (int) config('auth.employee_invitation_expire_minutes', 1440)));
+        $configuredExpiry = (int) config('auth.employee_invitation_expire_minutes', 1440);
+        $expiryLimitMinutes = $configuredExpiry > 0 ? min(1440, $configuredExpiry) : 1440;
 
         if ($expiry->lessThanOrEqualTo($now) || $expiry->greaterThan($now->addMinutes($expiryLimitMinutes))) {
             throw ValidationException::withMessages(['expires_at' => 'Invitation expiry exceeds the configured limit.']);
@@ -69,9 +70,11 @@ class EmployeeInvitationService
             $invitation->status = 'pending';
             $invitation->save();
             $this->recordAudit($currentIssuer->id, 'invitation.issued', $invitation->id, null, ['status' => 'pending']);
+            $businessTz = (string) config('app.business_timezone', 'Asia/Kolkata');
+            $formattedExpiry = $expiry->setTimezone($businessTz)->format('j M Y, g:i A T');
             app(NotificationPublisher::class)->publish((int) $currentIssuer->id, 'invitation.issued', 'onboarding',
                 'employee_invitation', (int) $invitation->id, 'Invitation issued',
-                'An employee invitation was issued. It expires at '.$expiry->toIso8601String().'.');
+                'An employee invitation was issued (valid for 24 hours; expires '.$formattedExpiry.').');
 
             return ['invitation' => $invitation, 'token' => $token];
         }, 3);

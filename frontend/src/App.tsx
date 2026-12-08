@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link, NavLink, Route, Routes, useNavigate } from 'react-router-dom';
+import { Link, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import {
   activateInvitation, ApiError, api, createDesktopEnrollment, currentUser, issueDesktopHandoff, logout, onboardingStatus,
   ownDesktopDevices, prepareSignInCsrf, requestPasswordReset, resetPassword, safeDesktopDownloadUrl, safeDesktopLaunchUrl, safeDesktopPairUrl, safeDesktopShutdownUrl, signIn,
@@ -451,7 +451,7 @@ function DesktopHandoffNotice({ handoff, onRefresh, onHandoffReady, refreshing, 
 }
 
 export function App() {
-  const queryClient = useQueryClient(); const navigate = useNavigate();
+  const queryClient = useQueryClient(); const navigate = useNavigate(); const location = useLocation();
   const [theme, setTheme] = useState<ThemeChoice>(loadTheme); const [themeOpen, setThemeOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false); const [switchError, setSwitchError] = useState('');
   const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
@@ -603,9 +603,11 @@ export function App() {
     }
   }
 
-  if (authNotice || (userQuery.isError && userQuery.error instanceof ApiError && userQuery.error.status === 401)) {
+  const isPublicAuthRoute = ['/activate-invitation', '/forgot-password', '/reset-password'].includes(location.pathname);
+
+  if (isPublicAuthRoute || authNotice || (userQuery.isError && userQuery.error instanceof ApiError && userQuery.error.status === 401)) {
     return <div className="auth-app" style={style}><PublicAuthentication onAuthenticated={completeAuthentication}
-      expiredMessage={authNotice || undefined} shutdownUrl={desktopShutdownUrl} /></div>;
+      expiredMessage={!isPublicAuthRoute && authNotice ? authNotice : undefined} shutdownUrl={desktopShutdownUrl} /></div>;
   }
   if (userQuery.isPending && !user) return <div className="app-loading" style={style}>Checking your secure session…</div>;
   if (userQuery.isError && (!user || (userQuery.error instanceof ApiError && (userQuery.error.status === 401 || userQuery.error.status === 403)))) {

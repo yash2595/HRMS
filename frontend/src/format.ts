@@ -376,10 +376,41 @@ export function isRedundantForeignKey(key: string, row: Record<string, unknown>)
   return false;
 }
 
+function parseNotificationPayload(value: unknown): Record<string, unknown> | null {
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    return value as Record<string, unknown>;
+  }
+  if (typeof value === 'string' && value.trim().startsWith('{')) {
+    try {
+      const parsed: unknown = JSON.parse(value);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 export function cleanRecordFields(row: Record<string, unknown>): Array<[string, string]> {
-  return Object.entries(row)
-    .filter(([key, value]) => value !== null && value !== undefined && value !== '' && !isSensitiveKey(key) && !isHiddenTechnicalKey(key) && !isRedundantForeignKey(key, row) && !(typeof value === 'string' && /^\/api\/v\d+\//.test(value.trim())))
-    .map(([key, value]): [string, string] => [formatFieldLabel(key), formatReadableValue(key, value, 0, row)])
+  const expanded: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(row)) {
+    if (key === 'data') {
+      const nested = parseNotificationPayload(value);
+      if (nested) {
+        for (const [nestedKey, nestedValue] of Object.entries(nested)) {
+          if (/^(reference_id|reference_type|event_key|required_permission)$/i.test(nestedKey)) continue;
+          if (!Object.hasOwn(expanded, nestedKey)) expanded[nestedKey] = nestedValue;
+        }
+        continue;
+      }
+    }
+    expanded[key] = value;
+  }
+  return Object.entries(expanded)
+    .filter(([key, value]) => value !== null && value !== undefined && value !== '' && !isSensitiveKey(key) && !isHiddenTechnicalKey(key) && !isRedundantForeignKey(key, expanded) && !(typeof value === 'string' && /^\/api\/v\d+\//.test(value.trim())))
+    .map(([key, value]): [string, string] => [formatFieldLabel(key), formatReadableValue(key, value, 0, expanded)])
     .filter(([, formatted]) => formatted !== '—' && formatted !== '');
 }
 
@@ -396,12 +427,15 @@ export function isSectionLinkOnly(section: Record<string, unknown> | undefined):
 }
 
 export function extractRowTitle(row: Record<string, unknown>, fallbackIndex: number): string {
+  const parsedData = parseNotificationPayload(row.data);
   const candidates = [
     row.title,
+    parsedData?.title,
     row.name,
     row.employee_name,
     row.full_name,
     row.subject,
+    parsedData?.subject,
     row.project_name,
     row.leave_type_name,
     row.asset_name,

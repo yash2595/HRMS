@@ -157,8 +157,9 @@ class EmployeeProvisioningService
                     ],
                 );
 
+                $configuredExpiry = (int) config('auth.employee_invitation_expire_minutes', 1440);
                 $expiry = CarbonImmutable::now('UTC')->addMinutes(
-                    max(1, (int) config('auth.employee_invitation_expire_minutes', 1440)),
+                    $configuredExpiry > 0 ? min(1440, $configuredExpiry) : 1440,
                 );
                 $issued = $this->invitations->issue($provisioner, (int) $employee->getKey(), $expiry);
                 DB::table('employee_onboarding_records')->insert([

@@ -129,6 +129,10 @@ return [
 
     'password_timeout' => env('AUTH_PASSWORD_TIMEOUT', 10800),
 
-    'employee_invitation_expire_minutes' => min(1440, max(1, (int) env('EMPLOYEE_INVITATION_EXPIRE_MINUTES', 1440))),
+    'employee_invitation_expire_minutes' => (static function (): int {
+        $configured = (int) env('EMPLOYEE_INVITATION_EXPIRE_MINUTES', 1440);
+
+        return $configured > 0 ? min(1440, $configured) : 1440;
+    })(),
 
 ];
