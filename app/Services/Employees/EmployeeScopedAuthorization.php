@@ -97,6 +97,19 @@ class EmployeeScopedAuthorization
 
     public function activeEmployeeId(User $actor): ?int
     {
+        if ($actor->relationLoaded('employee')) {
+            $employee = $actor->getRelation('employee');
+            if (! $employee instanceof Employee) {
+                return null;
+            }
+
+            return $employee->status === 'active'
+                && $employee->archived_at === null
+                && $employee->employment_ended_at === null
+                ? (int) $employee->getKey()
+                : null;
+        }
+
         $id = Employee::query()
             ->active()
             ->whereNull('employment_ended_at')

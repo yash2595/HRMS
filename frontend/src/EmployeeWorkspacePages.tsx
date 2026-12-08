@@ -322,7 +322,7 @@ function RequestForm({ kind, onDone }: { kind: 'leave' | 'wfh' | 'overtime' | 'o
 
 export function EmployeeWorkspacePage({ item, user }: { item: PageItem; user: CurrentUser }) {
   const paths = useMemo(() => employeeWorkspaceEndpoints(item.path, user.employee?.id), [item.path, user.employee?.id]);
-  const liveInterval = item.path === '/notifications' ? 15_000 : ['/attendance', '/tasks'].includes(item.path) ? 20_000 : false;
+  const liveInterval = item.path === '/notifications' ? 60_000 : ['/attendance', '/tasks'].includes(item.path) ? 45_000 : false;
   const queries = useQuery({ queryKey: ['employee-page', item.path, paths], queryFn: async () => Promise.all(paths.map(async (path) => {
     try {
       return { path, payload: await api<PageData>(path) };
@@ -332,7 +332,7 @@ export function EmployeeWorkspacePage({ item, user }: { item: PageItem; user: Cu
       }
       throw error;
     }
-  })), enabled: paths.length > 0, refetchInterval: liveInterval });
+  })), enabled: paths.length > 0, refetchInterval: liveInterval, refetchIntervalInBackground: false });
   const client = useQueryClient();
   const kind = item.path === '/leave' ? 'leave' : item.path === '/overtime' ? 'overtime' : item.path === '/on-duty' ? 'official' : item.path === '/wfh' ? 'wfh' : null;
   const [filter, setFilter] = useState('');

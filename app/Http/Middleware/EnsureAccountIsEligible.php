@@ -99,6 +99,7 @@ class EnsureAccountIsEligible
         }
 
         $stage = app(EmployeeOnboardingService::class)->stage($user);
+        $request->attributes->set('onboarding.stage.'.$user->getKey(), $stage);
         $route = (string) $request->route()?->getName();
         $profileRoute = str_starts_with($route, 'api.v1.employees.')
             && preg_match('/^api\\.v1\\.employees\\.(profile|addresses|education-records|emergency-contacts|employment-history)\\./', $route) === 1;

@@ -29,7 +29,8 @@ class AuthenticatedUserResource extends JsonResource
             'workspaces' => $workspaces,
             'active_workspace' => $workspaceContext->activeWorkspace($request, $this->resource, $workspaces),
             'initial_setup_required' => app(InitialOrganizationSetupService::class)->isPending($request, $this->resource),
-            'onboarding_stage' => app(EmployeeOnboardingService::class)->stage($this->resource),
+            'onboarding_stage' => $request->attributes->get('onboarding.stage.'.$this->resource->getKey())
+                ?? app(EmployeeOnboardingService::class)->stage($this->resource),
             'employee' => $employee === null ? null : [
                 'id' => (int) $employee->id,
                 'employee_number' => $employee->employee_number,

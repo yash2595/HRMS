@@ -5,9 +5,10 @@ namespace App\Http\Controllers\Api\V1;
 use App\Http\Controllers\Controller;
 use App\Models\User;
 use App\Services\Employees\EmployeeScopedAuthorization;
+use App\Support\FastPagination;
+use App\Support\VersionedCache;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 
@@ -29,13 +30,14 @@ class EmployeeDirectoryController extends Controller
             'per_page' => ['sometimes', 'integer', 'min:1', 'max:100'],
         ]);
         $canUseCache = ! app()->environment('testing') && ! isset($data['search']);
+        $pageNum = max(1, (int) $request->input('page', 1));
+        $cacheVersion = 0;
         if ($canUseCache) {
-            $ver = (int) Cache::get('dir_ver', 1);
-            $pageNum = max(1, (int) $request->input('page', 1));
-            $cacheKey = 'dir:v'.$ver.':'.sha1(json_encode([$data, $pageNum]));
-            $cached = Cache::get($cacheKey);
-            if (is_array($cached)) {
-                return response()->json($cached)->header('Cache-Control', 'private, no-store');
+            $cacheKey = 'dir:'.sha1(json_encode([$data, $pageNum]));
+            $hit = VersionedCache::get('dir_ver', $cacheKey);
+            $cacheVersion = $hit['version'];
+            if ($hit['hit'] && is_array($hit['payload'])) {
+                return response()->json($hit['payload'])->header('Cache-Control', 'private, no-store');
             }
         }
         $query = DB::table('employees')->join('users', 'users.id', '=', 'employees.user_id')
@@ -90,17 +92,17 @@ class EmployeeDirectoryController extends Controller
                 });
             }
         }
-        $page = $query->orderBy('users.name')->orderBy('employees.id')->paginate((int) ($data['per_page'] ?? 30), [
+        $page = FastPagination::paginate($query->orderBy('users.name')->orderBy('employees.id'), (int) ($data['per_page'] ?? 30), [
             'employees.id', 'employees.employee_number', 'users.name', 'designations.id as designation_id',
             'designations.name as designation_name', 'departments.id as department_id', 'departments.name as department_name',
             'employees.office_id', 'employees.employment_started_at', 'employees.employment_ended_at', 'employees.status',
-        ]);
+        ], $pageNum);
 
         $payload = ['data' => $page->items(), 'meta' => [
             'current_page' => $page->currentPage(), 'per_page' => $page->perPage(), 'total' => $page->total(),
         ]];
         if ($canUseCache && isset($cacheKey)) {
-            Cache::put($cacheKey, $payload, app()->isProduction() ? 45 : 20);
+            VersionedCache::put($cacheKey, $cacheVersion, $payload, app()->isProduction() ? 45 : 20);
         }
 
         return response()->json($payload)->header('Cache-Control', 'private, no-store');

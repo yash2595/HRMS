@@ -10,6 +10,7 @@ use App\Services\Employees\EmployeeInvitationDelivery;
 use App\Services\Employees\EmployeeInvitationService;
 use App\Services\Employees\EmployeeScopedAuthorization;
 use App\Services\Employees\WorkspaceContext;
+use App\Support\FastPagination;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -50,14 +51,16 @@ class EmployeeInvitationController extends Controller
         $status = $data['status'] ?? 'pending';
         $perPage = (int) ($data['per_page'] ?? 50);
 
-        $page = EmployeeInvitation::query()
-            ->join('employees', 'employees.id', '=', 'employee_invitations.employee_id')
-            ->join('users', 'users.id', '=', 'employees.user_id')
-            ->whereIn('employee_invitations.employee_id', $employeeQuery->select('employees.id'))
-            ->where('employee_invitations.user_id', '!=', $actor->getKey())
-            ->where('employee_invitations.status', $status)
-            ->orderByDesc('employee_invitations.id')
-            ->select([
+        $page = FastPagination::paginate(
+            EmployeeInvitation::query()
+                ->join('employees', 'employees.id', '=', 'employee_invitations.employee_id')
+                ->join('users', 'users.id', '=', 'employees.user_id')
+                ->whereIn('employee_invitations.employee_id', $employeeQuery->select('employees.id'))
+                ->where('employee_invitations.user_id', '!=', $actor->getKey())
+                ->where('employee_invitations.status', $status)
+                ->orderByDesc('employee_invitations.id'),
+            $perPage,
+            [
                 'employee_invitations.id',
                 'employee_invitations.employee_id',
                 'employee_invitations.recipient_email',
@@ -66,8 +69,8 @@ class EmployeeInvitationController extends Controller
                 'employee_invitations.created_at',
                 'employees.employee_number',
                 'users.name as employee_name',
-            ])
-            ->paginate($perPage);
+            ],
+        );
 
         return response()->json([
             'data' => $page->items(),

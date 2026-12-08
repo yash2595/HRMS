@@ -5,7 +5,10 @@ namespace App\Services\Employees;
 use App\Models\Employee;
 use App\Models\ReportingRelationship;
 use App\Models\User;
+use App\Support\VersionedCache;
 use Carbon\CarbonImmutable;
+use Illuminate\Pagination\Paginator;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 
 class OrganizationChartService
@@ -29,55 +32,85 @@ class OrganizationChartService
             $scopeName = 'reporting_line';
         }
 
+        $pageNumber = max(1, Paginator::resolveCurrentPage());
+        $canUseCache = ! app()->environment('testing');
+        $cacheKey = 'org_chart:'.$actor->getKey().':'.$scopeName.':p'.$pageNumber.':pp'.$perPage;
+        $cacheVersion = 0;
+        if ($canUseCache) {
+            $hit = VersionedCache::get('chart_ver', $cacheKey);
+            $cacheVersion = $hit['version'];
+            if ($hit['hit'] && is_array($hit['payload'])) {
+                return $hit['payload'];
+            }
+        }
+
         $employees = $this->scope->employees($actor, $permission, $scopes)
             ->select('employees.id')
             ->orderBy('employees.id');
-        $total = (clone $employees)->count();
+        $page = $employees->paginate($perPage, ['employees.id'], 'page', $pageNumber);
+        $total = $page->total();
 
         if ($total > self::MAX_VISIBLE_EMPLOYEES) {
             abort(413, 'The organization chart exceeds the configured safe result limit.');
         }
 
-        $page = $employees->paginate($perPage);
         $employeeIds = array_map('intval', $page->getCollection()->modelKeys());
-        $visibleEmployees = (clone $employees)
-            ->join('users', 'users.id', '=', 'employees.user_id')
-            ->join('designations', 'designations.id', '=', 'employees.designation_id')
-            ->select(['employees.id', 'users.name', 'designations.name as designation_name'])
-            ->get()
-            ->keyBy(static fn (Employee $employee): int => (int) $employee->getKey());
-        $visibleIds = $visibleEmployees->keys()->map(static fn ($id): int => (int) $id)->all();
-        $now = CarbonImmutable::now('UTC');
+        $parentByEmployee = collect();
 
-        $relationships = $employeeIds === []
-            ? collect()
-            : ReportingRelationship::query()
+        if ($employeeIds !== []) {
+            $now = CarbonImmutable::now('UTC');
+            $relQuery = ReportingRelationship::query()
                 ->whereIn('employee_id', $employeeIds)
-                ->whereIn('reports_to_employee_id', $visibleIds)
                 ->where('relationship_type', 'primary')
                 ->whereIn('status', ['active', 'scheduled'])
                 ->where('effective_from', '<=', $now)
                 ->where(fn ($query) => $query->whereNull('effective_to')->orWhere('effective_to', '>', $now))
-                ->orderBy('employee_id')
-                ->get(['employee_id', 'reports_to_employee_id']);
+                ->orderBy('employee_id');
 
-        $parentByEmployee = $relationships->mapWithKeys(static fn (ReportingRelationship $relationship): array => [
-            (int) $relationship->employee_id => (int) $relationship->reports_to_employee_id,
-        ]);
+            if ($scopeName === 'organization') {
+                $relQuery->whereIn('reports_to_employee_id', DB::table('employees')
+                    ->where('status', 'active')
+                    ->whereNull('archived_at')
+                    ->whereNull('employment_ended_at')
+                    ->select('id'));
+            } elseif ($pageNumber === 1 && $total <= $perPage) {
+                $relQuery->whereIn('reports_to_employee_id', $employeeIds);
+            } else {
+                $visibleIds = (clone $employees)->pluck('employees.id')->map(static fn ($id): int => (int) $id)->all();
+                $relQuery->whereIn('reports_to_employee_id', $visibleIds);
+            }
+
+            $parentByEmployee = $relQuery
+                ->get(['employee_id', 'reports_to_employee_id'])
+                ->mapWithKeys(static fn (ReportingRelationship $relationship): array => [
+                    (int) $relationship->employee_id => (int) $relationship->reports_to_employee_id,
+                ]);
+        }
+
+        $neededIds = array_values(array_unique(array_merge($employeeIds, $parentByEmployee->values()->all())));
+        $visibleEmployees = $neededIds === []
+            ? collect()
+            : DB::table('employees')
+                ->join('users', 'users.id', '=', 'employees.user_id')
+                ->join('designations', 'designations.id', '=', 'employees.designation_id')
+                ->whereIn('employees.id', $neededIds)
+                ->get(['employees.id', 'users.name', 'designations.name as designation_name'])
+                ->keyBy(static fn (object $employee): int => (int) $employee->id);
+
         $data = collect($employeeIds)->map(static function (int $employeeId) use ($visibleEmployees, $parentByEmployee): array {
             $employee = $visibleEmployees->get($employeeId);
             $managerId = $parentByEmployee->get($employeeId);
 
             return [
                 'employee_id' => $employeeId,
-                'employee_name' => (string) $employee->name,
-                'designation_name' => (string) $employee->designation_name,
+                'employee_name' => (string) ($employee->name ?? ''),
+                'designation_name' => (string) ($employee->designation_name ?? ''),
                 'reports_to_employee_id' => $managerId,
                 'reports_to_employee_name' => $managerId === null ? null : $visibleEmployees->get($managerId)?->name,
             ];
         })->all();
 
-        return [
+        $payload = [
             'data' => $data,
             'meta' => [
                 'current_page' => $page->currentPage(),
@@ -86,5 +119,10 @@ class OrganizationChartService
                 'scope' => $scopeName,
             ],
         ];
+        if ($canUseCache) {
+            VersionedCache::put($cacheKey, $cacheVersion, $payload, app()->isProduction() ? 60 : 20);
+        }
+
+        return $payload;
     }
 }

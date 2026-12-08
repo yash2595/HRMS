@@ -90,6 +90,9 @@ if [ "${1:-}" = "apache2-foreground" ]; then
     php artisan config:cache --no-interaction
     php artisan route:cache --no-interaction
     chown -R www-data:www-data bootstrap/cache storage/framework
+    if [ "${SESSION_DRIVER:-}" = "database" ] || [ "${CACHE_STORE:-}" = "database" ]; then
+        echo "[eev] Notice: SESSION_DRIVER=${SESSION_DRIVER:-unset} CACHE_STORE=${CACHE_STORE:-unset}; set both to 'file' in Render environment to avoid remote DB round-trips per request." >&2
+    fi
     echo "[eev] Starting Apache on port ${PORT}..."
 fi
 

@@ -11,10 +11,11 @@ use App\Models\User;
 use App\Services\Employees\EmployeeScopedAuthorization;
 use App\Services\Employees\OrganizationCatalogService;
 use App\Services\Employees\WorkspaceContext;
+use App\Support\FastPagination;
+use App\Support\VersionedCache;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\Rule;
@@ -37,20 +38,22 @@ class OrganizationCatalogController extends Controller
 
         $pageNumber = max(1, (int) $request->input('page', 1));
         $canUseCache = ! app()->environment('testing') && empty($filters['q']);
+        $versionKey = 'cat_ver:'.$resource;
+        $cacheVersion = 0;
         if ($canUseCache) {
-            $ver = (int) Cache::get('cat_ver:'.$resource, 1);
             $includeGeofence = $resource === 'offices'
                 && app(WorkspaceContext::class)->activeRoleName($actor) === 'Admin'
                 && app(EmployeeScopedAuthorization::class)->hasPermission($actor, 'organization.offices.geofence.manage');
             $teamScopeKey = $resource === 'teams' && ! app(EmployeeScopedAuthorization::class)->hasPermission($actor, 'organization.teams.view')
                 ? (string) (app(EmployeeScopedAuthorization::class)->activeEmployeeId($actor) ?? 0)
                 : 'all';
-            $cacheKey = 'cat:'.$resource.':v'.$ver.':p'.$pageNumber.':pp'.((int) ($filters['per_page'] ?? 20))
+            $cacheKey = 'cat:'.$resource.':p'.$pageNumber.':pp'.((int) ($filters['per_page'] ?? 20))
                 .':s'.($filters['status'] ?? '').':d'.($filters['department_id'] ?? '').':o'.($filters['office_id'] ?? '')
                 .':g'.($includeGeofence ? '1' : '0').':t'.$teamScopeKey;
-            $cached = Cache::get($cacheKey);
-            if (is_array($cached)) {
-                return response()->json($cached);
+            $hit = VersionedCache::get($versionKey, $cacheKey);
+            $cacheVersion = $hit['version'];
+            if ($hit['hit'] && is_array($hit['payload'])) {
+                return response()->json($hit['payload']);
             }
         }
 
@@ -95,13 +98,13 @@ class OrganizationCatalogController extends Controller
                 ->select('team_id'));
         }
 
-        $page = $query->paginate((int) ($filters['per_page'] ?? 20));
+        $page = FastPagination::paginate($query, (int) ($filters['per_page'] ?? 20), $columns, $pageNumber);
         $payload = [
             'data' => $page->items(),
             'meta' => ['current_page' => $page->currentPage(), 'per_page' => $page->perPage(), 'total' => $page->total()],
         ];
         if ($canUseCache && isset($cacheKey)) {
-            Cache::put($cacheKey, $payload, app()->isProduction() ? 120 : 45);
+            VersionedCache::put($cacheKey, $cacheVersion, $payload, app()->isProduction() ? 120 : 45);
         }
 
         return response()->json($payload);
@@ -114,7 +117,7 @@ class OrganizationCatalogController extends Controller
         Gate::forUser($actor)->authorize('manageAny', $modelClass);
         $data = $this->validatedAttributes($request, $resource, true);
         $record = $catalog->create($resource, $data, $actor);
-        Cache::increment('cat_ver:'.$resource);
+        VersionedCache::bump('cat_ver:'.$resource);
 
         return response()->json(['data' => $this->serialize($resource, $record, $actor)], 201);
     }
@@ -128,7 +131,10 @@ class OrganizationCatalogController extends Controller
         $existing = $modelClass::query()->findOrFail($id);
         $data = $this->validatedAttributes($request, $resource, false, $id, $existing);
         $record = $catalog->update($resource, $id, $data, $actor);
-        Cache::increment('cat_ver:'.$resource);
+        VersionedCache::bump('cat_ver:'.$resource);
+        if ($resource === 'designations') {
+            VersionedCache::bump('chart_ver');
+        }
 
         return response()->json(['data' => $this->serialize($resource, $record, $actor)]);
     }
@@ -140,7 +146,10 @@ class OrganizationCatalogController extends Controller
         $modelClass = $this->modelClass($resource);
         Gate::forUser($actor)->authorize('archiveAny', $modelClass);
         $record = $catalog->archive($resource, $id, $actor);
-        Cache::increment('cat_ver:'.$resource);
+        VersionedCache::bump('cat_ver:'.$resource);
+        if ($resource === 'designations') {
+            VersionedCache::bump('chart_ver');
+        }
 
         return response()->json([
             'data' => ['id' => $record->getKey(), 'status' => 'inactive', 'archived' => true],

@@ -72,13 +72,38 @@ class WorkspaceDashboardService
         $canViewProjects = $this->projects->allowed($actor, 'projects.view.own');
         $timer = $canViewProjects ? $this->taskTime->current($actor) : null;
         $activity = $this->workModes->activityReport($actor, $employeeId, $from, $to, 31);
-        $activeBreak = DB::table('attendance_break_sessions as breaks')
-            ->join('attendance_sessions as sessions', 'sessions.id', '=', 'breaks.attendance_session_id')
-            ->join('attendance_days as days', 'days.id', '=', 'sessions.attendance_day_id')
-            ->where('days.employee_id', $employeeId)->where('days.work_date', $to)
-            ->where('sessions.status', 'active')->whereNull('sessions.check_out_at_utc')
-            ->where('breaks.status', 'active')->whereNull('breaks.ended_at_utc')->exists();
         $taskDay = $canViewProjects ? $this->taskTime->daily($actor, $to) : null;
+        $empScalars = DB::query()
+            ->selectSub(
+                DB::table('attendance_break_sessions as breaks')
+                    ->join('attendance_sessions as sessions', 'sessions.id', '=', 'breaks.attendance_session_id')
+                    ->join('attendance_days as days', 'days.id', '=', 'sessions.attendance_day_id')
+                    ->where('days.employee_id', $employeeId)->where('days.work_date', $to)
+                    ->where('sessions.status', 'active')->whereNull('sessions.check_out_at_utc')
+                    ->where('breaks.status', 'active')->whereNull('breaks.ended_at_utc')
+                    ->limit(1)->selectRaw('1'),
+                'active_break',
+            )
+            ->selectSub(
+                DB::table('attendance_session_work_summaries as summaries')
+                    ->join('attendance_days as days', 'days.id', '=', 'summaries.attendance_day_id')
+                    ->where('summaries.employee_id', $employeeId)->whereBetween('days.work_date', [$from, $to])
+                    ->where('summaries.status', 'draft')->selectRaw('COUNT(*)'),
+                'pending_work_summaries',
+            )
+            ->selectSub(
+                DB::table('notifications')->where('notifiable_type', User::class)
+                    ->where('notifiable_id', $actor->getKey())->whereNull('read_at')->selectRaw('COUNT(*)'),
+                'unread_notifications',
+            )
+            ->selectSub(
+                DB::table('overtime_requests')->where('employee_id', $employeeId)
+                    ->whereBetween('work_date', [$from, $to])->where('status', 'approved')
+                    ->selectRaw('COALESCE(SUM(approved_minutes), 0)'),
+                'approved_overtime_minutes',
+            )
+            ->first();
+        $activeBreak = $empScalars?->active_break !== null;
         $attendanceSummary = $day['summary'];
         $breakAllowance = $attendanceSummary['scheduled_break_minutes'];
         $recordedBreak = (int) $attendanceSummary['recorded_break_minutes'];
@@ -134,14 +159,10 @@ class WorkspaceDashboardService
                 ? $this->ready(['count' => $this->projects->visible($actor)->count()], '/api/v1/project-dashboard/employee')
                 : $this->unavailable('permission_required'),
             'work_summaries' => $this->ready([
-                'pending' => DB::table('attendance_session_work_summaries as summaries')
-                    ->join('attendance_days as days', 'days.id', '=', 'summaries.attendance_day_id')
-                    ->where('summaries.employee_id', $employeeId)->whereBetween('days.work_date', [$from, $to])
-                    ->where('summaries.status', 'draft')->count(),
+                'pending' => (int) ($empScalars->pending_work_summaries ?? 0),
             ]),
             'notifications' => $this->ready([
-                'unread_count' => DB::table('notifications')->where('notifiable_type', User::class)
-                    ->where('notifiable_id', $actor->getKey())->whereNull('read_at')->count(),
+                'unread_count' => (int) ($empScalars->unread_notifications ?? 0),
             ], '/api/v1/notifications/counts'),
             'pending_requests' => $this->ready($this->ownPendingRequests($employeeId)),
             'wfh_requests' => $this->ready(null, '/api/v1/wfh-requests'),
@@ -150,9 +171,7 @@ class WorkspaceDashboardService
             'desktop_presence' => $this->scope->hasPermission($actor, 'desktop.presence.view-own')
                 ? $this->ready(null, '/api/v1/desktop/presence') : $this->unavailable('permission_required'),
             'approved_overtime' => $this->ready([
-                'minutes' => (int) DB::table('overtime_requests')->where('employee_id', $employeeId)
-                    ->whereBetween('work_date', [$from, $to])->where('status', 'approved')
-                    ->sum('approved_minutes'),
+                'minutes' => (int) ($empScalars->approved_overtime_minutes ?? 0),
             ], '/api/v1/overtime/me/requests'),
         ];
 
@@ -462,12 +481,20 @@ class WorkspaceDashboardService
         $now = CarbonImmutable::now('UTC');
         $policies = DB::table('policy_documents')->where('status', 'published')->where('mandatory', true)
             ->where('effective_from_utc', '<=', $now)->where(fn ($query) => $query->whereNull('retired_at_utc')->orWhere('retired_at_utc', '>', $now));
-        $policyCount = (clone $policies)->count();
-        $employeeIds = (clone $employees)->select('employees.id');
-        $employeeCount = DB::table('employees')->whereIn('id', $employeeIds)->count();
-        $acceptanceCount = DB::table('employee_policy_acceptances as acceptances')
-            ->joinSub(clone $policies->select('id'), 'required_policies', 'required_policies.id', '=', 'acceptances.policy_document_id')
-            ->whereIn('acceptances.employee_id', (clone $employees)->select('employees.id'))->count();
+        $row = DB::query()
+            ->selectSub((clone $policies)->selectRaw('COUNT(*)'), 'policy_count')
+            ->selectSub(DB::table('employees')->whereIn('id', (clone $employees)->select('employees.id'))->selectRaw('COUNT(*)'), 'employee_count')
+            ->selectSub(
+                DB::table('employee_policy_acceptances as acceptances')
+                    ->joinSub((clone $policies)->select('id'), 'required_policies', 'required_policies.id', '=', 'acceptances.policy_document_id')
+                    ->whereIn('acceptances.employee_id', (clone $employees)->select('employees.id'))
+                    ->selectRaw('COUNT(*)'),
+                'acceptance_count',
+            )
+            ->first();
+        $policyCount = (int) ($row->policy_count ?? 0);
+        $employeeCount = (int) ($row->employee_count ?? 0);
+        $acceptanceCount = (int) ($row->acceptance_count ?? 0);
 
         return ['active_required_policies' => $policyCount, 'employee_acceptances' => $acceptanceCount,
             'missing_acceptances' => max(0, ($employeeCount * $policyCount) - $acceptanceCount)];
@@ -478,7 +505,7 @@ class WorkspaceDashboardService
     {
         $employees = $this->dashboardEmployeeScope($actor, $workspace);
         $employeeId = $workspace === 'Employee' ? $this->scope->activeEmployeeId($actor) : null;
-        if (in_array($workspace, ['Team Leader', 'Manager'], true)) {
+        if (in_array($workspace, ['Team Leader', 'Manager', 'HR', 'Admin'], true)) {
             $scopedIds = (clone $employees)->limit(1501)->pluck('employees.id')->all();
             if (count($scopedIds) <= 1500) {
                 $employees = $scopedIds === []
@@ -500,9 +527,12 @@ class WorkspaceDashboardService
                 ? $tcrQuery->whereRaw('1 = 0')
                 : $tcrQuery->where('employee_id', $employeeId);
         } elseif ($tcrAllowed) {
-            $tcrScopes = $workspace === 'Manager' ? ['direct_reports']
-                : ($workspace === 'Team Leader' ? ['shared_teams'] : ['organization']);
-            $tcrQuery->whereIn('employee_id', $this->scope->employees($actor, $tcrPermission, $tcrScopes)->select('employees.id'));
+            if (in_array($workspace, ['HR', 'Admin'], true)) {
+                $tcrQuery->whereIn('employee_id', (clone $employees)->select('employees.id'));
+            } else {
+                $tcrScopes = $workspace === 'Manager' ? ['direct_reports'] : ['shared_teams'];
+                $tcrQuery->whereIn('employee_id', $this->scope->employees($actor, $tcrPermission, $tcrScopes)->select('employees.id'));
+            }
         }
         $leavePermission = $workspace === 'Employee' ? 'leave.applications.view.own'
             : ($workspace === 'Manager' || $workspace === 'Team Leader'
@@ -517,42 +547,62 @@ class WorkspaceDashboardService
 
         $meetingPermission = $workspace === 'Employee' ? 'meetings.view.own'
             : ($workspace === 'Manager' || $workspace === 'Team Leader' ? 'meetings.manage.team' : 'meetings.manage.all');
-        $meetingQuery = DB::table('meeting_participants as participants')
-            ->join('meetings', 'meetings.id', '=', 'participants.meeting_id')
-            ->join('calendar_events as events', 'events.id', '=', 'meetings.calendar_event_id')
-            ->whereBetween(DB::raw('DATE(events.starts_at_utc)'), [$from, $to])->where('events.status', '!=', 'cancelled');
-        if ($employeeId !== null) {
-            $meetingQuery->where('participants.employee_id', $employeeId);
-        } else {
-            $meetingQuery->whereIn('participants.employee_id', (clone $employees)->select('employees.id'));
-        }
-        $meetings = $this->scope->hasPermission($actor, $meetingPermission)
-            ? $this->ready((function () use ($meetingQuery): array {
-                $row = $meetingQuery
-                    ->selectRaw('COUNT(*) AS upcoming_or_recent_count, COALESCE(SUM(CASE WHEN participants.response_status = ? THEN 1 ELSE 0 END), 0) AS attended_count', ['attended'])
-                    ->first();
-
-                return [
-                    'upcoming_or_recent_count' => (int) ($row->upcoming_or_recent_count ?? 0),
-                    'attended_count' => (int) ($row->attended_count ?? 0),
-                ];
-            })(), '/api/v1/meetings') : $this->unavailable('permission_required');
-
         $performancePermission = $workspace === 'Employee' ? 'performance.view.own'
             : ($workspace === 'Manager' || $workspace === 'Team Leader' ? 'performance.review.team' : 'performance.review.all');
-        $performanceQuery = DB::table('performance_reviews')->whereBetween('created_at', [$from.' 00:00:00', $to.' 23:59:59']);
-        $performanceQuery->when($employeeId !== null, fn ($query) => $query->where('employee_id', $employeeId),
-            fn ($query) => $query->whereIn('employee_id', (clone $employees)->select('employees.id')));
-        $performance = $this->scope->hasPermission($actor, $performancePermission)
-            ? $this->ready(['review_count' => $performanceQuery->count()], '/api/v1/performance/reviews')
+        $assetPermission = $workspace === 'Employee' ? 'assets.view.own' : 'assets.view.all';
+
+        $needMeetings = $this->scope->hasPermission($actor, $meetingPermission);
+        $needPerformance = $this->scope->hasPermission($actor, $performancePermission);
+        $needAssets = $this->scope->hasPermission($actor, $assetPermission);
+
+        $depScalars = null;
+        if ($needMeetings || $needPerformance || $needAssets) {
+            $depScalarQuery = DB::query();
+            if ($needMeetings) {
+                $meetingBase = DB::table('meeting_participants as participants')
+                    ->join('meetings', 'meetings.id', '=', 'participants.meeting_id')
+                    ->join('calendar_events as events', 'events.id', '=', 'meetings.calendar_event_id')
+                    ->whereBetween(DB::raw('DATE(events.starts_at_utc)'), [$from, $to])
+                    ->where('events.status', '!=', 'cancelled')
+                    ->when($employeeId !== null, fn ($query) => $query->where('participants.employee_id', $employeeId),
+                        fn ($query) => $query->whereIn('participants.employee_id', (clone $employees)->select('employees.id')));
+                $depScalarQuery
+                    ->selectSub((clone $meetingBase)->selectRaw('COUNT(*)'), 'meetings_total')
+                    ->selectSub((clone $meetingBase)->where('participants.response_status', 'attended')->selectRaw('COUNT(*)'), 'meetings_attended');
+            }
+            if ($needPerformance) {
+                $depScalarQuery->selectSub(
+                    DB::table('performance_reviews')->whereBetween('created_at', [$from.' 00:00:00', $to.' 23:59:59'])
+                        ->when($employeeId !== null, fn ($query) => $query->where('employee_id', $employeeId),
+                            fn ($query) => $query->whereIn('employee_id', (clone $employees)->select('employees.id')))
+                        ->selectRaw('COUNT(*)'),
+                    'performance_reviews',
+                );
+            }
+            if ($needAssets) {
+                $depScalarQuery->selectSub(
+                    DB::table('asset_assignments')->whereNull('returned_on')
+                        ->when($employeeId !== null, fn ($query) => $query->where('employee_id', $employeeId),
+                            fn ($query) => $query->whereIn('employee_id', (clone $employees)->select('employees.id')))
+                        ->selectRaw('COUNT(*)'),
+                    'active_assets',
+                );
+            }
+            $depScalars = $depScalarQuery->first();
+        }
+
+        $meetings = $needMeetings
+            ? $this->ready([
+                'upcoming_or_recent_count' => (int) ($depScalars->meetings_total ?? 0),
+                'attended_count' => (int) ($depScalars->meetings_attended ?? 0),
+            ], '/api/v1/meetings') : $this->unavailable('permission_required');
+
+        $performance = $needPerformance
+            ? $this->ready(['review_count' => (int) ($depScalars->performance_reviews ?? 0)], '/api/v1/performance/reviews')
             : $this->unavailable('permission_required');
 
-        $assetPermission = $workspace === 'Employee' ? 'assets.view.own' : 'assets.view.all';
-        $assetQuery = DB::table('asset_assignments')->whereNull('returned_on');
-        $assetQuery->when($employeeId !== null, fn ($query) => $query->where('employee_id', $employeeId),
-            fn ($query) => $query->whereIn('employee_id', (clone $employees)->select('employees.id')));
-        $assets = $this->scope->hasPermission($actor, $assetPermission)
-            ? $this->ready(['active_assignment_count' => $assetQuery->count()], '/api/v1/assets')
+        $assets = $needAssets
+            ? $this->ready(['active_assignment_count' => (int) ($depScalars->active_assets ?? 0)], '/api/v1/assets')
             : $this->unavailable('permission_required');
 
         $salaryPermission = $workspace === 'Employee' ? 'salary.records.view.own'

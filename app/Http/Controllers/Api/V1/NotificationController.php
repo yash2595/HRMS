@@ -5,10 +5,11 @@ namespace App\Http\Controllers\Api\V1;
 use App\Http\Controllers\Controller;
 use App\Models\User;
 use App\Services\Employees\WorkspaceContext;
+use App\Support\FastPagination;
+use App\Support\VersionedCache;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 
@@ -28,8 +29,11 @@ class NotificationController extends Controller
         if (isset($filters['category'])) {
             $query->where('category', $filters['category']);
         }
-        $page = $query->orderByDesc('created_at')->orderByDesc('id')->paginate((int) ($filters['per_page'] ?? 20),
-            ['id', 'category', 'data', 'read_at', 'created_at']);
+        $page = FastPagination::paginate(
+            $query->orderByDesc('created_at')->orderByDesc('id'),
+            (int) ($filters['per_page'] ?? 20),
+            ['id', 'category', 'data', 'read_at', 'created_at'],
+        );
 
         return response()->json(['data' => $page->items(), 'meta' => [
             'current_page' => $page->currentPage(), 'per_page' => $page->perPage(), 'total' => $page->total(),
@@ -46,10 +50,15 @@ class NotificationController extends Controller
         abort_unless($actor instanceof User && $actor->canCompleteAuthentication(), 403);
         $workspace = app(WorkspaceContext::class)->activeWorkspace($request, $actor);
         abort_unless($workspace !== null, 403);
-        $ver = (int) Cache::get('notif_ver:'.$actor->getKey(), 1);
-        $key = 'notif_cnt:'.$actor->getKey().':'.($workspace['id'] ?? '0').':v'.$ver;
-        $unread = Cache::remember($key, app()->isProduction() ? 30 : 15,
-            fn (): int => $this->owned($request)->whereNull('read_at')->count());
+        $versionKey = 'notif_ver:'.$actor->getKey();
+        $cacheKey = 'notif_cnt:'.$actor->getKey().':'.($workspace['id'] ?? '0');
+        $hit = VersionedCache::get($versionKey, $cacheKey);
+        if ($hit['hit'] && is_int($hit['payload'])) {
+            return response()->json(['data' => ['unread' => $hit['payload']]]);
+        }
+
+        $unread = $this->owned($request)->whereNull('read_at')->count();
+        VersionedCache::put($cacheKey, $hit['version'], $unread, app()->isProduction() ? 30 : 15);
 
         return response()->json(['data' => ['unread' => $unread]]);
     }
@@ -61,7 +70,7 @@ class NotificationController extends Controller
             ->update(['read_at' => now('UTC')]);
         abort_unless($updated || $this->owned($request)->where('id', $id)->exists(), 404);
         if ($request->user() instanceof User) {
-            Cache::increment('notif_ver:'.$request->user()->getKey());
+            VersionedCache::bump('notif_ver:'.$request->user()->getKey());
         }
 
         return response()->json(['data' => ['id' => $id, 'read' => true]]);

@@ -494,7 +494,7 @@ export function App() {
   const desktopDevicesQuery = useQuery({
     queryKey: ['desktop-devices', user?.id, workspace?.id],
     queryFn: ownDesktopDevices,
-    enabled: Boolean(accessQuery.isSuccess && workspace?.permissions.includes('desktop.devices.manage-own')),
+    enabled: Boolean(user && !user.initial_setup_required && onboardingAllowed && workspace?.permissions.includes('desktop.devices.manage-own')),
     staleTime: 60_000,
   });
   const activeDesktopDevices = desktopDevicesQuery.data?.filter((device) => device.status === 'active') ?? [];
@@ -574,7 +574,9 @@ export function App() {
       navigate('/', { replace: true });
       return;
     }
-    const onboarding = await onboardingStatus();
+    const onboarding = authenticatedUser.onboarding_stage && onboardingDashboardAllowed(authenticatedUser.onboarding_stage)
+      ? { stage: authenticatedUser.onboarding_stage, review_notes: null }
+      : await onboardingStatus();
     queryClient.setQueryData(['onboarding'], onboarding);
     if (['not_required', 'approved'].includes(onboarding.stage)) {
       setDesktopHandoff(response.desktop_companion ?? null);

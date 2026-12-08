@@ -14,35 +14,69 @@ class EmployeeOfficeAssignmentResolver
     public function officeIdAt(Employee $employee, CarbonImmutable $at): ?int
     {
         $instant = $at->utc()->format('Y-m-d H:i:s.u');
-        $assignment = DB::table('employee_office_assignments')
+        $resolved = $this->resolvedOfficeQuery($employee, $instant)->first();
+
+        if ($resolved !== null && $resolved->active_office_id !== null) {
+            return (int) $resolved->active_office_id;
+        }
+
+        return ($resolved?->has_history !== null || $employee->office_id === null)
+            ? null
+            : (int) $employee->office_id;
+    }
+
+    public function officeAt(Employee $employee, CarbonImmutable $at): ?Office
+    {
+        $instant = $at->utc()->format('Y-m-d H:i:s.u');
+        $legacyOfficeId = $employee->office_id === null ? null : (int) $employee->office_id;
+        $row = DB::query()
+            ->fromSub($this->resolvedOfficeQuery($employee, $instant), 'resolved')
+            ->leftJoin('offices', function ($join) use ($legacyOfficeId): void {
+                if ($legacyOfficeId === null) {
+                    $join->on('offices.id', '=', 'resolved.active_office_id');
+                } else {
+                    $join->whereRaw(
+                        'offices.id = COALESCE(resolved.active_office_id, CASE WHEN resolved.has_history IS NOT NULL THEN NULL ELSE ? END)',
+                        [$legacyOfficeId],
+                    );
+                }
+                $join->where('offices.status', '=', 'active')->whereNull('offices.deleted_at');
+            })
+            ->select('offices.*')
+            ->first();
+
+        if ($row === null || $row->id === null) {
+            return null;
+        }
+
+        return Office::hydrate([(array) $row])->first();
+    }
+
+    private function resolvedOfficeQuery(Employee $employee, string $instant): Builder
+    {
+        $activeSub = DB::table('employee_office_assignments')
             ->where('employee_id', $employee->getKey())
             ->whereIn('status', ['active', 'scheduled'])
             ->where('effective_from_utc', '<=', $instant)
             ->where(fn (Builder $query) => $query->whereNull('effective_to_utc')->orWhere('effective_to_utc', '>', $instant))
             ->orderByDesc('effective_from_utc')
-            ->first(['office_id']);
+            ->limit(1)
+            ->select('office_id');
 
-        if ($assignment !== null) {
-            return (int) $assignment->office_id;
+        $query = DB::query()->selectSub($activeSub, 'active_office_id');
+
+        if ($employee->office_id === null) {
+            return $query->selectRaw('NULL AS has_history');
         }
 
-        $hasEffectiveHistory = DB::table('employee_office_assignments')
+        $historySub = DB::table('employee_office_assignments')
             ->where('employee_id', $employee->getKey())
             ->whereIn('status', ['active', 'scheduled'])
             ->where('effective_from_utc', '<=', $instant)
-            ->exists();
+            ->limit(1)
+            ->selectRaw('1');
 
-        return $hasEffectiveHistory || $employee->office_id === null ? null : (int) $employee->office_id;
-    }
-
-    public function officeAt(Employee $employee, CarbonImmutable $at): ?Office
-    {
-        $officeId = $this->officeIdAt($employee, $at);
-        if ($officeId === null) {
-            return null;
-        }
-
-        return Office::query()->whereKey($officeId)->where('status', 'active')->whereNull('deleted_at')->first();
+        return $query->selectSub($historySub, 'has_history');
     }
 
     /** SQL expression for correlated office scopes in reports and authorization queries. */
