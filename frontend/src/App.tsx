@@ -641,7 +641,13 @@ export function App() {
   if (!hasUserOnboardingStage && onboardingQuery.isError && (!onboardingQuery.data || (onboardingQuery.error instanceof ApiError && (onboardingQuery.error.status === 401 || onboardingQuery.error.status === 403)))) return <div className="auth-app" style={style}><AuthPanel title="Access is restricted" description="The server could not verify your onboarding status. Regular workspace data remains closed.">
     <button className="primary-button" onClick={() => void onboardingQuery.refetch()}>Retry verification</button><button className="text-button" onClick={() => void signOut()}>Sign out</button>
   </AuthPanel></div>;
-  if (!onboardingAllowed) return <div className="auth-app" style={style}><OnboardingWorkflow role={role} employeeId={user.employee?.id ?? null} /><button className="text-button" onClick={() => void signOut()}>Sign out</button></div>;
+  if (!onboardingAllowed) return <div className="auth-app onboarding-shell" style={style}>
+    <header className="onboarding-topbar">
+      <span className="onboarding-topbar-brand">EEV Workforce Portal</span>
+      <button className="secondary-button signout-button" type="button" onClick={() => void signOut()}>Sign out</button>
+    </header>
+    <OnboardingWorkflow role={role} employeeId={user.employee?.id ?? null} />
+  </div>;
 
   if (accessQuery.isError && (!accessQuery.data || (accessQuery.error instanceof ApiError && (accessQuery.error.status === 401 || accessQuery.error.status === 403)))) {
     if (accessQuery.error instanceof ApiError && accessQuery.error.code === 'employment_not_started') {
