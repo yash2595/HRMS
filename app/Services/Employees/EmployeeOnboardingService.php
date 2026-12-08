@@ -278,7 +278,12 @@ class EmployeeOnboardingService
 
         $onboarding = DB::table('employee_onboarding_records')->where('employee_id', $employeeId)
             ->orderByDesc('submission_version')->first();
-        abort_unless($onboarding !== null && $onboarding->status === 'submitted', 404);
+        // A successful review changes the live status immediately. Keep the scoped dossier
+        // readable to HR/Admin after that transition so the completed decision doesn't turn
+        // into a misleading "details unavailable" error in clients with a still-open panel.
+        abort_unless($onboarding !== null && in_array($onboarding->status, [
+            'submitted', 'approved', 'correction_required', 'rejected',
+        ], true), 404);
 
         $submissionHistory = DB::table('employee_onboarding_submission_history as history')
             ->leftJoin('users as reviewer_users', 'reviewer_users.id', '=', 'history.reviewed_by_user_id')

@@ -10,6 +10,7 @@ use App\Models\User;
 use App\Services\Employees\DocumentMalwareScanner;
 use App\Services\Employees\EmployeeDocumentService;
 use App\Services\Employees\EmployeeOnboardingService;
+use App\Services\Employees\OnboardingEducationService;
 use App\Services\Employees\OnboardingEmploymentClassificationService;
 use App\Services\Employees\OnboardingEmploymentHistoryService;
 use App\Services\Employees\OrganizationAudit;
@@ -2402,6 +2403,24 @@ class EmployeeDocumentStorageTest extends TestCase
             'employee_id' => $adminCandidate->id, 'status' => 'correction_required',
             'review_notes' => 'Please correct the current address.',
         ]);
+
+        // Reviewed submissions remain readable to authorized reviewers after the status transition.
+        DB::table('employee_onboarding_records')->where('employee_id', $adminCandidate->id)->update([
+            'status' => 'submitted', 'submitted_at_utc' => now('UTC'),
+        ]);
+        $this->partialMock(EmployeeOnboardingService::class)
+            ->shouldReceive('stage')->once()->andReturn('ready_for_review');
+        $this->mock(OnboardingEmploymentClassificationService::class)
+            ->shouldReceive('validateForReview')->once();
+        $this->mock(OnboardingEducationService::class)
+            ->shouldReceive('validateForReview')->once();
+        $this->mock(EmployeeDocumentService::class)
+            ->shouldReceive('assertRequirementsReady')->once();
+        $this->postJson('/api/v1/employees/'.$adminCandidate->id.'/onboarding/review', [
+            'decision' => 'approved',
+        ])->assertOk();
+        $this->getJson('/api/v1/employees/'.$adminCandidate->id.'/onboarding/review-details')->assertOk()
+            ->assertJsonPath('data.submission.status', 'approved');
     }
 
     public function test_onboarding_review_details_are_scoped_and_exclude_salary_and_private_storage_fields(): void
