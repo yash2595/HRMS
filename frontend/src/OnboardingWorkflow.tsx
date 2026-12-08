@@ -109,6 +109,9 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
   const [videoMuted, setVideoMuted] = useState(false);
   const [videoCurrentTime, setVideoCurrentTime] = useState(snapshot.orientation.position_seconds ?? 0);
   const videoRef = useRef<HTMLVideoElement>(null);
+  const youtubeRef = useRef<HTMLIFrameElement>(null);
+  const [ytPlaying, setYtPlaying] = useState(false);
+  const deliverProgressRef = useRef<(position: number, force?: boolean) => Promise<void>>(async () => {});
   const progressRef = useRef<{ sessionId: string | null; sequence: number; lastSent: number; lastSentMs: number; sending: boolean; pendingForcePos: number | null }>(
     { sessionId: snapshot.orientation.playback_session_id ?? null, sequence: snapshot.orientation.next_event_sequence ?? 1,
       lastSent: snapshot.orientation.position_seconds ?? 0, lastSentMs: 0, sending: false, pendingForcePos: null },
@@ -241,6 +244,76 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
       }
     }
   }
+  useEffect(() => {
+    deliverProgressRef.current = deliverVideoProgress;
+  });
+
+  useEffect(() => {
+    if (section !== 2 || snapshot.orientation.player_provider !== 'youtube' || snapshot.orientation.completed_at_utc) {
+      return;
+    }
+    const subscribeYoutube = () => {
+      try {
+        youtubeRef.current?.contentWindow?.postMessage(JSON.stringify({ event: 'listening', id: 1, channel: 'widget' }), '*');
+      } catch {
+        // Ignore cross-origin frame timing errors before load.
+      }
+    };
+    let receivedEvent = false;
+    const handshakeTimer = window.setInterval(() => {
+      if (!receivedEvent) subscribeYoutube();
+    }, 1000);
+    const onMessage = (event: MessageEvent) => {
+      if (!/^https:\/\/(www\.)?youtube(-nocookie)?\.com$/i.test(event.origin) || typeof event.data !== 'string') return;
+      let payload: { event?: string; info?: { playerState?: number; currentTime?: number } };
+      try {
+        payload = JSON.parse(event.data) as { event?: string; info?: { playerState?: number; currentTime?: number } };
+      } catch {
+        return;
+      }
+      if (!payload || !payload.info) return;
+      receivedEvent = true;
+      const { playerState, currentTime } = payload.info;
+      if (playerState === 1) {
+        setYtPlaying(true);
+        if (progressRef.current.sequence === 1) void deliverProgressRef.current(0, true);
+      } else if (playerState === 2 || playerState === 0) {
+        setYtPlaying(false);
+        if (playerState === 0) {
+          const endPos = snapshot.orientation.duration_seconds ?? 0;
+          if (endPos > 0) {
+            setVideoCurrentTime(endPos);
+            void deliverProgressRef.current(endPos, true);
+          }
+        }
+      }
+      if (typeof currentTime === 'number' && Number.isFinite(currentTime)) {
+        const duration = snapshot.orientation.duration_seconds ?? currentTime;
+        const clamped = Math.min(duration, Math.max(0, currentTime));
+        setVideoCurrentTime((prev) => Math.max(prev, clamped));
+        void deliverProgressRef.current(clamped);
+      }
+    };
+    window.addEventListener('message', onMessage);
+    subscribeYoutube();
+    return () => {
+      window.clearInterval(handshakeTimer);
+      window.removeEventListener('message', onMessage);
+    };
+  }, [section, snapshot.orientation.player_provider, snapshot.orientation.completed_at_utc, snapshot.orientation.duration_seconds]);
+
+  useEffect(() => {
+    if (!ytPlaying || section !== 2 || snapshot.orientation.player_provider !== 'youtube' || snapshot.orientation.completed_at_utc) return;
+    const duration = snapshot.orientation.duration_seconds ?? 0;
+    const timer = window.setInterval(() => {
+      setVideoCurrentTime((prev) => {
+        const next = duration > 0 ? Math.min(duration, prev + 1) : prev + 1;
+        void deliverProgressRef.current(next);
+        return next;
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [ytPlaying, section, snapshot.orientation.player_provider, snapshot.orientation.completed_at_utc, snapshot.orientation.duration_seconds]);
 
   async function loadOrientationVideo(orientation: Orientation) {
     setVideoError('');
@@ -328,8 +401,14 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
           <p className="success-notice">Orientation video completed at {formatTimestamp(snapshot.orientation.completed_at_utc)}. All onboarding details are now unlocked.</p>
           <button type="button" className="primary-button" onClick={() => setSection(3)}>Continue to Profile &amp; Onboarding Details</button>
         </> : snapshot.orientation.player_provider === 'youtube' && snapshot.orientation.content_url ? <>
-          <iframe title="HR Orientation Video" src={snapshot.orientation.content_url} allow="autoplay; encrypted-media" style={{ width: '100%', height: 400, border: 0, borderRadius: 12 }} />
-          <p className="status">Note: HR should upload an MP4/WebM file on Policies for server-verified non-skippable progress tracking.</p>
+          <iframe ref={youtubeRef} title="HR Orientation Video" src={snapshot.orientation.content_url} allow="autoplay; encrypted-media" style={{ width: '100%', height: 420, border: 0, borderRadius: 12 }}
+            onLoad={() => {
+              try {
+                youtubeRef.current?.contentWindow?.postMessage(JSON.stringify({ event: 'listening', id: 1, channel: 'widget' }), '*');
+              } catch {
+                // Ignore cross-origin frame timing errors.
+              }
+            }} />
         </> : <>
           {!videoUrl ? <button type="button" className="primary-button" disabled={busy} onClick={() => void loadOrientationVideo(snapshot.orientation)}>Load orientation video</button> : <div style={{ display: 'grid', gap: 10 }}>
             <video ref={videoRef} className="orientation-video" src={videoUrl} playsInline preload="metadata" disablePictureInPicture
