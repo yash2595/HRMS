@@ -565,15 +565,16 @@ export function App() {
     const onboarding = await onboardingStatus();
     queryClient.setQueryData(['onboarding'], onboarding);
     if (['not_required', 'approved'].includes(onboarding.stage)) {
-      let handoff = response.desktop_companion ?? null;
-      if (!handoff) {
-        try { handoff = await issueDesktopHandoff(); }
-        catch (failure) {
-          if (failure instanceof ApiError && failure.status === 401) throw failure;
-          handoff = { status: 'unavailable' };
-        }
+      setDesktopHandoff(response.desktop_companion ?? null);
+      if (!response.desktop_companion) {
+        void issueDesktopHandoff()
+          .then((handoff) => {
+            if (queryClient.getQueryData<CurrentUser>(['me'])?.id === authenticatedUser.id) setDesktopHandoff(handoff);
+          })
+          .catch(() => {
+            if (queryClient.getQueryData<CurrentUser>(['me'])?.id === authenticatedUser.id) setDesktopHandoff({ status: 'unavailable' });
+          });
       }
-      setDesktopHandoff(handoff);
     } else {
       setDesktopHandoff(null);
     }
