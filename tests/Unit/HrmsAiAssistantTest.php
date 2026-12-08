@@ -134,7 +134,8 @@ class HrmsAiAssistantTest extends TestCase
                 'id' => 17, 'title' => 'Leave policy', 'version' => '2.0', 'policy_type' => 'leave',
                 'sha256' => hash('sha256', $policyBytes),
             ]]]);
-            $policies->expects($this->once())->method('content')->with($this->isInstanceOf(User::class), 17)->willReturn($content);
+            $policies->expects($this->once())->method('contentBytes')
+                ->with($this->isInstanceOf(User::class), 17, $this->anything())->willReturn($policyBytes);
             $pdf = $this->createMock(PrivatePdfTextExtractor::class);
             $pdf->expects($this->once())->method('extract')->with($policyBytes)->willReturn('Current leave policy excerpt.');
             $ollama = $this->createMock(LocalOllamaClient::class);

@@ -51,6 +51,38 @@ class DesktopSessionHandoffService
         return $hasPairedDevice ? $this->issue($actor, $request) : null;
     }
 
+    public function hasLiveDesktopBoundToBrowserSession(User $actor, Request $request): bool
+    {
+        if (! $request->hasSession()) {
+            return false;
+        }
+
+        $employee = Employee::query()->where('user_id', $actor->getKey())
+            ->where('status', 'active')->whereNull('archived_at')->whereNull('employment_ended_at')
+            ->first(['id']);
+        if ($employee === null) {
+            return false;
+        }
+
+        $accessSessionId = $this->accessSessions->activeSessionIdForEmployee((int) $employee->getKey(), $request);
+        if ($accessSessionId === null) {
+            return false;
+        }
+
+        $now = CarbonImmutable::now('UTC');
+        $heartbeatCutoff = $now->subSeconds(max(30, (int) config('desktop.system_work_required_heartbeat_max_age_seconds', 90)));
+        $devices = DesktopDevice::query()
+            ->where('employee_id', $employee->getKey())
+            ->where('status', 'active')
+            ->whereNotNull('access_token_id')
+            ->where('credential_expires_at_utc', '>', $now->format('Y-m-d H:i:s.u'))
+            ->where('last_heartbeat_at_utc', '>=', $heartbeatCutoff->format('Y-m-d H:i:s.u'))
+            ->get(['id', 'employee_id']);
+
+        return $devices->contains(fn (DesktopDevice $device): bool =>
+            $this->activeSystemAccessSessionId($device, $actor, $now, $request) === $accessSessionId);
+    }
+
     /** @return array<string, mixed> */
     public function issue(User $actor, Request $request, ?int $deviceId = null): array
     {
@@ -347,13 +379,14 @@ class DesktopSessionHandoffService
         return $joiningDate === null || $joiningDate <= $businessDate;
     }
 
-    public function activeSystemAccessSessionId(DesktopDevice $device, User $actor, CarbonImmutable $now): ?int
+    public function activeSystemAccessSessionId(DesktopDevice $device, User $actor, CarbonImmutable $now, ?Request $request = null): ?int
     {
+        $request ??= request();
         $binding = Cache::store('database')->get($this->activeSessionKey((int) $device->getKey()));
         if (! is_array($binding)
             || (int) ($binding['employee_id'] ?? 0) !== (int) $device->employee_id
             || (int) ($binding['user_id'] ?? 0) !== (int) $actor->getKey()
-            || (int) ($binding['workspace_role_id'] ?? 0) !== (int) request()->attributes->get('workspace.role_id', 0)) {
+            || (int) ($binding['workspace_role_id'] ?? 0) !== (int) $request->attributes->get('workspace.role_id', 0)) {
             return null;
         }
         $sessionId = (int) ($binding['system_access_session_id'] ?? 0);

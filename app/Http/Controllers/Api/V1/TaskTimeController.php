@@ -125,7 +125,7 @@ class TaskTimeController extends Controller
         $device = $request->attributes->get('desktop.device');
         if ($device instanceof DesktopDevice) {
             $accessSessionId = app(DesktopSessionHandoffService::class)
-                ->activeSystemAccessSessionId($device, $actor, $now);
+                ->activeSystemAccessSessionId($device, $actor, $now, $request);
             abort_if($accessSessionId === null, 401, 'The desktop authorization session is no longer active.');
 
             return [

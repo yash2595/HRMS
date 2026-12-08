@@ -9,10 +9,12 @@ use App\Models\AttendanceWorkModeInterval;
 use App\Models\DesktopActivityInterval;
 use App\Models\Employee;
 use App\Models\User;
+use App\Services\Desktop\DesktopSessionHandoffService;
 use App\Services\Employees\EmployeeScopedAuthorization;
 use App\Services\Employees\OrganizationAudit;
 use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
@@ -27,7 +29,16 @@ class WorkModeService
         private readonly OrganizationAudit $audit,
         private readonly WorkModeSummaryCalculator $summaryCalculator,
         private readonly AttendanceScheduleContextResolver $scheduleContext,
+        private readonly DesktopSessionHandoffService $desktopHandoffs,
     ) {}
+
+    public function assertSystemWorkCanStart(User $actor, Request $request): void
+    {
+        $this->attendance->ownEmployee($actor, 'attendance.sessions.manage-own');
+        if (! $this->desktopHandoffs->hasLiveDesktopBoundToBrowserSession($actor, $request)) {
+            throw new ConflictHttpException('Connect EEV Workforce Desktop to this browser before starting System Work. The desktop must send a recent heartbeat.');
+        }
+    }
 
     /** @param array{mode: string, non_system_category?: string|null, description?: string|null} $data */
     public function switch(User $actor, int $sessionId, array $data): AttendanceWorkModeInterval
