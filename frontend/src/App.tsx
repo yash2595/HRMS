@@ -23,7 +23,9 @@ import { canSwitchWorkspace, roleFromWorkspace, type Role } from './workspace';
 type NavItem = { label: string; path: string; icon: PortalIconName; endpoint?: string; group?: string };
 
 const DESKTOP_PAIRED_ON_THIS_BROWSER = 'eev.desktop.companion.paired.v1';
+const DESKTOP_INSTALLER_REQUESTED_ON_THIS_BROWSER = 'eev.desktop.installer.requested.v1';
 const DEFAULT_DESKTOP_DOWNLOAD_URL = 'https://github.com/yash2595/HRMS/releases/download/desktop-review-v0.1.2/EEV-Workforce-Setup-LOCAL-REVIEW-UNSIGNED.exe';
+const desktopDownloadUrl = safeDesktopDownloadUrl(import.meta.env.VITE_EEV_DESKTOP_DOWNLOAD_URL || DEFAULT_DESKTOP_DOWNLOAD_URL);
 
 function isDesktopPairedOnThisBrowser(): boolean {
   try { return window.localStorage.getItem(DESKTOP_PAIRED_ON_THIS_BROWSER) === '1'; }
@@ -33,6 +35,37 @@ function isDesktopPairedOnThisBrowser(): boolean {
 function rememberDesktopPairedOnThisBrowser(): void {
   try { window.localStorage.setItem(DESKTOP_PAIRED_ON_THIS_BROWSER, '1'); }
   catch { /* Pairing still succeeds when browser storage is unavailable. */ }
+}
+
+function hasDesktopInstallerBeenRequested(): boolean {
+  try { return window.localStorage.getItem(DESKTOP_INSTALLER_REQUESTED_ON_THIS_BROWSER) === '1'; }
+  catch { return false; }
+}
+
+function rememberDesktopInstallerRequested(): void {
+  try { window.localStorage.setItem(DESKTOP_INSTALLER_REQUESTED_ON_THIS_BROWSER, '1'); }
+  catch { /* The explicit link remains available when browser storage is unavailable. */ }
+}
+
+function requestFirstDesktopInstallerDownload(): void {
+  if (!desktopDownloadUrl || isDesktopPairedOnThisBrowser() || hasDesktopInstallerBeenRequested()) return;
+  rememberDesktopInstallerRequested();
+  const link = document.createElement('a');
+  link.href = desktopDownloadUrl;
+  link.download = 'EEV-Workforce-Setup-LOCAL-REVIEW-UNSIGNED.exe';
+  link.rel = 'noopener';
+  link.style.display = 'none';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+
+function DesktopInstallerFallback({ description = 'Download EEV Workforce Desktop for secure, server-authorized System Work.' }: { description?: string }) {
+  if (!desktopDownloadUrl || isDesktopPairedOnThisBrowser()) return null;
+  return <section className="desktop-handoff" aria-label="EEV Desktop installer">
+    <div><strong>EEV Workforce Desktop</strong><p>{description}</p></div>
+    <a className="desktop-launch" href={desktopDownloadUrl} onClick={rememberDesktopInstallerRequested}>Download for Windows</a>
+  </section>;
 }
 
 const navigation: Record<Role, NavItem[]> = {
@@ -328,9 +361,9 @@ function PasswordRecovery({ reset = false }: { reset?: boolean }) {
 
 function PublicAuthentication({ onAuthenticated, expiredMessage, shutdownUrl }: { onAuthenticated: (response: AuthenticationResponse) => Promise<void>; expiredMessage?: string; shutdownUrl?: string | null }) {
   const [desktopPairedHere] = useState(isDesktopPairedOnThisBrowser);
-  const desktopDownloadUrl = safeDesktopDownloadUrl(import.meta.env.VITE_EEV_DESKTOP_DOWNLOAD_URL || DEFAULT_DESKTOP_DOWNLOAD_URL);
-  return <>{!desktopPairedHere && <div className="public-desktop-download">{desktopDownloadUrl
-    ? <a href={desktopDownloadUrl}>Download EEV Workforce for Windows</a>
+  const [installerRequested] = useState(hasDesktopInstallerBeenRequested);
+  return <>{!desktopPairedHere && !installerRequested && <div className="public-desktop-download">{desktopDownloadUrl
+    ? <a href={desktopDownloadUrl} onClick={rememberDesktopInstallerRequested}>Download EEV Workforce for Windows</a>
     : <small>Desktop installer is not published yet. Contact your administrator.</small>}</div>}<Routes>
     <Route path="/activate-invitation" element={<InvitationActivation />} />
     <Route path="/forgot-password" element={<PasswordRecovery />} />
@@ -352,7 +385,7 @@ function WorkspaceSelection({ user, onSelect, busy }: { user: CurrentUser; onSel
   </AuthPanel>;
 }
 
-function DesktopHandoffNotice({ handoff, onRefresh, onHandoffReady, refreshing, canPair }: { handoff: DesktopHandoff | null; onRefresh: (deviceId?: number) => void; onHandoffReady: (handoff: DesktopHandoff) => void; refreshing: boolean; canPair: boolean }) {
+function DesktopHandoffNotice({ handoff, onRefresh, onHandoffReady, refreshing, canPair, desktopHeartbeatFresh }: { handoff: DesktopHandoff | null; onRefresh: (deviceId?: number) => void; onHandoffReady: (handoff: DesktopHandoff) => void; refreshing: boolean; canPair: boolean; desktopHeartbeatFresh: boolean }) {
   const [deviceId, setDeviceId] = useState('');
   const [enrollment, setEnrollment] = useState<{ clientDeviceUuid: string; expiresAt: number; launchUrl: string } | null>(null);
   const [pairingMessage, setPairingMessage] = useState('');
@@ -366,7 +399,6 @@ function DesktopHandoffNotice({ handoff, onRefresh, onHandoffReady, refreshing, 
     const timer = window.setInterval(() => setHandoffClock(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [handoff]);
-  const desktopDownloadUrl = safeDesktopDownloadUrl(import.meta.env.VITE_EEV_DESKTOP_DOWNLOAD_URL || DEFAULT_DESKTOP_DOWNLOAD_URL);
   const copyLink = async (value: string, label: string) => {
     try {
       await navigator.clipboard.writeText(value);
@@ -443,8 +475,8 @@ function DesktopHandoffNotice({ handoff, onRefresh, onHandoffReady, refreshing, 
     {enrollment && <div className="desktop-actions"><a className="desktop-launch" href={enrollment.launchUrl}>Pair this desktop</a><button type="button" onClick={() => void copyLink(enrollment.launchUrl, 'Pairing link')}>Copy pairing link</button><small>The one-time pairing link expires shortly. No code is saved in browser storage.</small></div>}
     {pairingMessage && <p role="status">{pairingMessage}</p>}
     {pairingError && <p className="inline-error" role="alert">{pairingError}</p>}
-    {handoff.status === 'not_paired' && !desktopPairedHere && desktopDownloadUrl && <a className="desktop-launch" href={desktopDownloadUrl}>Download EEV Workforce desktop installer</a>}
-    {handoff.status === 'not_paired' && !desktopPairedHere && !desktopDownloadUrl && <small>The desktop installer has not been published to this portal yet.</small>}
+    {(!desktopHeartbeatFresh || (handoff.status === 'not_paired' && !desktopPairedHere)) && desktopDownloadUrl && <a className="desktop-launch" href={desktopDownloadUrl} onClick={rememberDesktopInstallerRequested}>Download EEV Workforce desktop installer</a>}
+    {handoff.status === 'not_paired' && !desktopDownloadUrl && <small>The desktop installer has not been published to this portal yet.</small>}
     {handoff.status === 'device_selection_required' && <div className="desktop-actions">
       <select aria-label="Paired desktop device" value={deviceId} onChange={(event) => setDeviceId(event.target.value)}>
         <option value="">Select device</option>{handoff.devices?.map((device) => <option value={device.id} key={device.id}>{device.name}</option>)}
@@ -503,8 +535,8 @@ export function App() {
     }
   }, [user, role, onboardingAllowed, queryClient]);
   const desktopPresenceQuery = useQuery({
-    queryKey: ['employee-dashboard-desktop-presence'],
-    queryFn: () => api<{ data?: { connection_state?: string; work_state?: string; today_productivity_percent?: number | null }[] }>('/api/v1/desktop/presence?per_page=5'),
+    queryKey: ['topbar-desktop-presence', user?.id, workspace?.id],
+    queryFn: () => api<{ data?: { connection_state?: string; work_state?: string; last_heartbeat_at_utc?: string | null; today_productivity_percent?: number | null }[] }>('/api/v1/desktop/presence?per_page=5'),
     enabled: Boolean(user && !user.initial_setup_required && role === 'Employee' && onboardingAllowed),
     refetchInterval: (q) => (q.state.error instanceof ApiError && q.state.error.status === 426 ? false : 60_000),
     refetchIntervalInBackground: false,
@@ -590,6 +622,7 @@ export function App() {
     queryClient.clear(); setAuthNotice(''); setDesktopShutdownUrl(null); setSwitchError(''); setLogoutError('');
     const authenticatedUser = await currentUser();
     queryClient.setQueryData(['me'], authenticatedUser);
+    if (roleFromWorkspace(authenticatedUser.active_workspace) === 'Employee') requestFirstDesktopInstallerDownload();
     if (authenticatedUser.initial_setup_required) {
       setDesktopHandoff(null);
       navigate('/', { replace: true });
@@ -644,10 +677,10 @@ export function App() {
   }
   if (!user) return <div className="app-loading" style={style}><p role="alert">No authenticated user was returned.</p></div>;
 
-  if (user.initial_setup_required) return <Suspense fallback={<div className="app-loading" style={style}>Loading secure organization setup…</div>}>
+  if (user.initial_setup_required) return <div className="auth-app" style={style}><DesktopInstallerFallback description="Your account is signed in. Download the desktop companion now; activity tracking remains unavailable until your account and device are authorized." /><Suspense fallback={<div className="app-loading" style={style}>Loading secure organization setup…</div>}>
     <InitialOrganizationSetup employee={{ id: user.employee?.id ?? 0, name: user.name }} onSetupComplete={() => window.location.replace('/')} />
     <button className="signout-button" type="button" onClick={() => void signOut()}>Sign out</button>
-  </Suspense>;
+  </Suspense></div>;
 
   if (!role) return <div className="auth-app" style={style}><WorkspaceSelection user={user} busy={changeWorkspace.isPending} onSelect={(id) => changeWorkspace.mutate(id)} />
     {switchError && <p className="form-error" role="alert">{switchError}</p>}<button className="text-button" onClick={() => void signOut()}>Sign out</button></div>;
@@ -657,6 +690,7 @@ export function App() {
     <button className="primary-button" onClick={() => void onboardingQuery.refetch()}>Retry verification</button><button className="text-button" onClick={() => void signOut()}>Sign out</button>
   </AuthPanel></div>;
   if (!onboardingAllowed) return <div className="auth-app onboarding-shell" style={style}>
+    <DesktopInstallerFallback description="Download EEV Workforce Desktop. System Work becomes available only after onboarding is approved and the desktop is securely paired." />
     <header className="onboarding-topbar">
       <span className="onboarding-topbar-brand">EEV Workforce Portal</span>
       <button className="secondary-button signout-button" type="button" onClick={() => void signOut()}>Sign out</button>
@@ -685,6 +719,8 @@ export function App() {
     : [];
   const livePresenceDevice = desktopPresenceQuery.data?.data?.[0];
   const desktopOnline = livePresenceDevice?.connection_state === 'online';
+  const desktopHeartbeatAt = Date.parse(livePresenceDevice?.last_heartbeat_at_utc ?? '');
+  const desktopHeartbeatFresh = desktopOnline && Number.isFinite(desktopHeartbeatAt) && Date.now() - desktopHeartbeatAt <= 90_000;
   const desktopStatusLabel = desktopOnline
     ? (livePresenceDevice?.work_state === 'system_active'
       ? `Online · Active${livePresenceDevice.today_productivity_percent != null ? ` (${livePresenceDevice.today_productivity_percent}% input)` : ''}`
@@ -866,8 +902,8 @@ export function App() {
         </div>
       </header>
       {(switchError || logoutError) && <p className="inline-error" role="alert">{switchError || logoutError}</p>}
-      <main className="content-panel pn">
-        <DesktopHandoffNotice handoff={desktopHandoff ?? restoredDesktopHandoff} refreshing={refreshDesktop.isPending || desktopDevicesQuery.isFetching} onRefresh={(id) => refreshDesktop.mutate(id)} onHandoffReady={setDesktopHandoff} canPair={workspace!.permissions.includes('desktop.devices.manage-own')} />
+      <main className="content-panel">
+        <DesktopHandoffNotice handoff={desktopHandoff ?? restoredDesktopHandoff} refreshing={refreshDesktop.isPending || desktopDevicesQuery.isFetching} onRefresh={(id) => refreshDesktop.mutate(id)} onHandoffReady={setDesktopHandoff} canPair={workspace!.permissions.includes('desktop.devices.manage-own')} desktopHeartbeatFresh={desktopHeartbeatFresh} />
         <Suspense fallback={<p role="status" className="status">Loading workspace page…</p>}>
           <Routes><Route path="/onboarding" element={role === 'HR' ? <RoleWorkspacePage role={role} item={{ label: 'Onboarding review', path: '/onboarding' }} /> : <OnboardingWorkflow role={role} employeeId={user.employee?.id ?? null} />} />
             <Route path="/" element={<Dashboard user={user} role={role} unread={accessQuery.data?.data.unread} />} />

@@ -653,9 +653,9 @@ class AttendanceFoundationTest extends TestCase
             ->where('table_schema', $settings['database'])
             ->where('table_type', 'BASE TABLE')
             ->count();
-        $this->assertSame(136, $tableCount);
+        $this->assertSame(137, $tableCount);
         $migrationCount = $this->testConnection->table('migrations')->count();
-        $this->assertSame(70, $migrationCount);
+        $this->assertSame(73, $migrationCount);
 
         $grants = $this->testConnection->select('SHOW GRANTS');
         $grantText = implode("\n", array_map(static fn (object $grant): string => (string) array_values((array) $grant)[0], $grants));
@@ -3793,6 +3793,77 @@ class AttendanceFoundationTest extends TestCase
                     proc_close($process);
                 }
             }
+        }
+    }
+
+    public function test_system_work_requires_a_recent_desktop_heartbeat_bound_to_the_current_browser_session(): void
+    {
+        $now = CarbonImmutable::parse('2026-12-08 08:00:00', 'UTC');
+        CarbonImmutable::setTestNow($now);
+        try {
+            $context = $this->createContext();
+            $context['user']->forceFill([
+                'email_verified_at' => $now,
+                'password_changed_at' => $now,
+            ])->save();
+            $this->grantWorkspace($context['user'], ['attendance.sessions.manage-own', 'desktop.devices.manage-own']);
+            $role = $context['user']->roles()->where('roles.name', 'Employee')->where('roles.guard_name', 'web')->firstOrFail();
+
+            $browserRequest = $this->newBrowserSessionRequest();
+            $browserRequest->attributes->set('workspace.user_id', (int) $context['user']->getKey());
+            $browserRequest->attributes->set('workspace.role_id', (int) $role->getKey());
+            $browserRequest->attributes->set('workspace.role_name', (string) $role->name);
+            $browserRequest->attributes->set('workspace.invalidated', false);
+            $browserRequest->attributes->set('workspace.assigned.'.(int) $context['user']->getKey().'.'.(int) $role->getKey(), true);
+            $this->app->instance('request', $browserRequest);
+
+            $accessSessions = app(SystemAccessSessionService::class);
+            $accessSessions->recordLogin($context['user'], $browserRequest, null);
+            $this->persistSessionRecordForTest((int) $context['user']->getKey(), $browserRequest->session()->getId());
+            $modes = app(WorkModeService::class);
+            $this->assertThrowsConflict(fn () => $modes->assertSystemWorkCanStart($context['user'], $browserRequest));
+
+            $desktop = app(DesktopDeviceService::class);
+            $deviceUuid = (string) Str::uuid();
+            $enrollment = $desktop->createEnrollment($context['user'], [
+                'client_device_uuid' => $deviceUuid,
+                'device_name' => 'Heartbeat guard regression test',
+                'platform' => 'windows',
+                'app_version' => 'test',
+            ]);
+            $credential = $desktop->consumeEnrollment($enrollment['pairing_code'], $deviceUuid);
+            $tokenParts = explode('|', $credential['access_token'], 2);
+            $this->assertCount(2, $tokenParts);
+            $deviceId = (int) $credential['device_id'];
+            $device = DesktopDevice::query()->findOrFail($deviceId);
+            $handoffs = app(DesktopSessionHandoffService::class);
+            $issued = $handoffs->issue($context['user'], $browserRequest, $deviceId);
+            parse_str((string) parse_url($issued['launch_url'], PHP_URL_QUERY), $query);
+            $bound = $handoffs->consume($context['user'], $device, ['handoff_code' => (string) ($query['handoff'] ?? '')], (int) $tokenParts[0]);
+            $this->assertSame('launch_ready', $issued['status']);
+            $this->assertThrowsConflict(fn () => $modes->assertSystemWorkCanStart($context['user'], $browserRequest));
+
+            $desktop->heartbeat($context['user'], $device, [
+                'activity_state' => 'system_idle',
+                'client_time_utc' => $now->format('Y-m-d\\TH:i:s.u\\Z'),
+                'system_access_session_id' => (int) $bound['system_access_session_id'],
+            ], (int) $tokenParts[0]);
+            $this->assertTrue($handoffs->hasLiveDesktopBoundToBrowserSession($context['user'], $browserRequest));
+            $modes->assertSystemWorkCanStart($context['user'], $browserRequest);
+
+            $otherSession = $this->app['session']->driver();
+            $otherSession->setId((string) Str::uuid());
+            $otherSession->start();
+            $otherBrowserRequest = Request::create('https://localhost/api/v1/attendance/work-mode-guard-test', 'POST');
+            $otherBrowserRequest->setLaravelSession($otherSession);
+            $otherBrowserRequest->attributes->set('workspace.role_id', (int) $role->getKey());
+            $this->assertFalse($handoffs->hasLiveDesktopBoundToBrowserSession($context['user'], $otherBrowserRequest));
+
+            $device->forceFill(['last_heartbeat_at_utc' => $now->subSeconds(91)->format('Y-m-d H:i:s.u')])->save();
+            $this->assertFalse($handoffs->hasLiveDesktopBoundToBrowserSession($context['user'], $browserRequest));
+            $this->assertThrowsConflict(fn () => $modes->assertSystemWorkCanStart($context['user'], $browserRequest));
+        } finally {
+            CarbonImmutable::setTestNow();
         }
     }
 

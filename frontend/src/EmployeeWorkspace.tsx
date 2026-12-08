@@ -275,7 +275,6 @@ export function EmployeeWorkspaceDashboard({ name = 'Employee', unread = 0, offi
 
   const workModeMutation = useMutation({
     mutationFn: async (nextMode: 'SYSTEM_WORK' | 'NON_SYSTEM_WORK') => {
-      setActivityMode(nextMode);
       if (!activeSession) return null;
       return api(`/api/v1/attendance/work-sessions/${activeSession.id}/work-mode`, {
         method: 'POST',
@@ -286,6 +285,7 @@ export function EmployeeWorkspaceDashboard({ name = 'Employee', unread = 0, offi
       });
     },
     onSuccess: async (res, nextMode) => {
+      setActivityMode(nextMode);
       if (res) {
         setActionNotice({ text: `Work activity mode switched to ${nextMode === 'SYSTEM_WORK' ? 'System Work' : 'Non-System Work'}.` });
         await refreshAll();
@@ -655,8 +655,9 @@ export function EmployeeWorkspaceDashboard({ name = 'Employee', unread = 0, offi
                 {liveProductivityPct !== null ? <span style={{ color: '#5ee0a0', fontWeight: 700 }}> · {liveProductivityPct}% active input</span> : null}
               </div>
             ) : activityMode === 'SYSTEM_WORK'
-              ? 'System Work captures desktop companion keyboard/mouse activity during your active portal session.'
+              ? 'System Work requires the paired EEV Desktop Companion to be open and sending a recent heartbeat. The server rejects new System Work if the app is closed, deleted, or disconnected.'
               : 'Non-System Work records verified offline/meeting intervals for reconciliation.'}
+            <small style={{ display: 'block', marginTop: 6 }}>System Work starts only when the server confirms this browser session is securely paired to an active desktop companion.</small>
           </div>
         </section>
       </div>

@@ -1061,6 +1061,12 @@ class EmployeeFoundationTest extends TestCase
             config([
                 'app.invitation_url' => 'https://portal.example.test/activate',
                 'mail.default' => 'smtp',
+                'mail.mailers.smtp.transport' => 'smtp',
+                'mail.mailers.smtp.host' => 'smtp.example.test',
+                'mail.mailers.smtp.port' => 465,
+                'mail.mailers.smtp.username' => 'connect@example.test',
+                'mail.mailers.smtp.password' => 'test-mailbox-password',
+                'mail.from.address' => 'connect@example.test',
             ]);
             Mail::fake();
             $authenticatedManager = $manager->user->fresh();
@@ -1129,7 +1135,7 @@ class EmployeeFoundationTest extends TestCase
         $tableCount = $this->testConnection->selectOne(
             "SELECT COUNT(*) AS table_count FROM information_schema.tables WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE'",
         );
-        $this->assertSame(136, (int) $tableCount->table_count);
+        $this->assertSame(137, (int) $tableCount->table_count);
         $organization = $this->createOrganization();
         $manager = $this->createEmployee($organization['designation'], $organization['office']);
         $directReport = $this->createEmployee($organization['designation'], $organization['office']);
@@ -1217,12 +1223,23 @@ class EmployeeFoundationTest extends TestCase
 
     public function test_invitation_api_fails_closed_without_trusted_delivery_contract(): void
     {
+        $this->seed(DatabaseSeeder::class);
         $organization = $this->createOrganization();
         $employee = $this->createEmployee($organization['designation'], $organization['office']);
+        $issuerEmployee = $this->createEmployee($organization['designation'], $organization['office']);
+        $issuer = $issuerEmployee->user()->firstOrFail();
+        $issuer->forceFill([
+            'account_status' => 'active',
+            'email_verified_at' => CarbonImmutable::now('UTC'),
+            'must_change_password' => false,
+        ])->save();
+        $issuer->assignRole(Role::findByName('Admin', 'web'));
+        $this->selectWorkspaceForTest($issuer->fresh(), 'Admin');
+
         $request = Request::create('/api/v1/employee-invitations', 'POST', [
             'employee_id' => $employee->id,
         ]);
-        $request->setUserResolver(static fn (): User => new User);
+        $request->setUserResolver(fn (): User => $issuer->fresh());
         config(['app.invitation_url' => null, 'mail.default' => 'array']);
 
         try {

@@ -33,7 +33,11 @@ class WorkModeController extends Controller
             'ended_at_utc' => ['prohibited'],
             'employee_id' => ['prohibited'],
         ]);
-        $interval = $modes->switch($this->actor($request), (int) $session, $data);
+        $actor = $this->actor($request);
+        if ($data['mode'] === 'SYSTEM_WORK') {
+            $modes->assertSystemWorkCanStart($actor, $request);
+        }
+        $interval = $modes->switch($actor, (int) $session, $data);
 
         return response()->json(['data' => $this->payload($interval)], 201);
     }
