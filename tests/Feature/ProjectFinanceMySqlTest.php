@@ -79,7 +79,7 @@ class ProjectFinanceMySqlTest extends TestCase
         $grants = implode(' ', array_map(static fn (object $grant): string => (string) array_values((array) $grant)[0], $db->select('SHOW GRANTS')));
         self::assertStringContainsString('SELECT, INSERT, UPDATE, DELETE ON `eev_workforce_test`.*', $grants);
         self::assertDoesNotMatchRegularExpression('/\b(CREATE|ALTER|DROP|GRANT OPTION)\b/i', $grants);
-        self::assertSame(135, (int) $db->scalar("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE'"));
+        self::assertSame(136, (int) $db->scalar("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE'"));
         self::assertSame(1, (int) $db->table('migrations')->where('migration', '2026_12_03_050635_add_traceability_to_project_finance')->count());
         self::assertTrue($db->getSchemaBuilder()->hasTable('project_expense_documents'));
     }

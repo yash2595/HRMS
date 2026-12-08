@@ -570,20 +570,168 @@ function NotificationActions({ notifications, onChanged }: { notifications: unkn
   return <section className="glass-card employee-action-form"><h2>Mark notification read</h2><label>Notification<select required value={id} onChange={(e) => setId(e.target.value)}><option value="">Choose a notification</option>{options.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label><button disabled={!id || mutation.isPending} onClick={() => mutation.mutate()}>{mutation.isPending ? 'Saving…' : 'Mark read'}</button>{notice && <p role="status">{notice}</p>}</section>;
 }
 
+export type MfaStatusResponse = {
+  enabled: boolean;
+  confirmed_at: string | null;
+  recovery_codes_remaining: number;
+};
+
+export type MfaEnrollmentResponse = {
+  enabled: false;
+  confirmed: false;
+  secret: string;
+  qr_code_svg: string;
+  message: string;
+};
+
+export function mfaEnrollmentResult(value: unknown): { secret: string; qrCodeSvg: string } | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const response = value as Record<string, unknown>;
+  return typeof response.secret === 'string' && response.secret.length > 0
+    && typeof response.qr_code_svg === 'string' && response.qr_code_svg.startsWith('<svg')
+    ? { secret: response.secret, qrCodeSvg: response.qr_code_svg }
+    : null;
+}
+
+export function mfaEnrollmentRequestBody(currentPassword: string): string {
+  return JSON.stringify({ current_password: currentPassword });
+}
+
+export function mfaConfirmationRequestBody(currentPassword: string, code: string): string {
+  return JSON.stringify({ current_password: currentPassword, code });
+}
+
+export function mfaProofPayload(currentPassword: string, proof: string): { current_password: string; code: string } | { current_password: string; recovery_code: string } | null {
+  const value = proof.trim();
+  if (!currentPassword || !value) return null;
+  return /^\d{6}$/.test(value)
+    ? { current_password: currentPassword, code: value }
+    : { current_password: currentPassword, recovery_code: value };
+}
+
+export function mfaStatusSummary(value: MfaStatusResponse): string {
+  if (!value || typeof value.enabled !== 'boolean') return 'MFA status unavailable.';
+  if (!value.enabled) return 'Not enabled';
+  const count = Number.isSafeInteger(value.recovery_codes_remaining) && value.recovery_codes_remaining >= 0
+    ? value.recovery_codes_remaining
+    : 0;
+  return `Enabled · ${count} recovery code${count === 1 ? '' : 's'} remaining`;
+}
+
 function MfaControls() {
-  const query=useQuery({queryKey:['employee-mfa'],queryFn:()=>api<{data?:unknown}>('/api/v1/me/mfa')});
-  const [proof,setProof]=useState('');const [notice,setNotice]=useState('');const [secret,setSecret]=useState('');
-  const begin=useMutation({mutationFn:()=>api<{data?:{secret?:string}}>('/api/v1/me/mfa/enrollment',{method:'POST',body:'{}'}),onSuccess:(r)=>{setSecret(r.data?.secret??'');setNotice('Enrollment started. Save the secret securely and confirm with your authenticator code.')},onError:(e)=>setNotice(e instanceof ApiError?e.message:'MFA setup failed.')});
-  const confirm=useMutation({mutationFn:()=>api('/api/v1/me/mfa/enrollment/confirm',{method:'POST',body:JSON.stringify({code:proof})}),onSuccess:()=>{setNotice('MFA enrollment confirmed.');void query.refetch()},onError:(e)=>setNotice(e instanceof ApiError?e.message:'MFA confirmation failed.')});
-  const mfaData = query.data?.data && typeof query.data.data === 'object' ? query.data.data as Record<string, unknown> : null;
-  const mfaEnabled = mfaData?.enabled === true || mfaData?.is_enabled === true || typeof mfaData?.confirmed_at === 'string' || typeof mfaData?.confirmed_at_utc === 'string';
-  const mfaConfirmedAt = typeof mfaData?.confirmed_at_utc === 'string' ? mfaData.confirmed_at_utc : typeof mfaData?.confirmed_at === 'string' ? mfaData.confirmed_at : '';
-  const mfaSummary = mfaData
-    ? (mfaEnabled
-      ? `Two-factor authentication is active${mfaConfirmedAt ? ` (confirmed ${formatTimestamp(mfaConfirmedAt)})` : ''}.`
-      : 'Two-factor authentication is not yet enabled.')
-    : 'Not configured';
-  return <section className="glass-card employee-action-form"><h2>Multi-factor authentication</h2>{query.isPending?'Loading MFA status…':query.isError?'MFA status unavailable.':<p>{mfaSummary || 'Not configured'}</p>}<button disabled={begin.isPending} onClick={()=>begin.mutate()}>Start enrollment</button>{secret&&<><p>Setup key: <code>{secret}</code></p><label>Authenticator code<input inputMode="numeric" value={proof} onChange={(e)=>setProof(e.target.value)}/></label><button disabled={!proof||confirm.isPending} onClick={()=>confirm.mutate()}>Confirm enrollment</button></>}{notice&&<p role="status">{notice}</p>}</section>;
+  const query = useQuery({ queryKey: ['employee-mfa'], queryFn: () => api<MfaStatusResponse>('/api/v1/me/mfa') });
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [proof, setProof] = useState('');
+  const [notice, setNotice] = useState('');
+  const [secret, setSecret] = useState('');
+  const [qrCodeSvg, setQrCodeSvg] = useState('');
+  const [recoveryCodes, setRecoveryCodes] = useState<string[]>([]);
+  const qrCodeUrl = useMemo(() => qrCodeSvg
+    ? URL.createObjectURL(new Blob([qrCodeSvg], { type: 'image/svg+xml' }))
+    : '', [qrCodeSvg]);
+  useEffect(() => () => { if (qrCodeUrl) URL.revokeObjectURL(qrCodeUrl); }, [qrCodeUrl]);
+
+  const begin = useMutation({
+    mutationFn: () => api<MfaEnrollmentResponse>('/api/v1/me/mfa/enrollment', {
+      method: 'POST',
+      body: mfaEnrollmentRequestBody(currentPassword),
+    }),
+    onSuccess: (response) => {
+      const enrollment = mfaEnrollmentResult(response);
+      if (!enrollment) {
+        setNotice('The server returned incomplete authenticator setup details. Try again or contact your administrator.');
+        return;
+      }
+      setSecret(enrollment.secret);
+      setQrCodeSvg(enrollment.qrCodeSvg);
+      setNotice('Scan the QR code or enter the setup key in your authenticator app. Confirm with its current six-digit code.');
+    },
+    onError: (error) => setNotice(error instanceof ApiError ? error.message : 'MFA setup failed.'),
+  });
+
+  const confirm = useMutation({
+    mutationFn: () => api('/api/v1/me/mfa/enrollment/confirm', {
+      method: 'POST',
+      body: mfaConfirmationRequestBody(currentPassword, proof),
+    }),
+    onSuccess: () => {
+      setNotice('MFA enrollment confirmed. Your sessions were signed out; sign in again with your authenticator code.');
+      setCurrentPassword('');
+      setProof('');
+      setSecret('');
+      setQrCodeSvg('');
+      void query.refetch();
+    },
+    onError: (error) => setNotice(error instanceof ApiError ? error.message : 'MFA confirmation failed.'),
+  });
+
+  const regenerate = useMutation({
+    mutationFn: () => {
+      const payload = mfaProofPayload(currentPassword, proof);
+      if (!payload) throw new Error('Enter your current password and authenticator or recovery code.');
+      return api<{ recovery_codes: string[] }>('/api/v1/me/mfa/recovery-codes', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+    },
+    onSuccess: (response) => {
+      setRecoveryCodes(Array.isArray(response.recovery_codes) ? response.recovery_codes : []);
+      setCurrentPassword('');
+      setProof('');
+      setNotice('New recovery codes are ready. Store them somewhere private; previous codes no longer work.');
+      void query.refetch();
+    },
+    onError: (error) => setNotice(error instanceof ApiError ? error.message : error instanceof Error ? error.message : 'Recovery codes could not be regenerated.'),
+  });
+
+  const disable = useMutation({
+    mutationFn: () => {
+      const payload = mfaProofPayload(currentPassword, proof);
+      if (!payload) throw new Error('Enter your current password and authenticator or recovery code.');
+      return api('/api/v1/me/mfa', { method: 'DELETE', body: JSON.stringify(payload) });
+    },
+    onSuccess: () => {
+      setNotice('MFA was disabled and your sessions were signed out. Sign in again to continue.');
+      setCurrentPassword('');
+      setProof('');
+      setSecret('');
+      setQrCodeSvg('');
+      setRecoveryCodes([]);
+      void query.refetch();
+    },
+    onError: (error) => setNotice(error instanceof ApiError ? error.message : error instanceof Error ? error.message : 'MFA could not be disabled.'),
+  });
+
+  const busy = begin.isPending || confirm.isPending || regenerate.isPending || disable.isPending;
+  const enabled = query.data?.enabled === true;
+  const recoveryProof = mfaProofPayload(currentPassword, proof);
+
+  return <section className="glass-card employee-action-form">
+    <h2>Multi-factor authentication</h2>
+    {query.isPending ? <p>Loading MFA status…</p> : query.isError ? <p>MFA status unavailable.</p> : <p>{mfaStatusSummary(query.data)}</p>}
+    <label htmlFor="employee-mfa-current-password">Current password</label>
+    <input id="employee-mfa-current-password" type="password" autoComplete="current-password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} />
+    {!enabled && !secret && <button disabled={!currentPassword || busy || query.isPending} onClick={() => begin.mutate()}>{begin.isPending ? 'Starting…' : 'Start enrollment'}</button>}
+    {secret && <>
+      {qrCodeUrl && <img src={qrCodeUrl} alt="Authenticator app setup QR code" width="180" height="180" />}
+      <p>Setup key: <code>{secret}</code></p>
+      <label htmlFor="employee-mfa-confirm-code">Authenticator code</label>
+      <input id="employee-mfa-confirm-code" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={proof} onChange={(event) => setProof(event.target.value.replace(/\D/g, '').slice(0, 6))} />
+      <button disabled={!currentPassword || !/^\d{6}$/.test(proof) || busy} onClick={() => confirm.mutate()}>{confirm.isPending ? 'Confirming…' : 'Confirm enrollment'}</button>
+      <button disabled={busy} onClick={() => { setSecret(''); setQrCodeSvg(''); setProof(''); setNotice('MFA setup cancelled.'); }}>Cancel setup</button>
+    </>}
+    {enabled && <>
+      <label htmlFor="employee-mfa-proof">Authenticator or recovery code</label>
+      <input id="employee-mfa-proof" autoComplete="one-time-code" maxLength={64} value={proof} onChange={(event) => setProof(event.target.value)} />
+      <button disabled={!recoveryProof || busy} onClick={() => regenerate.mutate()}>{regenerate.isPending ? 'Generating…' : 'Regenerate recovery codes'}</button>
+      <button disabled={!recoveryProof || busy} onClick={() => disable.mutate()}>{disable.isPending ? 'Disabling…' : 'Disable MFA'}</button>
+    </>}
+    {recoveryCodes.length > 0 && <div role="group" aria-label="New recovery codes">
+      <p>Save these recovery codes now. They are shown only after regeneration.</p>
+      <ul>{recoveryCodes.map((code) => <li key={code}><code>{code}</code></li>)}</ul>
+    </div>}
+    {notice && <p role="status">{notice}</p>}
+  </section>;
 }
 
 function ExistingRequestActions({kind,requests,onDone}:{kind:string;requests:unknown;onDone:()=>void}){

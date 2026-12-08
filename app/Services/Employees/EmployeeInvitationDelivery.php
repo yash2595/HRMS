@@ -4,6 +4,7 @@ namespace App\Services\Employees;
 
 use App\Events\EmployeeInvitationIssued;
 use App\Mail\EmployeeInvitationMail;
+use App\Support\SmtpConfiguration;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Log;
@@ -30,7 +31,15 @@ class EmployeeInvitationDelivery
         $hostingerReady = $transport === 'hostinger'
             && $hostingerToken !== ''
             && filter_var($hostingerSender, FILTER_VALIDATE_EMAIL) !== false;
-        $mailerReady = in_array($transport, ['smtp', 'sendmail', 'ses', 'ses-v2', 'postmark', 'resend', 'mailgun'], true)
+        $smtpReady = $transport === 'smtp' && SmtpConfiguration::smtpConfigured(
+            (string) config('mail.mailers.smtp.host', ''),
+            (int) config('mail.mailers.smtp.port', 0),
+            config('mail.mailers.smtp.username'),
+            config('mail.mailers.smtp.password'),
+            $hostingerSender,
+        );
+        $mailerReady = $smtpReady
+            || in_array($transport, ['sendmail', 'ses', 'ses-v2', 'postmark', 'resend', 'mailgun'], true)
             || $hostingerReady
             || (app()->environment('testing') && $mailer === 'array');
 
@@ -43,6 +52,8 @@ class EmployeeInvitationDelivery
                 $issues[] = 'set HOSTINGER_MAIL_API_TOKEN to a Hostinger Mail API token';
             } elseif ($transport === 'hostinger' && filter_var($hostingerSender, FILTER_VALIDATE_EMAIL) === false) {
                 $issues[] = 'set MAIL_FROM_ADDRESS to the managed Hostinger mailbox address';
+            } elseif ($transport === 'smtp' && ! $smtpReady) {
+                $issues[] = 'configure MAIL_HOST, MAIL_PORT, MAIL_USERNAME, MAIL_PASSWORD, and a valid MAIL_FROM_ADDRESS for SMTP delivery';
             } else {
                 $issues[] = 'configure MAIL_MAILER with a delivery-capable email transport';
             }

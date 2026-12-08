@@ -189,11 +189,13 @@ class EmployeeProfileRoutesTest extends TestCase
         $user->account_status = 'disabled';
         $user->save();
         $uri = '/api/v1/employees/'.$employee->id.'/employment-history';
+        $this->app['auth']->forgetGuards();
         $this->getJson($uri)->assertUnauthorized();
         $user->account_status = 'active';
         $user->save();
         $this->login($user);
         $employee->forceFill(['status' => 'archived', 'archived_at' => now()])->save();
+        $this->app['auth']->forgetGuards();
         $this->getJson($uri)->assertUnauthorized();
     }
 

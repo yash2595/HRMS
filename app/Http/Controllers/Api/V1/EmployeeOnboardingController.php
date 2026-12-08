@@ -8,6 +8,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Validation\Rule;
+use Laravel\Sanctum\TransientToken;
 
 class EmployeeOnboardingController extends Controller
 {
@@ -28,7 +29,11 @@ class EmployeeOnboardingController extends Controller
             'password' => ['required', 'string', 'max:255', 'confirmed'],
         ]);
         $onboarding->resetPassword($request->user(), $data['current_password'], $data['password']);
+        $currentAccessToken = $request->user()->currentAccessToken();
         $updatedUser = $request->user()->fresh();
+        if ($currentAccessToken instanceof TransientToken) {
+            $updatedUser->withAccessToken($currentAccessToken);
+        }
         Auth::guard('web')->setUser($updatedUser);
         Auth::setUser($updatedUser);
         $request->setUserResolver(static fn (?string $guard = null) => $updatedUser);

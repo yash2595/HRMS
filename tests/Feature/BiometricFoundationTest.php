@@ -130,6 +130,53 @@ class BiometricFoundationTest extends TestCase
         if ($this->committedFixture && $this->testConnection !== null) {
             $deviceId = $this->committedDeviceId;
             if ($deviceId !== null) {
+                $employeeIds = $this->committedIds['employees'] ?? [];
+                if ($employeeIds !== []) {
+                    $dayIds = $this->testConnection->table('attendance_days')
+                        ->whereIn('employee_id', $employeeIds)
+                        ->pluck('id')
+                        ->all();
+                    $sessionIds = $this->testConnection->table('attendance_sessions')
+                        ->whereIn('employee_id', $employeeIds)
+                        ->pluck('id')
+                        ->all();
+
+                    if ($sessionIds !== []) {
+                        foreach ([
+                            ['desktop_activity_intervals', 'attendance_session_id'],
+                            ['employee_task_time_intervals', 'attendance_session_id'],
+                            ['attendance_break_sessions', 'attendance_session_id'],
+                            ['attendance_location_records', 'attendance_session_id'],
+                            ['overtime_request_sessions', 'attendance_session_id'],
+                            ['desktop_devices', 'offline_attendance_session_id'],
+                            ['attendance_session_work_summaries', 'attendance_session_id'],
+                            ['attendance_correction_requests', 'attendance_session_id'],
+                            ['attendance_work_mode_intervals', 'attendance_session_id'],
+                        ] as [$table, $column]) {
+                            if (Schema::connection('biometric_test')->hasTable($table)) {
+                                $this->testConnection->table($table)->whereIn($column, $sessionIds)->delete();
+                            }
+                        }
+
+                        $this->testConnection->table('attendance_sessions')->whereIn('id', $sessionIds)->delete();
+                    }
+
+                    if ($dayIds !== []) {
+                        foreach ([
+                            ['attendance_exceptions', 'attendance_day_id'],
+                            ['attendance_reconciliations', 'attendance_day_id'],
+                            ['attendance_work_summaries', 'attendance_day_id'],
+                            ['overtime_requests', 'attendance_day_id'],
+                        ] as [$table, $column]) {
+                            if (Schema::connection('biometric_test')->hasTable($table)) {
+                                $this->testConnection->table($table)->whereIn($column, $dayIds)->delete();
+                            }
+                        }
+
+                        $this->testConnection->table('attendance_days')->whereIn('id', $dayIds)->delete();
+                    }
+                }
+
                 $this->testConnection->delete('DELETE FROM biometric_attendance_punches WHERE device_id = ?', [$deviceId]);
                 $this->testConnection->delete('DELETE FROM biometric_ingestion_records WHERE device_id = ? AND duplicate_of_record_id IS NOT NULL', [$deviceId]);
                 $this->testConnection->delete('DELETE FROM biometric_ingestion_records WHERE device_id = ?', [$deviceId]);
@@ -652,6 +699,7 @@ class BiometricFoundationTest extends TestCase
 
         if ($scope === 'team') {
             $actor->roles()->firstOrFail()->revokePermissionTo('biometric.devices.manage.office');
+            $this->selectWorkspaceForTest($actor, 'Team Leader');
         }
 
         return compact('actor', 'actorEmployee', 'target', 'department', 'designation', 'office', 'device');

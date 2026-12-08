@@ -10,17 +10,20 @@ $smtpScheme = SmtpConfiguration::scheme(
 );
 $smtpUsername = env('MAIL_USERNAME');
 $fromAddress = SmtpConfiguration::senderAddress(env('MAIL_FROM_ADDRESS'), $smtpUsername);
+$smtpConfigured = SmtpConfiguration::smtpConfigured(
+    env('MAIL_HOST'),
+    $smtpPort,
+    $smtpUsername,
+    env('MAIL_PASSWORD'),
+    $fromAddress,
+);
 $mailToken = trim((string) env('HOSTINGER_MAIL_API_TOKEN', ''));
 $defaultMailer = env('MAIL_MAILER', 'log');
 
-// Render Free blocks outbound SMTP. When the Hostinger HTTPS API is configured,
-// prefer it over a stale smtp default so invitations don't silently time out.
+// Production must never fall back to a non-delivering log/array transport when
+// a real provider has been configured. Explicit smtp/hostinger choices win.
 $isProduction = env('APP_ENV', 'production') === 'production';
-$isHostingerSmtp = strtolower(trim((string) env('MAIL_HOST', ''))) === 'smtp.hostinger.com';
-if ($isProduction && in_array($defaultMailer, ['smtp', 'log', 'array'], true)
-    && ($mailToken !== '' || ($defaultMailer === 'smtp' && $isHostingerSmtp))) {
-    $defaultMailer = 'hostinger';
-}
+$defaultMailer = SmtpConfiguration::defaultMailer($defaultMailer, $isProduction, $mailToken, $smtpConfigured);
 
 return [
 
