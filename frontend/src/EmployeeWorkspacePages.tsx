@@ -324,7 +324,7 @@ function RequestForm({ kind, onDone }: { kind: 'leave' | 'wfh' | 'overtime' | 'o
     official: [['duty_date','Duty date','date'],['starts_at','Start time','datetime-local'],['ends_at','End time','datetime-local'],['visit_location','Visit location','text'],['purpose','Purpose','textarea'],['work_description','Work description','textarea']],
   };
   return <form className="employee-action-form" onSubmit={(event: FormEvent) => { event.preventDefault(); setMessage(''); mutation.mutate(); }}>
-    <h3>New {kind === 'official' ? 'official duty' : kind.toUpperCase()} request</h3>
+    <h3>New {kind === 'official' ? 'official duty' : kind === 'wfh' ? 'WFH' : kind} request</h3>
     {kind === 'leave' && <label>Leave type<select required value={form.leave_type_id ?? ''} onChange={(e) => setForm({ ...form, leave_type_id: e.target.value })}><option value="">Choose a type</option>{records(query.data?.data).map((r) => <option key={String((r as Record<string, unknown>).id)} value={String((r as Record<string, unknown>).id)}>{String((r as Record<string, unknown>).name ?? (r as Record<string, unknown>).code)}</option>)}</select></label>}
     {kind === 'overtime' && <>
       {attendanceQuery.isError && <p role="alert">Your attendance sessions could not be loaded. Overtime submission is unavailable.</p>}

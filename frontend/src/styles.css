@@ -1768,7 +1768,23 @@ textarea:focus-visible {
 }
 
 .employee-actions button,
-.employee-action-form button,
+.employee-action-form button {
+  min-height: 38px;
+  padding: 8px 14px;
+  border: 1px solid var(--ln);
+  border-radius: 11px;
+  background: var(--cd);
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.employee-action-form button.primary-button {
+  background: var(--a);
+  color: #fff;
+  border: 0;
+  font-weight: 700;
+}
+
 .inline-error button {
   min-height: 36px;
   margin-left: 12px;
