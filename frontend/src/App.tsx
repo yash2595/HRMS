@@ -264,6 +264,7 @@ function Login({ onSuccess, expiredMessage, shutdownUrl }: { onSuccess: (respons
 
 function InvitationActivation() {
   const navigate = useNavigate(); const [token, setToken] = useState(queryCredential('token'));
+  const [openedFromLink] = useState(Boolean(queryCredential('token')));
   const [email, setEmail] = useState(queryCredential('email'));
   const [password, setPassword] = useState(''); const [confirmation, setConfirmation] = useState('');
   const [error, setError] = useState(''); const [complete, setComplete] = useState(false); const [working, setWorking] = useState(false);
@@ -278,7 +279,7 @@ function InvitationActivation() {
     <button className="primary-button" onClick={() => navigate('/', { replace: true })}>Go to sign in</button></AuthPanel>;
   return <AuthPanel title="Create your password" description="Open the invitation email link, or enter the official email and one-time activation code from that email. Your employee ID is not the code.">
     <form className="auth-form" onSubmit={submit}>
-      <label htmlFor="invite-email">Official email</label><input id="invite-email" type="email" value={email} onChange={(event) => setEmail(event.target.value)} autoComplete="email" required />
+      <label htmlFor="invite-email">Official email{openedFromLink ? ' (optional for an older invitation link)' : ''}</label><input id="invite-email" type="email" value={email} onChange={(event) => setEmail(event.target.value)} autoComplete="email" required={!openedFromLink} />
       <label htmlFor="invite-token">One-time activation code from email</label><input id="invite-token" value={token} onChange={(event) => setToken(event.target.value.trim())} autoComplete="off" spellCheck={false} required />
       <label htmlFor="new-password">New password</label><input id="new-password" type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="new-password" minLength={12} required />
       <label htmlFor="confirm-password">Confirm password</label><input id="confirm-password" type="password" value={confirmation} onChange={(event) => setConfirmation(event.target.value)} autoComplete="new-password" minLength={12} required />
