@@ -559,10 +559,12 @@ class WorkspaceDashboardService
         if ($needMeetings || $needPerformance || $needAssets) {
             $depScalarQuery = DB::query();
             if ($needMeetings) {
+                $meetingEndExclusive = CarbonImmutable::parse($to, 'UTC')->addDay()->toDateString();
                 $meetingBase = DB::table('meeting_participants as participants')
                     ->join('meetings', 'meetings.id', '=', 'participants.meeting_id')
                     ->join('calendar_events as events', 'events.id', '=', 'meetings.calendar_event_id')
-                    ->whereBetween(DB::raw('DATE(events.starts_at_utc)'), [$from, $to])
+                    ->where('events.starts_at_utc', '>=', $from.' 00:00:00')
+                    ->where('events.starts_at_utc', '<', $meetingEndExclusive.' 00:00:00')
                     ->where('events.status', '!=', 'cancelled')
                     ->when($employeeId !== null, fn ($query) => $query->where('participants.employee_id', $employeeId),
                         fn ($query) => $query->whereIn('participants.employee_id', (clone $employees)->select('employees.id')));

@@ -7,7 +7,7 @@ import {
   switchWorkspace, verifyMfa, type AuthenticationResponse, type CurrentUser, type DesktopHandoff,
 } from './api';
 import { captureLoginLocation, LocationCaptureError, LOGIN_LOCATION_CAPTURE_TIMEOUT_MS, signInWithLocationFallback, formatLocationCaptureError } from './auth';
-import { BrandLogoSvg, PortalIcon, type PortalIconName } from './charts';
+import { PortalIcon, type PortalIconName } from './charts';
 import { initialsFromName } from './format';
 const OnboardingWorkflow = lazy(() => import('./OnboardingWorkflow').then((module) => ({ default: module.OnboardingWorkflow })));
 const EmployeeWorkspaceDashboard = lazy(() => import('./EmployeeWorkspace').then((module) => ({ default: module.EmployeeWorkspaceDashboard })));
@@ -143,6 +143,13 @@ function ResourcePage({ item, role, user }: { item: NavItem; role: Role; user: C
 
 function AuthPanel({ title, description, children }: { title: string; description: string; children: ReactNode }) {
   return <div className="login-page"><section className="login-panel"><div className="brand-mark">E</div><h1>{title}</h1><p>{description}</p>{children}</section></div>;
+}
+
+function EevLogo() {
+  return <svg viewBox="0 0 40 40" width="40" height="40" fill="none" stroke="url(#eev-brand-gradient)" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <defs><linearGradient id="eev-brand-gradient" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stopColor="#2ee6c8" /><stop offset="1" stopColor="#7be37a" /></linearGradient></defs>
+    <path d="M6 30c4 2 12 2 18-4 5-5 7-11 10-16-9 0-17 2-22 8-3 3-4 7-6 12zM12 24c5-1 10-4 14-10" />
+  </svg>;
 }
 
 function describeAuthFailure(error: unknown): string {
@@ -439,7 +446,6 @@ export function App() {
   const queryClient = useQueryClient(); const navigate = useNavigate(); const location = useLocation();
   const [theme, setTheme] = useState<ThemeChoice>(loadTheme); const [themeOpen, setThemeOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false); const [switchError, setSwitchError] = useState('');
-  const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
   const [logoutError, setLogoutError] = useState(''); const [authNotice, setAuthNotice] = useState('');
   const [desktopHandoff, setDesktopHandoff] = useState<DesktopHandoff | null>(null);
   const [desktopShutdownUrl, setDesktopShutdownUrl] = useState<string | null>(null);
@@ -482,7 +488,7 @@ export function App() {
     }
   }, [user, role, onboardingAllowed, queryClient]);
   const desktopPresenceQuery = useQuery({
-    queryKey: ['topbar-desktop-presence', user?.id, workspace?.id],
+    queryKey: ['employee-dashboard-desktop-presence'],
     queryFn: () => api<{ data?: { connection_state?: string; work_state?: string; today_productivity_percent?: number | null }[] }>('/api/v1/desktop/presence?per_page=5'),
     enabled: Boolean(user && !user.initial_setup_required && role === 'Employee' && onboardingAllowed),
     refetchInterval: (q) => (q.state.error instanceof ApiError && q.state.error.status === 426 ? false : 60_000),
@@ -554,7 +560,7 @@ export function App() {
   const changeWorkspace = useMutation({ mutationFn: switchWorkspace, onSuccess: async (active) => {
     queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== 'me' });
     queryClient.setQueryData<CurrentUser>(['me'], (previous) => previous ? { ...previous, active_workspace: active } : previous);
-    await queryClient.invalidateQueries({ queryKey: ['me'] }); navigate('/'); setSwitchError(''); setMenuOpen(false); setWorkspaceMenuOpen(false);
+    await queryClient.invalidateQueries({ queryKey: ['me'] }); navigate('/'); setSwitchError(''); setMenuOpen(false);
   }, onError: () => setSwitchError('Workspace could not be changed. The server authorizes every workspace selection.') });
   const mutateWorkspace = changeWorkspace.mutate;
   useEffect(() => {
@@ -672,38 +678,27 @@ export function App() {
           ? 'Not Paired'
           : 'Portal Active';
 
-  return <div className={`app-shell role-${role.toLowerCase().replace(' ', '-')} ${flatDark ? 'flat' : ''}`} style={style}>
+  return <div className={`app-shell shell role-${role.toLowerCase().replace(' ', '-')} ${flatDark ? 'flat' : ''}`} style={style}>
     <button className="mobile-menu" aria-label="Open navigation" aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)}>☰</button>
-    <aside className={`sidebar ${menuOpen ? 'open' : ''}`}>
-      <div className="brand">
-        <span className="brand-mark"><BrandLogoSvg size={38} /></span>
+    <aside className={`sidebar g ${menuOpen ? 'open' : ''}`}>
+      <div className="brand bn">
+        <span className="brand-mark brand-logo"><EevLogo /></span>
         <span><strong>EEV</strong><small>Workforce Management Portal</small></span>
       </div>
-      {canSwitchWorkspace(user.workspaces) ? (
-        <div className="ws">
-          <span className="ic" style={{ background: 'rgba(255,255,255,.12)', color: '#fff' }}><PortalIcon name="users" size={18} /></span>
-          <div style={{ minWidth: 0 }}>
-            <b>{role}</b>
-            <small>{workspace?.name ?? 'Active Workspace'}</small>
-          </div>
-          <span style={{ marginLeft: 'auto', opacity: 0.75 }} aria-hidden="true">&#9662;</span>
-          <select
-            aria-label="Workspace selector"
-            value={workspace?.id ?? ''}
-            disabled={changeWorkspace.isPending}
+      <div className="workspace-card">
+        <span className="workspace-card-icon" aria-hidden="true"><PortalIcon name="users" size={18} /></span>
+        <span className="workspace-card-copy"><strong>{workspace?.name ?? role}</strong><small>{user.employee?.department ?? user.employee?.designation ?? user.employee?.employee_number ?? 'Active workspace'}</small></span>
+        {canSwitchWorkspace(user.workspaces) && <>
+          <select aria-label="Switch active workspace" value={workspace?.id ?? ''} disabled={changeWorkspace.isPending}
             onChange={(event) => {
               const id = Number(event.target.value);
               if (Number.isFinite(id) && id > 0 && id !== workspace?.id) changeWorkspace.mutate(id);
-            }}
-          >
-            {user.workspaces.map((choice) => (
-              <option key={choice.id} value={choice.id}>{choice.name} workspace</option>
-            ))}
+            }}>
+            {user.workspaces.map((choice) => <option key={choice.id} value={choice.id}>{choice.name}</option>)}
           </select>
-        </div>
-      ) : (
-        <div className="sidebar-caption">{role} workspace</div>
-      )}
+          <span className="workspace-card-chevron" aria-hidden="true">▾</span>
+        </>}
+      </div>
       <nav aria-label="Main navigation">
         {items.map((item, idx) => {
           const showGroup = item.group && (idx === 0 || items[idx - 1]?.group !== item.group);
@@ -739,7 +734,7 @@ export function App() {
       </div>
     </aside>
     <div className="main-column">
-      <header className="topbar">
+      <header className="topbar tb">
         {canSwitchWorkspace(user.workspaces) && (
           <select
             className="rs"
@@ -831,22 +826,6 @@ export function App() {
           </>
         )}
         <div className="topbar-actions">
-          {canSwitchWorkspace(user.workspaces) && (
-            <div className="workspace-switcher">
-              <button className="icon-button workspace-switch-button" type="button" aria-label="Switch workspace" aria-haspopup="menu"
-                aria-expanded={workspaceMenuOpen} disabled={changeWorkspace.isPending} onClick={() => setWorkspaceMenuOpen(!workspaceMenuOpen)}>⇄</button>
-              {workspaceMenuOpen && (
-                <div className="workspace-switch-menu" role="menu" aria-label="Available workspaces">
-                  {user.workspaces.map((choice) => (
-                    <button type="button" role="menuitem" key={choice.id} aria-current={choice.id === workspace!.id ? 'true' : undefined}
-                      disabled={changeWorkspace.isPending || choice.id === workspace!.id} onClick={() => changeWorkspace.mutate(choice.id)}>
-                      <span aria-hidden="true">{choice.name === 'Manager' ? '▣' : choice.name === 'Team Leader' ? '◈' : '◉'}</span>{choice.name}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
           <button className="ib" type="button" aria-label="Customize theme" title="Customize theme" onClick={() => setThemeOpen(true)}>◐</button>
           <Link className="ib ai" to="/assistant" aria-label="AI Assistant" title="AI Assistant">
             <PortalIcon name="sparkle" size={18} />
@@ -866,7 +845,7 @@ export function App() {
         </div>
       </header>
       {(switchError || logoutError) && <p className="inline-error" role="alert">{switchError || logoutError}</p>}
-      <main className="content-panel">
+      <main className="content-panel pn">
         <DesktopHandoffNotice handoff={desktopHandoff ?? restoredDesktopHandoff} refreshing={refreshDesktop.isPending || desktopDevicesQuery.isFetching} onRefresh={(id) => refreshDesktop.mutate(id)} onHandoffReady={setDesktopHandoff} canPair={workspace!.permissions.includes('desktop.devices.manage-own')} />
         <Suspense fallback={<p role="status" className="status">Loading workspace page…</p>}>
           <Routes><Route path="/onboarding" element={role === 'HR' ? <RoleWorkspacePage role={role} item={{ label: 'Onboarding review', path: '/onboarding' }} /> : <OnboardingWorkflow role={role} employeeId={user.employee?.id ?? null} />} />
