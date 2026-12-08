@@ -110,9 +110,11 @@ class EmployeeInvitationDelivery
                 'message' => 'The account remains pending. Reissue the invitation to retry delivery.',
                 'data' => [
                     'employee_id' => (int) $event->invitation->employee_id,
+                    'employee_number' => $employeeNumber,
                     'invitation_id' => (int) $event->invitation->id,
+                    'activation_code' => $event->token,
                 ],
-            ], 503));
+            ], 503)->header('Cache-Control', 'no-store, private')->header('Pragma', 'no-cache'));
         }
     }
 }

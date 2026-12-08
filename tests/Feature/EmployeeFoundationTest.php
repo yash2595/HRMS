@@ -225,7 +225,12 @@ class EmployeeFoundationTest extends TestCase
             ->assertJsonPath('data.invitation_status', 'pending')
             ->assertJsonPath('data.invitation_delivery_status', 'sent')
             ->assertJsonMissingPath('data.password')
-            ->assertJsonMissingPath('data.token');
+            ->assertJsonMissingPath('data.token')
+            ->assertHeader('Cache-Control', 'no-store, private')
+            ->assertHeader('Pragma', 'no-cache');
+        $activationCode = (string) $response->json('data.activation_code');
+        $this->assertMatchesRegularExpression('/\A[a-f0-9]{64}\z/', $activationCode);
+        $this->assertNotSame($response->json('data.employee_number'), $activationCode);
 
         $employee = Employee::query()
             ->with(['user.roles', 'personalDetails'])
@@ -268,7 +273,7 @@ class EmployeeFoundationTest extends TestCase
             $invitation->expires_at->getTimestamp(),
             5,
         );
-        Mail::assertSent(EmployeeInvitationMail::class, function (EmployeeInvitationMail $mail) use ($payload, $employee, $invitation): bool {
+        Mail::assertSent(EmployeeInvitationMail::class, function (EmployeeInvitationMail $mail) use ($payload, $employee, $invitation, $activationCode): bool {
             $body = $mail->render();
             preg_match('/token=([a-f0-9]{64})/', $body, $matches);
             $token = $matches[1] ?? '';
@@ -281,6 +286,7 @@ class EmployeeFoundationTest extends TestCase
                 && str_contains($body, 'https://portal.example.test/activate?token=')
                 && ! str_contains($body, 'untrusted.example.test')
                 && $token !== ''
+                && $token === $activationCode
                 && hash('sha256', $token) === $invitation->getRawOriginal('token_hash')
                 && str_contains($body, 'expires')
                 && ! str_contains($body, 'password=');
@@ -289,11 +295,16 @@ class EmployeeFoundationTest extends TestCase
         $this->getJson('/api/v1/employee-invitations?status=pending')
             ->assertOk()
             ->assertJsonPath('data.0.id', $invitation->getKey())
-            ->assertJsonPath('data.0.recipient_email', strtolower($payload['official_email']));
+            ->assertJsonPath('data.0.recipient_email', strtolower($payload['official_email']))
+            ->assertJsonMissingPath('data.0.activation_code');
 
-        $this->postJson('/api/v1/employee-invitations/'.$invitation->getKey().'/reissue')
+        $reissueResponse = $this->postJson('/api/v1/employee-invitations/'.$invitation->getKey().'/reissue')
             ->assertCreated()
-            ->assertJsonMissingPath('data.token');
+            ->assertJsonMissingPath('data.token')
+            ->assertHeader('Cache-Control', 'no-store, private');
+        $reissuedCode = (string) $reissueResponse->json('data.activation_code');
+        $this->assertMatchesRegularExpression('/\A[a-f0-9]{64}\z/', $reissuedCode);
+        $this->assertNotSame($activationCode, $reissuedCode);
         $this->assertSame('cancelled', $invitation->fresh()->status);
         $this->assertSame(1, EmployeeInvitation::query()
             ->where('employee_id', $employee->getKey())

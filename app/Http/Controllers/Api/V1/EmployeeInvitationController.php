@@ -107,8 +107,9 @@ class EmployeeInvitationController extends Controller
                 'id' => $issued['invitation']->id,
                 'status' => $issued['invitation']->status,
                 'expires_at' => $issued['invitation']->expires_at,
+                'activation_code' => $issued['token'],
             ],
-        ], 201);
+        ], 201)->header('Cache-Control', 'no-store, private')->header('Pragma', 'no-cache');
     }
 
     public function cancel(Request $request, int $invitation, EmployeeInvitationService $invitations): JsonResponse
@@ -140,7 +141,7 @@ class EmployeeInvitationController extends Controller
 
         return response()->json([
             'message' => 'Invitation reissued.',
-            'data' => ['id' => $issued['invitation']->id, 'status' => $issued['invitation']->status, 'expires_at' => $issued['invitation']->expires_at],
-        ], 201);
+            'data' => ['id' => $issued['invitation']->id, 'status' => $issued['invitation']->status, 'expires_at' => $issued['invitation']->expires_at, 'activation_code' => $issued['token']],
+        ], 201)->header('Cache-Control', 'no-store, private')->header('Pragma', 'no-cache');
     }
 }

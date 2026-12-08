@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, api } from './api';
+import { InvitationActivationCode } from './InvitationActivationCode';
 import { activeProvisioningRows, buildEmployeeProvisioningPayload, changeProvisioningDepartment, changeProvisioningOffice, employeeEmploymentTypeOptions, provisioningDesignations, provisioningTeams } from './employeeProvisioning';
 import { cleanRecordFields, formatDateOnly, formatDurationSeconds, formatEnumText, formatFieldLabel, formatTimestamp } from './format';
 import {
@@ -559,6 +560,7 @@ function HrOnboarding({ role }: { role: string }) {
   const [form, setForm] = useState<RecordValue>(emptyProvisioningForm);
   const [provisionErrors, setProvisionErrors] = useState<Record<string, string[]>>({});
   const [pendingRecovery, setPendingRecovery] = useState<{ invitationId: number; email: string } | null>(null);
+  const [issuedActivation, setIssuedActivation] = useState<{ invitationId: number; code: string; employeeName: string; employeeNumber: string; email: string } | null>(null);
   const [decision, setDecision] = useState('correction_required'); const [notes, setNotes] = useState(''); const [error, setError] = useState(''); const [notice, setNotice] = useState(''); const [busy, setBusy] = useState(false);
   const submissionLock = useRef(false);
   const c = catalogs.data;
@@ -572,6 +574,17 @@ function HrOnboarding({ role }: { role: string }) {
       setError(errorText(failure));
       if (captureProvisionErrors && failure instanceof ApiError) {
         setProvisionErrors(failure.errors ?? {});
+        const failureData = failure.data;
+        if (failure.code === 'invitation_delivery_failed' && typeof failureData?.activation_code === 'string') {
+          const activationCode = failureData.activation_code;
+          setIssuedActivation((current) => ({
+            invitationId: Number(failureData.invitation_id ?? 0),
+            code: activationCode,
+            employeeName: form.full_name.trim() || current?.employeeName || 'Employee',
+            employeeNumber: typeof failureData.employee_number === 'string' ? failureData.employee_number : current?.employeeNumber || '',
+            email: form.official_email.trim() || current?.email || pendingRecovery?.email || '',
+          }));
+        }
         if (failure.code === 'invitation_delivery_failed' && failure.data?.invitation_id) {
           setPendingRecovery((current) => ({ invitationId: Number(failure.data!.invitation_id), email: form.official_email.trim() || current?.email || '' }));
           setForm(emptyProvisioningForm());
@@ -585,12 +598,21 @@ function HrOnboarding({ role }: { role: string }) {
 
   return <div className="onboarding-page"><div className="hero compact"><div><div className="hero-kicker">HR workspace</div><h1>Candidate onboarding</h1><p>Provision invitations and review only employees in your authorized scope.</p></div></div>
     {error && <p role="alert" className="form-error">{error}</p>}{notice && <p role="status" className="success-notice">{notice}</p>}
-    {pendingRecovery && <Panel title="Pending invitation delivery recovery"><p>Pending account created{pendingRecovery.email ? ` for ${pendingRecovery.email}` : ''}. Retry delivery or cancel the pending invitation.</p><div className="onboarding-actions"><button className="primary-button" type="button" disabled={busy} onClick={() => void perform('Invitation reissued and email delivery succeeded.', async () => { await api(`/api/v1/employee-invitations/${pendingRecovery.invitationId}/reissue`, { method: 'POST', body: '{}' }); setPendingRecovery(null); await client.invalidateQueries({ queryKey: ['employee-invitations'] }); }, false, true)}>Reissue invitation</button><button className="secondary-button" type="button" disabled={busy} onClick={() => void perform('Pending invitation cancelled.', async () => { await api(`/api/v1/employee-invitations/${pendingRecovery.invitationId}/cancel`, { method: 'POST', body: '{}' }); setPendingRecovery(null); await client.invalidateQueries({ queryKey: ['employee-invitations'] }); }, false)}>Cancel invitation</button></div></Panel>}
+    {issuedActivation && <Panel title="One-time employee activation code">
+      <div className="invitation-identity-grid">
+        <div><span>Employee</span><strong>{issuedActivation.employeeName}</strong></div>
+        <div><span>Employee ID</span><strong>{issuedActivation.employeeNumber || 'See employee record'}</strong></div>
+        <div><span>Official email</span><strong>{issuedActivation.email || '—'}</strong></div>
+      </div>
+      <InvitationActivationCode key={issuedActivation.invitationId} code={issuedActivation.code} />
+    </Panel>}
+    {pendingRecovery && <Panel title="Pending invitation delivery recovery"><p>Pending account created{pendingRecovery.email ? ` for ${pendingRecovery.email}` : ''}. Use the code above with the official email, or reissue to create a fresh code and invalidate the current one.</p><div className="onboarding-actions"><button className="primary-button" type="button" disabled={busy} onClick={() => void perform('Invitation reissued. The new activation code is shown above.', async () => { const response = await api<{ data?: unknown }>(`/api/v1/employee-invitations/${pendingRecovery.invitationId}/reissue`, { method: 'POST', body: '{}' }); const issued = response.data && typeof response.data === 'object' ? response.data as Record<string, unknown> : {}; if (typeof issued.activation_code === 'string') setIssuedActivation({ invitationId: Number(issued.id ?? 0), code: issued.activation_code, employeeName: issuedActivation?.employeeName ?? 'Employee', employeeNumber: issuedActivation?.employeeNumber ?? '', email: pendingRecovery.email }); setPendingRecovery(null); await client.invalidateQueries({ queryKey: ['employee-invitations'] }); }, false, true)}>{busy ? 'Reissuing…' : 'Reissue invitation'}</button><button className="secondary-button" type="button" disabled={busy} onClick={() => void perform('Pending invitation cancelled.', async () => { await api(`/api/v1/employee-invitations/${pendingRecovery.invitationId}/cancel`, { method: 'POST', body: '{}' }); setPendingRecovery(null); setIssuedActivation((current) => current?.invitationId === pendingRecovery.invitationId ? null : current); await client.invalidateQueries({ queryKey: ['employee-invitations'] }); }, false)}>Cancel invitation</button></div></Panel>}
     <Panel title="Provision and invite a candidate">{catalogs.isPending ? <p role="status">Loading authorized organization records…</p> : catalogs.isError || !c ? <p role="alert">Organization data could not be verified. No invitation was created.</p> : <form className="onboarding-form" onSubmit={(event) => { event.preventDefault(); setProvisionErrors({});
       const payload = buildEmployeeProvisioningPayload(form);
       void perform('Candidate provisioned. Invitation email delivery succeeded.', async () => {
         const result = await provisionEmployee(payload);
         if (result.invitation_delivery_status !== 'sent') throw new Error('The server did not confirm invitation delivery.');
+        if (typeof result.activation_code === 'string') setIssuedActivation({ invitationId: Number(result.invitation_id ?? 0), code: result.activation_code, employeeName: String(result.full_name ?? form.full_name), employeeNumber: String(result.employee_number ?? ''), email: String(result.official_email ?? form.official_email) });
         setForm(emptyProvisioningForm());
         await Promise.all([
           client.invalidateQueries({ queryKey: ['onboarding-provisioning-catalogs'] }),

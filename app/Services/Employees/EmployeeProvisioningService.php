@@ -49,7 +49,7 @@ class EmployeeProvisioningService
      *     pre_onboarding_date: string,
      *     employment_type: string
      * }  $data
-     * @return array{employee: Employee, user: User, invitation: EmployeeInvitation}
+     * @return array{employee: Employee, user: User, invitation: EmployeeInvitation, activation_code: string}
      */
     public function provision(User $actor, array $data, ?Closure $onProvisioned = null): array
     {
@@ -193,6 +193,7 @@ class EmployeeProvisioningService
 
         $result['invitation']->setRelation('employee', $result['employee']);
         Event::dispatch(new EmployeeInvitationIssued($result['invitation'], (string) $invitationToken));
+        $result['activation_code'] = (string) $invitationToken;
 
         return $result;
     }
