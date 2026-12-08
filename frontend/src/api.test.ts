@@ -119,7 +119,7 @@ describe('central API client', () => {
     expect(safeDesktopDownloadUrl('http://downloads.example.com/EEV-Workforce-Setup.exe')).toBeNull();
     expect(safeDesktopDownloadUrl('https://downloads.example.com/EEV-Workforce-Setup.exe')).toContain('https://downloads.example.com/');
     expect(safeDesktopDownloadUrl('/downloads/EEV-Workforce-Setup.exe')).toBe('/downloads/EEV-Workforce-Setup.exe');
-    expect(safeDesktopDownloadUrl('/downloads/EEV-Workforce-Setup-LOCAL-REVIEW-UNSIGNED.exe')).toBe('/downloads/EEV-Workforce-Setup-LOCAL-REVIEW-UNSIGNED.exe');
+    expect(safeDesktopDownloadUrl('/downloads/EEV-Workforce-Setup-LOCAL-REVIEW-UNSIGNED.exe')).toBeNull();
     expect(safeDesktopDownloadUrl('//attacker.invalid/EEV-Workforce-Setup.exe')).toBeNull();
     expect(safeDesktopDownloadUrl('/downloads/other.exe')).toBeNull();
   });

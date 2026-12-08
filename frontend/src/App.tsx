@@ -24,8 +24,9 @@ type NavItem = { label: string; path: string; icon: PortalIconName; endpoint?: s
 
 const DESKTOP_PAIRED_ON_THIS_BROWSER = 'eev.desktop.companion.paired.v1';
 const DESKTOP_INSTALLER_REQUESTED_ON_THIS_BROWSER = 'eev.desktop.installer.requested.v1';
-const DEFAULT_DESKTOP_DOWNLOAD_URL = 'https://github.com/yash2595/HRMS/releases/download/desktop-review-v0.1.2/EEV-Workforce-Setup-LOCAL-REVIEW-UNSIGNED.exe';
-const desktopDownloadUrl = safeDesktopDownloadUrl(import.meta.env.VITE_EEV_DESKTOP_DOWNLOAD_URL || DEFAULT_DESKTOP_DOWNLOAD_URL);
+// Do not silently ship the unsigned review build. A production installer must be
+// explicitly published and configured after it has been signed.
+const desktopDownloadUrl = safeDesktopDownloadUrl(import.meta.env.VITE_EEV_DESKTOP_DOWNLOAD_URL);
 
 function isDesktopPairedOnThisBrowser(): boolean {
   try { return window.localStorage.getItem(DESKTOP_PAIRED_ON_THIS_BROWSER) === '1'; }
@@ -52,7 +53,7 @@ function requestFirstDesktopInstallerDownload(): void {
   rememberDesktopInstallerRequested();
   const link = document.createElement('a');
   link.href = desktopDownloadUrl;
-  link.download = 'EEV-Workforce-Setup-LOCAL-REVIEW-UNSIGNED.exe';
+  link.download = 'EEV-Workforce-Setup.exe';
   link.rel = 'noopener';
   link.style.display = 'none';
   document.body.appendChild(link);

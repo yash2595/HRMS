@@ -280,11 +280,12 @@ export function safeDesktopDownloadUrl(value: string | undefined): string | null
   if (!value) return null;
   if (value.startsWith('/')) {
     if (value.startsWith('//') || value.includes('\\') || value.includes('?') || value.includes('#')) return null;
-    return /^\/downloads\/EEV-Workforce-Setup(?:-LOCAL-REVIEW-UNSIGNED)?\.exe$/.test(value) ? value : null;
+    return /^\/downloads\/EEV-Workforce-Setup\.exe$/.test(value) ? value : null;
   }
   try {
     const url = new URL(value);
-    if (url.protocol !== 'https:' || !url.hostname || url.username || url.password || url.hash) return null;
+    if (url.protocol !== 'https:' || !url.hostname || url.username || url.password || url.hash
+      || !/(?:^|\/)EEV-Workforce-Setup\.exe$/i.test(url.pathname)) return null;
     return url.toString();
   } catch { return null; }
 }
