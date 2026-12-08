@@ -33,6 +33,30 @@ class OfficeGeofenceServiceTest extends TestCase
         $this->assertSame(100, $result['radius_meters']);
     }
 
+    public function test_published_noida_office_pin_is_inside_the_default_geofence(): void
+    {
+        $office = new Office;
+        $office->forceFill([
+            'id' => 8,
+            'status' => 'active',
+            'latitude' => 28.614679,
+            'longitude' => 77.366101,
+            'geofence_radius_meters' => 100,
+        ]);
+        $location = [
+            'latitude' => 28.614679,
+            'longitude' => 77.366101,
+            'accuracy_meters' => 97,
+            'captured_at' => now('UTC')->toIso8601String(),
+        ];
+
+        $result = app(OfficeGeofenceService::class)->verifyAgainstOffice($office, $location);
+
+        $this->assertSame(8, $result['office_id']);
+        $this->assertSame(0.0, $result['distance_meters']);
+        $this->assertSame(100, $result['radius_meters']);
+    }
+
     public function test_inaccurate_and_outside_radius_locations_are_still_rejected(): void
     {
         $office = new Office;
