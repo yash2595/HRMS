@@ -10,6 +10,17 @@ $smtpScheme = SmtpConfiguration::scheme(
 );
 $smtpUsername = env('MAIL_USERNAME');
 $fromAddress = SmtpConfiguration::senderAddress(env('MAIL_FROM_ADDRESS'), $smtpUsername);
+$mailToken = trim((string) env('HOSTINGER_MAIL_API_TOKEN', ''));
+$defaultMailer = env('MAIL_MAILER', 'log');
+
+// Render Free blocks outbound SMTP. When the Hostinger HTTPS API is configured,
+// prefer it over a stale smtp default so invitations don't silently time out.
+$isProduction = env('APP_ENV', 'production') === 'production';
+$isHostingerSmtp = strtolower(trim((string) env('MAIL_HOST', ''))) === 'smtp.hostinger.com';
+if ($isProduction && in_array($defaultMailer, ['smtp', 'log', 'array'], true)
+    && ($mailToken !== '' || ($defaultMailer === 'smtp' && $isHostingerSmtp))) {
+    $defaultMailer = 'hostinger';
+}
 
 return [
 
@@ -25,7 +36,7 @@ return [
     |
     */
 
-    'default' => env('MAIL_MAILER', 'log'),
+    'default' => $defaultMailer,
 
     /*
     |--------------------------------------------------------------------------
@@ -58,6 +69,13 @@ return [
             'password' => env('MAIL_PASSWORD'),
             'timeout' => (int) env('MAIL_TIMEOUT', 8),
             'local_domain' => env('MAIL_EHLO_DOMAIN', parse_url((string) env('APP_URL', 'http://localhost'), PHP_URL_HOST)),
+        ],
+
+        'hostinger' => [
+            'transport' => 'hostinger',
+            'api_token' => $mailToken,
+            'mailbox_resource_id' => env('HOSTINGER_MAILBOX_RESOURCE_ID'),
+            'timeout' => (int) env('MAIL_TIMEOUT', 10),
         ],
 
         'ses' => [

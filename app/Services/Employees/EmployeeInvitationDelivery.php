@@ -5,8 +5,8 @@ namespace App\Services\Employees;
 use App\Events\EmployeeInvitationIssued;
 use App\Mail\EmployeeInvitationMail;
 use Illuminate\Http\Exceptions\HttpResponseException;
-use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 use Symfony\Component\Mailer\Exception\TransportExceptionInterface;
@@ -25,7 +25,13 @@ class EmployeeInvitationDelivery
             && ! isset($parts['fragment']);
         $mailer = (string) config('mail.default');
         $transport = config('mail.mailers.'.$mailer.'.transport');
+        $hostingerToken = trim((string) config('mail.mailers.hostinger.api_token', ''));
+        $hostingerSender = trim((string) config('mail.from.address', ''));
+        $hostingerReady = $transport === 'hostinger'
+            && $hostingerToken !== ''
+            && filter_var($hostingerSender, FILTER_VALIDATE_EMAIL) !== false;
         $mailerReady = in_array($transport, ['smtp', 'sendmail', 'ses', 'ses-v2', 'postmark', 'resend', 'mailgun'], true)
+            || $hostingerReady
             || (app()->environment('testing') && $mailer === 'array');
 
         $issues = [];
@@ -33,7 +39,13 @@ class EmployeeInvitationDelivery
             $issues[] = 'set INVITATION_URL to the trusted HTTPS activation page';
         }
         if (! $mailerReady) {
-            $issues[] = 'configure MAIL_MAILER with a delivery-capable email transport';
+            if ($transport === 'hostinger' && $hostingerToken === '') {
+                $issues[] = 'set HOSTINGER_MAIL_API_TOKEN to a Hostinger Mail API token';
+            } elseif ($transport === 'hostinger' && filter_var($hostingerSender, FILTER_VALIDATE_EMAIL) === false) {
+                $issues[] = 'set MAIL_FROM_ADDRESS to the managed Hostinger mailbox address';
+            } else {
+                $issues[] = 'configure MAIL_MAILER with a delivery-capable email transport';
+            }
         }
         if (! Event::hasListeners(EmployeeInvitationIssued::class)) {
             $issues[] = 'register the employee invitation email listener';
@@ -79,6 +91,7 @@ class EmployeeInvitationDelivery
                 'employee_id' => (int) $event->invitation->employee_id,
                 'transport' => (string) config('mail.default'),
                 'exception_class' => $exception::class,
+                'failure_reason' => config('mail.default') === 'hostinger' ? $exception->getMessage() : null,
             ]);
 
             throw new HttpResponseException(response()->json([
