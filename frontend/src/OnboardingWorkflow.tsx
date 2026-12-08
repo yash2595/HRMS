@@ -172,21 +172,19 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
   const youtubeRef = useRef<HTMLIFrameElement>(null);
   const ytPlayerRef = useRef<YoutubePlayerInstance | null>(null);
   const ytBoundIframeRef = useRef<HTMLIFrameElement | null>(null);
-  const ytStartRef = useRef<{ version: string | null; seconds: number }>({
+  const [ytStart] = useState(() => ({
     version: snapshot.orientation.content_version,
     seconds: Math.floor(snapshot.orientation.verified_position_seconds ?? 0),
-  });
-  if (ytStartRef.current.version !== snapshot.orientation.content_version) {
-    ytStartRef.current = {
-      version: snapshot.orientation.content_version,
-      seconds: Math.floor(snapshot.orientation.verified_position_seconds ?? 0),
-    };
-  }
+  }));
   const youtubeEmbedSrc = useMemo(() => {
     if (!snapshot.orientation.content_url || snapshot.orientation.player_provider !== 'youtube') return '';
     const duration = snapshot.orientation.duration_seconds ?? 0;
-    const resumeAt = duration > 0 && ytStartRef.current.seconds < duration ? ytStartRef.current.seconds : 0;
+    const initialSeconds = ytStart.version === snapshot.orientation.content_version
+      ? ytStart.seconds
+      : Math.floor(snapshot.orientation.verified_position_seconds ?? 0);
+    const resumeAt = duration > 0 && initialSeconds < duration ? initialSeconds : 0;
     return youtubePlayerUrl(snapshot.orientation.content_url, window.location.origin, resumeAt);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [snapshot.orientation.content_url, snapshot.orientation.content_version, snapshot.orientation.player_provider, snapshot.orientation.duration_seconds]);
   const [ytPlaying, setYtPlaying] = useState(false);
   const deliverProgressRef = useRef<(position: number, force?: boolean) => Promise<void>>(async () => {});
@@ -198,7 +196,7 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
     sessionId: snapshot.orientation.playback_session_id ?? null,
     sequence: snapshot.orientation.next_event_sequence ?? 1,
     lastSent: snapshot.orientation.position_seconds ?? 0,
-    lastSentMs: Date.now(),
+    lastSentMs: 0,
     sending: false,
     pendingForcePos: null,
   });
@@ -881,7 +879,13 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
     {sectionBody}
     <div className="onboarding-actions"><button type="button" className="secondary-button" disabled={section === 0} onClick={() => setSection(Math.max(0, section - 1))}>Previous</button>
       <button type="button" className="secondary-button" disabled={!canAdvance} onClick={() => { if (canAdvance) setSection(section + 1); }}>Next section</button>
-      <button type="button" className="text-button" onClick={() => void client.invalidateQueries({ queryKey: ['candidate-onboarding', employeeId] })}>Reload saved progress</button>
+      <button type="button" className="text-button" disabled={busy} onClick={() => void perform('Saved progress reloaded.', async () => {
+        setPersonalDraft(null);
+        setAddressesDraft(null);
+        setClassificationDraft(null);
+        await client.refetchQueries({ queryKey: ['candidate-onboarding', employeeId], exact: true });
+        await client.invalidateQueries({ queryKey: ['onboarding-status'] });
+      }, false)}>{busy ? 'Reloading…' : 'Reload saved progress'}</button>
     </div>
   </div>;
 }
