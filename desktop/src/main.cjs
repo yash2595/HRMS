@@ -15,7 +15,7 @@ const { nextBackoffCap, jitteredBackoff } = require('./retry-backoff.cjs');
 const { DesktopSessionLifecycle } = require('./session-lifecycle.cjs');
 const { shouldContinueForNewSession } = require('./session-shutdown.cjs');
 const { updateInstallBlockReason } = require('./update-install-gate.cjs');
-const { enableWindowsSignInStartup } = require('./windows-startup.cjs');
+const { enableSignInStartup } = require('./windows-startup.cjs');
 
 const OFFLINE_WINDOW_MS = 5 * 60 * 1000;
 const INITIAL_HEARTBEAT_RETRY_MS = 5000;
@@ -459,7 +459,7 @@ async function pairFromDeepLink(intent) {
     networkState = 'online';
     lastMessage = 'Desktop paired securely. Sign in to the HRMS to link a work session.';
   } else if (result.status === 'already_paired') lastMessage = 'This desktop is already paired. Revoke it before pairing another account.';
-  else if (result.status === 'encryption_unavailable') lastMessage = 'Windows credential encryption is unavailable. Pairing was not completed.';
+  else if (result.status === 'encryption_unavailable') lastMessage = 'Operating-system credential encryption is unavailable. Pairing was not completed.';
   else lastMessage = 'Secure pairing failed or expired. Return to the HRMS and start a fresh pairing.';
   publish();
 }
@@ -479,17 +479,26 @@ async function flushPending({ maxBatches = MAX_BATCHES_PER_SYNC, timeoutMs = 150
     for (const [index, rows] of batches.entries()) {
       if (index > 0) await new Promise((resolve) => setTimeout(resolve, 2200));
       const lease = JSON.parse(rows[0].offline_lease_json);
-      const result = await api().syncBatch(credentials.accessToken, {
-        attendance_session_id: Number(rows[0].server_session_id),
-        offline_lease: lease,
-        intervals: rows.map((row) => ({
-          client_event_uuid: row.sync_id,
-          activity_state: row.state === 'idle' ? 'system_idle' : 'system_active',
-          connection_state: row.connectivity_state,
-          started_at_utc: utcMicros(row.started_at_utc),
-          ended_at_utc: utcMicros(row.ended_at_utc),
-        })),
-      }, timeoutMs);
+      let result;
+      try {
+        result = await api().syncBatch(credentials.accessToken, {
+          attendance_session_id: Number(rows[0].server_session_id),
+          offline_lease: lease,
+          intervals: rows.map((row) => ({
+            client_event_uuid: row.sync_id,
+            activity_state: row.state === 'idle' ? 'system_idle' : 'system_active',
+            connection_state: row.connectivity_state,
+            started_at_utc: utcMicros(row.started_at_utc),
+            ended_at_utc: utcMicros(row.ended_at_utc),
+          })),
+        }, timeoutMs);
+      } catch (error) {
+        if (error?.status === 404 || error?.status === 409 || error?.status === 422) {
+          store.markSynced(rows.map((row) => row.sync_id));
+          continue;
+        }
+        throw error;
+      }
       const confirmed = new Set([
         ...(Array.isArray(result?.accepted_event_uuids) ? result.accepted_event_uuids : []),
         ...(Array.isArray(result?.duplicate_event_uuids) ? result.duplicate_event_uuids : []),
@@ -742,7 +751,7 @@ if (protocolRegistration.primary) {
         if (reviewBuild) updateState = { status: 'review', version: null, percent: null };
       } catch {}
     }
-    enableWindowsSignInStartup(app);
+    enableSignInStartup(app);
     const userData = app.getPath('userData');
     store = new ActivityStore(path.join(userData, 'work-mode-activity.sqlite'));
     credentialStore = new CredentialStore({ safeStorage, filePath: path.join(userData, 'desktop-credentials.bin') });

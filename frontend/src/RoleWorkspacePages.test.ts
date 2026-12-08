@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { attendanceExportApi, automationApi, dashboardPresentation, employeeExitApi, notificationRuleApi, officeGeofenceApi, roleWorkspacePanels, safeFields, shiftScheduleApi, teamLeadershipApi, teamMembershipApi } from './RoleWorkspacePages';
+import { attendanceExportApi, automationApi, dashboardPresentation, employeeExitApi, expandPanelRows, notificationRuleApi, officeGeofenceApi, roleWorkspacePanels, safeFields, shiftScheduleApi, teamLeadershipApi, teamMembershipApi } from './RoleWorkspacePages';
 
 describe('workspace dashboard presentation', () => {
   it('renders server aggregates and scoped records as readable metrics instead of raw objects', () => {
@@ -116,5 +116,19 @@ describe('role workspace API contracts', () => {
   it('uses the existing effective-dated team membership and employee history APIs', () => {
     expect(teamMembershipApi.assign('8')).toBe('/api/v1/organization/teams/8/members');
     expect(teamMembershipApi.history('12')).toBe('/api/v1/organization/employees/12/team-history');
+  });
+
+  it('unwraps nested dashboard sections cleanly without exposing raw database metadata', () => {
+    const expanded = expandPanelRows({
+      workspace: 'Manager',
+      generated_at_utc: '2026-12-08T04:00:00Z',
+      sections: {
+        work_summaries: { availability: 'available', data: { submitted_count: 5 } },
+        project_finance: { availability: 'unavailable', reason: 'permission_required' },
+      },
+    });
+    expect(expanded).toEqual([
+      { id: 'work_summaries', title: 'Work summaries', fields: [['Submitted summaries', '5']] },
+    ]);
   });
 });

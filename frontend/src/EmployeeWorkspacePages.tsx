@@ -14,7 +14,6 @@ import {
   formatReadableValue,
   formatTimestamp,
   isHiddenTechnicalKey,
-  isSensitiveKey,
   notificationSelectOption,
 } from './format';
 import { EmployeePolicyLibrary } from './PolicyLibrary';
@@ -180,12 +179,6 @@ function employeeCardTitle(path: string): string {
   return formatFieldLabel(last);
 }
 
-function structuredPairs(value: unknown): Array<[string, string]> {
-  if (value === null || value === undefined) return [];
-  if (typeof value !== 'object') return [['Value', formatReadableValue('value', value)]];
-  return cleanRecordFields(value as Record<string, unknown>);
-}
-
 function normalizeDisplayRows(path: string, value: unknown): Array<{ id: string; title: string; fields: Array<[string, string]> }> {
   const cleanPath = path.split('?')[0];
   const payload = value && typeof value === 'object' && 'data' in (value as Record<string, unknown>)
@@ -267,16 +260,10 @@ function normalizeDisplayRows(path: string, value: unknown): Array<{ id: string;
       return { id: String(i), title: `Item ${i + 1}`, fields: [['Value', formatReadableValue('value', row)]] };
     }
     const record = row as Record<string, unknown>;
-    const filteredFields = Object.entries(record)
-      .filter(([k, v]) => v !== null && v !== undefined && !isSensitiveKey(k) && !isHiddenTechnicalKey(k))
-      .filter(([k]) => !(k === 'id' && [record.name, record.employee_name, record.title, record.subject].some((n) => typeof n === 'string' && n.length > 0)))
-      .filter(([k]) => !(k.endsWith('_id') && Object.hasOwn(record, `${k.slice(0, -3)}_name`)))
-      .filter(([k]) => !(k === 'employee_id' && (Object.hasOwn(record, 'employee_name') || Object.hasOwn(record, 'name'))))
-      .map(([k, v]): [string, string] => [formatFieldLabel(k), formatReadableValue(k, v, 0, record)]);
     return {
       id: String(record.id ?? i),
       title: extractRowTitle(record, i),
-      fields: filteredFields,
+      fields: cleanRecordFields(record),
     };
   });
 }
@@ -420,8 +407,13 @@ function TaskTimer({ employeeId, onChanged }: { employeeId: number; onChanged: (
   const selectedTask = Number(task);
   const canSelect = selectedProject > 0 && selectedTask > 0 && !act.isPending;
   const canCurrent = currentProject > 0 && currentTask > 0 && !act.isPending;
+  const selectedProjectName = projects.data?.options.find((item) => item.id === currentProject)?.name;
+  const activeTaskTitle = typeof active?.task_title === 'string'
+    ? active.task_title
+    : tasks.data?.options.find((item) => item.id === currentTask)?.title;
+  const timerStatusText = typeof active?.status === 'string' ? formatEnumText(active.status) : 'Running';
   const activeTimerSummary = active
-    ? `${structuredPairs(active).map(([label, val]) => `${label}: ${val}`).join(' · ')}${liveElapsed}`
+    ? `${selectedProjectName ?? (typeof active.project_name === 'string' ? active.project_name : `Project ${currentProject || '—'}`)} · ${activeTaskTitle ?? (currentTask ? `Task ${currentTask}` : 'Active task')} · ${timerStatusText}${rawStarted ? ` · Started ${formatTimestamp(rawStarted)}` : ''}${liveElapsed}`
     : 'No running timer';
   return <section className="glass-card employee-action-form"><h2>Task timer</h2><p>Projects and currently assigned tasks come from your authorized Laravel API scope. Timer eligibility remains server-enforced.</p>
     <p>{current.isPending ? 'Loading timer…' : current.isError ? 'Current timer could not be verified.' : activeTimerSummary}</p>
@@ -470,7 +462,7 @@ function AttendanceCorrection({ onDone }: { onDone: () => void }) {
 }
 
 function AttendanceControls({ assignedOfficeId, assignedOfficeName, onChanged }: { assignedOfficeId: number | null; assignedOfficeName: string | null; onChanged: () => void }) {
-  const [mode, setMode] = useState('office'); const [sessionId, setSessionId] = useState(''); const [breakId, setBreakId] = useState(''); const [notice, setNotice] = useState('');
+  const [mode, setMode] = useState(() => (assignedOfficeId ? 'office' : 'remote')); const [sessionId, setSessionId] = useState(''); const [breakId, setBreakId] = useState(''); const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false); const [workMode, setWorkMode] = useState('SYSTEM_WORK'); const [category, setCategory] = useState(''); const [description, setDescription] = useState('');
   const queryClient = useQueryClient();
   const history = useQuery({ queryKey: ['employee-attendance-option-days'], queryFn: () => api<PageData>(attendanceHistoryEndpoint()) });
@@ -583,7 +575,14 @@ function MfaControls() {
   const [proof,setProof]=useState('');const [notice,setNotice]=useState('');const [secret,setSecret]=useState('');
   const begin=useMutation({mutationFn:()=>api<{data?:{secret?:string}}>('/api/v1/me/mfa/enrollment',{method:'POST',body:'{}'}),onSuccess:(r)=>{setSecret(r.data?.secret??'');setNotice('Enrollment started. Save the secret securely and confirm with your authenticator code.')},onError:(e)=>setNotice(e instanceof ApiError?e.message:'MFA setup failed.')});
   const confirm=useMutation({mutationFn:()=>api('/api/v1/me/mfa/enrollment/confirm',{method:'POST',body:JSON.stringify({code:proof})}),onSuccess:()=>{setNotice('MFA enrollment confirmed.');void query.refetch()},onError:(e)=>setNotice(e instanceof ApiError?e.message:'MFA confirmation failed.')});
-  const mfaSummary = structuredPairs(query.data?.data).map(([label, val]) => `${label}: ${val}`).join(' · ');
+  const mfaData = query.data?.data && typeof query.data.data === 'object' ? query.data.data as Record<string, unknown> : null;
+  const mfaEnabled = mfaData?.enabled === true || mfaData?.is_enabled === true || typeof mfaData?.confirmed_at === 'string' || typeof mfaData?.confirmed_at_utc === 'string';
+  const mfaConfirmedAt = typeof mfaData?.confirmed_at_utc === 'string' ? mfaData.confirmed_at_utc : typeof mfaData?.confirmed_at === 'string' ? mfaData.confirmed_at : '';
+  const mfaSummary = mfaData
+    ? (mfaEnabled
+      ? `Two-factor authentication is active${mfaConfirmedAt ? ` (confirmed ${formatTimestamp(mfaConfirmedAt)})` : ''}.`
+      : 'Two-factor authentication is not yet enabled.')
+    : 'Not configured';
   return <section className="glass-card employee-action-form"><h2>Multi-factor authentication</h2>{query.isPending?'Loading MFA status…':query.isError?'MFA status unavailable.':<p>{mfaSummary || 'Not configured'}</p>}<button disabled={begin.isPending} onClick={()=>begin.mutate()}>Start enrollment</button>{secret&&<><p>Setup key: <code>{secret}</code></p><label>Authenticator code<input inputMode="numeric" value={proof} onChange={(e)=>setProof(e.target.value)}/></label><button disabled={!proof||confirm.isPending} onClick={()=>confirm.mutate()}>Confirm enrollment</button></>}{notice&&<p role="status">{notice}</p>}</section>;
 }
 
@@ -627,8 +626,12 @@ function TcrEditor({ employeeId, onSaved }: { employeeId: number; onSaved: () =>
     return report;
   };
   const load = useMutation({
-    mutationFn: () => api<PageData>(`/api/v1/tcr/daily/${encodeURIComponent(workDate)}`),
-    onSuccess: (response) => { const report = setFromResponse(dataOf(response)); setNotice(report ? `Loaded ${String(report.status)} version ${String(report.version)} for ${workDate}.` : `No TCR is saved for ${workDate}.`); },
+    mutationFn: (targetDate?: string) => api<PageData>(`/api/v1/tcr/daily/${encodeURIComponent(targetDate ?? workDate)}`),
+    onSuccess: (response, targetDate) => {
+      const dateLabel = formatDateOnly(targetDate ?? workDate);
+      const report = setFromResponse(dataOf(response));
+      setNotice(report ? `Loaded ${formatEnumText(String(report.status))} (version ${String(report.version)}) for ${dateLabel}.` : `No TCR is saved for ${dateLabel}.`);
+    },
     onError: (error) => setNotice(error instanceof ApiError ? error.message : 'TCR could not be loaded for this date.'),
   });
   const mutation = useMutation({
@@ -662,7 +665,7 @@ function TcrEditor({ employeeId, onSaved }: { employeeId: number; onSaved: () =>
   return <section className="glass-card employee-action-form">
     <h2>Daily TCR</h2><p>Evidence preparation reads submitted work summaries. Review each entry; project, duration and date eligibility are revalidated by Laravel.</p>
     <div className="role-form"><label>Work date<input type="date" max={date()} value={workDate} onChange={(event) => { setWorkDate(event.target.value); setReportId(null); setReportStatus(''); setEntries([]); setNotice(''); }} /></label>
-      <div className="employee-actions"><button type="button" disabled={!workDate || load.isPending} onClick={() => load.mutate()}>{load.isPending ? 'Loading…' : 'Load saved report'}</button><button type="button" disabled={!workDate || prepare.isPending} onClick={() => prepare.mutate()}>{prepare.isPending ? 'Preparing…' : 'Prepare from evidence'}</button></div></div>
+      <div className="employee-actions"><button type="button" disabled={!workDate || load.isPending} onClick={() => load.mutate(workDate)}>{load.isPending ? 'Loading…' : 'Load saved report'}</button><button type="button" disabled={!workDate || prepare.isPending} onClick={() => prepare.mutate()}>{prepare.isPending ? 'Preparing…' : 'Prepare from evidence'}</button></div></div>
     {reportId !== null && <p className="status">Report · {formatEnumText(reportStatus || 'draft')} · {formatDurationMinutes(totalMinutes)} allocated</p>}
     {editable && <>
       {entries.map((entry, index) => <fieldset className="tcr-entry" key={index}><legend>Work entry {index + 1}</legend>
@@ -679,7 +682,7 @@ function TcrEditor({ employeeId, onSaved }: { employeeId: number; onSaved: () =>
     </>}
     {!editable && <><p className="status">This report is {formatEnumText(reportStatus).toLowerCase()}. Submitted records are read-only; use a controlled revision when the backend permits it.</p>{revisionAllowed && <><label>Revision reason<textarea minLength={3} maxLength={2000} value={revisionReason} onChange={(event) => setRevisionReason(event.target.value)} /></label><button type="button" disabled={!reportId || revisionReason.trim().length < 3 || revise.isPending} onClick={() => revise.mutate()}>{revise.isPending ? 'Creating…' : 'Create revision draft'}</button></>}</>}
     {history.isPending && <p role="status">Loading recent TCR history…</p>}{history.isError && <p role="alert" className="status error">TCR history is unavailable.</p>}
-    {historyRows.length > 0 && <div className="employee-table-wrap"><table><thead><tr><th>Work date</th><th>Version</th><th>Status</th><th>Allocated time</th><th>Action</th></tr></thead><tbody>{historyRows.map((row, index) => <tr key={String(row.id ?? index)}><td>{typeof row.work_date === 'string' ? formatDateOnly(row.work_date) : '—'}</td><td>{String(row.version ?? '—')}</td><td>{row.status ? formatEnumText(String(row.status)) : '—'}</td><td>{typeof row.total_minutes === 'number' ? formatDurationMinutes(row.total_minutes) : '—'}</td><td><button type="button" onClick={() => { if (typeof row.work_date === 'string') { setWorkDate(row.work_date); setReportId(null); setEntries([]); setReportStatus(''); } }}>Select date</button></td></tr>)}</tbody></table></div>}
+    {historyRows.length > 0 && <div className="employee-table-wrap"><table><thead><tr><th>Work date</th><th>Version</th><th>Status</th><th>Allocated time</th><th>Action</th></tr></thead><tbody>{historyRows.map((row, index) => <tr key={String(row.id ?? index)}><td>{typeof row.work_date === 'string' ? formatDateOnly(row.work_date) : '—'}</td><td>{String(row.version ?? '—')}</td><td>{row.status ? formatEnumText(String(row.status)) : '—'}</td><td>{typeof row.total_minutes === 'number' ? formatDurationMinutes(row.total_minutes) : '—'}</td><td><button type="button" disabled={load.isPending} onClick={() => { if (typeof row.work_date === 'string') { setWorkDate(row.work_date); setReportId(null); setEntries([]); setReportStatus(''); load.mutate(row.work_date); } }}>Open report</button></td></tr>)}</tbody></table></div>}
     {notice && <p role={mutation.isError || load.isError || prepare.isError || submit.isError || revise.isError ? 'alert' : 'status'} className={mutation.isError || load.isError || prepare.isError || submit.isError || revise.isError ? 'status error' : 'status'}>{notice}</p>}
   </section>;
 }

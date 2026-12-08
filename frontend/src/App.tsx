@@ -155,7 +155,7 @@ function describeLocationFailure(reason: string, accuracyMeters?: number): strin
   };
   if (reason === 'inaccurate') {
     const accuracy = Number.isFinite(accuracyMeters) ? ` (±${Math.round(accuracyMeters!)} m)` : '';
-    return `Location is not precise enough${accuracy}; this sign-in requires accuracy within 100 m. Keep Wi-Fi and Windows Location services on, then retry. Any WFH exemption is checked by the server.`;
+    return `Location is not precise enough${accuracy}; this sign-in requires accuracy within 100 m. Keep Wi-Fi and your device's location services on, then retry. Any WFH exemption is checked by the server.`;
   }
   return messages[reason] ?? 'Location could not be captured.';
 }
@@ -426,7 +426,7 @@ function DesktopHandoffNotice({ handoff, onRefresh, onHandoffReady, refreshing, 
         const expiresAt = Date.parse(result.expires_at_utc);
         if (!pairUrl || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) throw new Error('Invalid enrollment response.');
         setEnrollment({ clientDeviceUuid, expiresAt, launchUrl: pairUrl });
-        setPairingMessage('Choose Pair this desktop below. Windows may ask permission to open EEV Workforce.');
+        setPairingMessage('Choose Pair this desktop below. Your system may ask permission to open EEV Workforce.');
       } catch (failure) {
         setPairingError(failure instanceof ApiError && failure.status === 426
           ? 'Desktop companion pairing requires an HTTPS connection.'
@@ -436,8 +436,8 @@ function DesktopHandoffNotice({ handoff, onRefresh, onHandoffReady, refreshing, 
     {enrollment && <div className="desktop-actions"><a className="desktop-launch" href={enrollment.launchUrl}>Pair this desktop</a><button type="button" onClick={() => void copyLink(enrollment.launchUrl, 'Pairing link')}>Copy pairing link</button><small>The one-time pairing link expires shortly. No code is saved in browser storage.</small></div>}
     {pairingMessage && <p role="status">{pairingMessage}</p>}
     {pairingError && <p className="inline-error" role="alert">{pairingError}</p>}
-    {handoff.status === 'not_paired' && desktopDownloadUrl && <a className="desktop-launch" href={desktopDownloadUrl} target="_blank" rel="noopener noreferrer">Download EEV Workforce Windows installer</a>}
-    {handoff.status === 'not_paired' && !desktopDownloadUrl && <small>The Windows installer has not been published to this portal yet.</small>}
+    {handoff.status === 'not_paired' && desktopDownloadUrl && <a className="desktop-launch" href={desktopDownloadUrl} target="_blank" rel="noopener noreferrer">Download EEV Workforce desktop installer</a>}
+    {handoff.status === 'not_paired' && !desktopDownloadUrl && <small>The desktop installer has not been published to this portal yet.</small>}
     {handoff.status === 'device_selection_required' && <div className="desktop-actions">
       <select aria-label="Paired desktop device" value={deviceId} onChange={(event) => setDeviceId(event.target.value)}>
         <option value="">Select device</option>{handoff.devices?.map((device) => <option value={device.id} key={device.id}>{device.name}</option>)}
@@ -446,7 +446,7 @@ function DesktopHandoffNotice({ handoff, onRefresh, onHandoffReady, refreshing, 
     {launchUrl && <div className="desktop-actions"><a className="desktop-launch" href={launchUrl}>Open desktop companion</a><button type="button" onClick={() => void copyLink(launchUrl, 'Session link')}>Copy session link</button></div>}
     {copiedUrl && <p role="status">{copiedUrl}</p>}
     {handoff.status !== 'device_selection_required' && <button type="button" className="text-button" disabled={refreshing} onClick={() => onRefresh()}>{refreshing ? 'Checking…' : 'Check desktop availability'}</button>}
-    {handoff.status === 'launch_ready' && <small>If Windows has no registered companion, nothing is claimed as connected; continue in the browser or contact IT.</small>}
+    {handoff.status === 'launch_ready' && <small>If this device has no registered companion, nothing is claimed as connected; continue in the browser or contact IT.</small>}
   </section>;
 }
 

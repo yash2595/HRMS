@@ -1,7 +1,8 @@
 const BUSINESS_TIMEZONE = 'Asia/Kolkata';
 
 const SENSITIVE_KEY_PATTERN = /password|token|secret|credential|private|raw_payload|content_path|storage_key|sha256/i;
-const RAW_TECHNICAL_KEYS = /^(basis|.*_basis|duration_notice|workload_basis|evidence_basis|generated_at_utc|endpoint)$/i;
+const RAW_TECHNICAL_KEYS = /^(basis|.*_basis|duration_notice|workload_basis|evidence_basis|generated_at_utc|endpoint|created_at|updated_at|deleted_at|uuid|event_id|payload_hash|guard_name|model_type|notifiable_type|notifiable_id|source_url|sort_order|work_timezone|client_device_uuid)$/i;
+const REDUNDANT_FOREIGN_KEYS = /^(user_id|office_id|leave_type_id|attendance_day_id|attendance_session_id|work_mode_interval_id|project_task_id|device_id|shift_id|schedule_id|work_schedule_id|cycle_id|template_id|asset_id|client_id|owner_id|organizer_user_id|reviewer_user_id|actor_user_id|.*_by|.*_by_user_id)$/i;
 
 const ACRONYMS = new Map<string, string>([
   ['api', 'API'],
@@ -229,6 +230,13 @@ export function formatTimestamp(value: string, timezone = BUSINESS_TIMEZONE): st
   }).format(parsed);
 }
 
+const STATUS_TOKENS = new Set([
+  'absent', 'active', 'approved', 'archived', 'cancelled', 'cleared', 'closed', 'completed', 'connected',
+  'draft', 'ended', 'expired', 'failed', 'idle', 'inactive', 'issued', 'locked', 'lost', 'offline', 'online',
+  'open', 'paused', 'pending', 'present', 'published', 'queued', 'rejected', 'returned', 'revoked', 'running',
+  'scheduled', 'submitted', 'unknown', 'verified', 'withdrawn',
+]);
+
 export function formatEnumText(value: string): string {
   const trimmed = value.trim();
   if (!trimmed) return '—';
@@ -241,6 +249,9 @@ export function formatEnumText(value: string): string {
       if (acronym) return acronym;
       return index === 0 ? word.charAt(0).toUpperCase() + word.slice(1) : word;
     }).join(' ');
+  }
+  if (STATUS_TOKENS.has(trimmed)) {
+    return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
   }
   return trimmed;
 }
@@ -353,16 +364,23 @@ export function formatReadableValue(
   return String(value);
 }
 
+export function isRedundantForeignKey(key: string, row: Record<string, unknown>): boolean {
+  if (key === 'id') return true;
+  if (REDUNDANT_FOREIGN_KEYS.test(key)) return true;
+  if (key.endsWith('_id') && Object.hasOwn(row, `${key.slice(0, -3)}_name`)) return true;
+  if (key === 'employee_id' && (Object.hasOwn(row, 'employee_name') || Object.hasOwn(row, 'name'))) return true;
+  if (key === 'project_id' && Object.hasOwn(row, 'project_name')) return true;
+  if (key === 'team_id' && Object.hasOwn(row, 'team_name')) return true;
+  if (key === 'department_id' && Object.hasOwn(row, 'department_name')) return true;
+  if (key === 'employee_id' || key === 'project_id' || key === 'team_id' || key === 'department_id') return true;
+  return false;
+}
+
 export function cleanRecordFields(row: Record<string, unknown>): Array<[string, string]> {
   return Object.entries(row)
-    .filter(([key, value]) => !isSensitiveKey(key) && !isHiddenTechnicalKey(key) && !(typeof value === 'string' && /^\/api\/v\d+\//.test(value.trim())))
-    .filter(([key]) => !(key === 'id' && [row.name, row.employee_name, row.full_name, row.title, row.subject].some((v) => typeof v === 'string' && v.length > 0)))
-    .filter(([key]) => !(key.endsWith('_id') && Object.hasOwn(row, `${key.slice(0, -3)}_name`)))
-    .filter(([key]) => !(key === 'employee_id' && (Object.hasOwn(row, 'employee_name') || Object.hasOwn(row, 'name'))))
-    .filter(([key]) => !(key === 'project_id' && Object.hasOwn(row, 'project_name')))
-    .filter(([key]) => !(key === 'team_id' && Object.hasOwn(row, 'team_name')))
-    .filter(([key]) => !(key === 'department_id' && Object.hasOwn(row, 'department_name')))
-    .map(([key, value]) => [formatFieldLabel(key), formatReadableValue(key, value, 0, row)]);
+    .filter(([key, value]) => value !== null && value !== undefined && value !== '' && !isSensitiveKey(key) && !isHiddenTechnicalKey(key) && !isRedundantForeignKey(key, row) && !(typeof value === 'string' && /^\/api\/v\d+\//.test(value.trim())))
+    .map(([key, value]): [string, string] => [formatFieldLabel(key), formatReadableValue(key, value, 0, row)])
+    .filter(([, formatted]) => formatted !== '—' && formatted !== '');
 }
 
 export function isSectionAvailable(section: Record<string, unknown> | undefined): boolean {

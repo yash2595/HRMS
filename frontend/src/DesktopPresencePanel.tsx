@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { api } from './api';
+import { ApiError, api } from './api';
 
 type PresenceRow = {
   employee_id: number;
@@ -30,7 +30,8 @@ export function DesktopPresencePanel({ enabled = true }: { enabled?: boolean }) 
     queryKey: ['desktop-presence-dashboard'],
     queryFn: () => api<PresencePayload>('/api/v1/desktop/presence?per_page=100'),
     enabled,
-    refetchInterval: 45_000,
+    retry: false,
+    refetchInterval: (q) => (q.state.error instanceof ApiError && q.state.error.status === 426 ? false : 45_000),
     refetchIntervalInBackground: false,
   });
   const rows = Array.isArray(query.data?.data) ? query.data.data : [];
@@ -39,7 +40,7 @@ export function DesktopPresencePanel({ enabled = true }: { enabled?: boolean }) 
     <h2>Desktop connectivity</h2>
     {!enabled ? <p className="dashboard-empty">Desktop status is unavailable for this workspace.</p>
       : query.isPending ? <p role="status">Loading authorized desktop status…</p>
-        : query.isError ? <p role="alert" className="status error">Desktop status could not be refreshed for this workspace.</p>
+        : query.isError ? <p role="alert" className="status error">{query.error instanceof ApiError && query.error.status === 426 ? 'Live desktop telemetry requires an HTTPS connection.' : 'Desktop status could not be refreshed for this workspace.'}</p>
           : rows.length === 0 ? <p className="dashboard-empty">No active paired desktop devices are in this authorized scope.</p>
             : <div className="employee-table-wrap"><table><thead><tr><th>Employee</th><th>Connection</th><th>Work state</th><th>Last heartbeat</th></tr></thead>
               <tbody>{rows.map((row) => <tr key={`${row.employee_id}:${row.device_name ?? 'device'}`}>

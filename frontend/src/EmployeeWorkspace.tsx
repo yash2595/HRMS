@@ -63,7 +63,8 @@ export function EmployeeWorkspaceDashboard({ name = 'Employee', unread = 0, offi
   const todayStr = istDate(0);
   const weekFrom = istDate(-6);
 
-  const [workModeChoice, setWorkModeChoice] = useState<'office' | 'remote'>('office');
+  const [workModeChoice, setWorkModeChoice] = useState<'office' | 'remote'>(() => (officeId ? 'office' : 'remote'));
+  const effectiveWorkMode: 'office' | 'remote' = workModeChoice === 'office' && !officeId ? 'remote' : workModeChoice;
   const [activityMode, setActivityMode] = useState<'SYSTEM_WORK' | 'NON_SYSTEM_WORK'>('SYSTEM_WORK');
   const [queueTab, setQueueTab] = useState<'meetings' | 'tasks'>('meetings');
   const [summaryDraft, setSummaryDraft] = useState<string | null>(null);
@@ -210,15 +211,12 @@ export function EmployeeWorkspaceDashboard({ name = 'Employee', unread = 0, offi
   const sessionActionMutation = useMutation({
     mutationFn: async (kind: 'checkin' | 'checkout' | 'break-start' | 'break-end') => {
       if (kind === 'checkin') {
-        if (workModeChoice === 'office' && !officeId) {
-          throw new Error('No active office is assigned to this employee.');
-        }
         const loc = await getGeoLocation();
         return api('/api/v1/attendance/work-sessions', {
           method: 'POST',
           body: JSON.stringify({
-            work_mode: workModeChoice,
-            ...(workModeChoice === 'office' && officeId ? { office_id: officeId } : {}),
+            work_mode: effectiveWorkMode,
+            ...(effectiveWorkMode === 'office' && officeId ? { office_id: officeId } : {}),
             location: loc,
           }),
         });
@@ -503,10 +501,10 @@ export function EmployeeWorkspaceDashboard({ name = 'Employee', unread = 0, offi
           </div>
           <div className="er" style={{ borderTop: '1px solid var(--ln)', flexWrap: 'wrap', gap: 8 }}>
             <b style={{ marginRight: 'auto', whiteSpace: 'nowrap' }}>Work Mode:</b>
-            <button type="button" className={`chp ${workModeChoice === 'office' ? 'on' : ''}`} onClick={() => setWorkModeChoice('office')}>
+            <button type="button" disabled={!officeId} title={!officeId ? 'No office geofence assigned — using WFH' : undefined} className={`chp ${effectiveWorkMode === 'office' ? 'on' : ''}`} onClick={() => setWorkModeChoice('office')}>
               <PortalIcon name="brief" size={14} /> Office
             </button>
-            <button type="button" className={`chp ${workModeChoice === 'remote' ? 'on' : ''}`} onClick={() => setWorkModeChoice('remote')}>
+            <button type="button" className={`chp ${effectiveWorkMode === 'remote' ? 'on' : ''}`} onClick={() => setWorkModeChoice('remote')}>
               <PortalIcon name="home" size={14} /> WFH
             </button>
           </div>
