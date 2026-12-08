@@ -136,6 +136,26 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   }
 }
 
+export function pauseCurrentTaskTimerOnTabExit(): void {
+  if (typeof document === 'undefined' || typeof crypto === 'undefined') return;
+  const eventId = typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : (() => {
+        if (typeof crypto.getRandomValues !== 'function') return null;
+        const bytes = crypto.getRandomValues(new Uint8Array(16));
+        bytes[6] = (bytes[6] & 0x0f) | 0x40;
+        bytes[8] = (bytes[8] & 0x3f) | 0x80;
+        const hex = [...bytes].map((value) => value.toString(16).padStart(2, '0')).join('');
+        return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+      })();
+  if (!eventId) return;
+  void api('/api/v1/attendance/me/task-time/pause-on-tab-close', {
+    method: 'POST',
+    keepalive: true,
+    body: JSON.stringify({ event_id: eventId }),
+  }).catch(() => {});
+}
+
 export async function apiBlob(path: string): Promise<Blob> {
   if (!path.startsWith('/api/v1/') || path.startsWith('//')) throw new Error('Invalid protected content path.');
   const response = await fetch(path, {

@@ -158,6 +158,47 @@ class EmployeeTaskTimeTrackingService
     }
 
     /** @param array{source:string,system_access_session_id:int,desktop_device_id:?int} $client */
+    public function pauseCurrent(User $actor, string $eventId, array $client): ?EmployeeTaskTimeInterval
+    {
+        $eventId = strtolower($eventId);
+
+        return DB::transaction(function () use ($actor, $eventId, $client): ?EmployeeTaskTimeInterval {
+            $employee = $this->lockEmployee($actor);
+            $now = CarbonImmutable::now('UTC');
+            $this->assertCurrentAccessSession($employee, $client, $now);
+            $interval = EmployeeTaskTimeInterval::query()->where('employee_id', $employee->id)
+                ->whereNull('ended_at_utc')->lockForUpdate()->first();
+
+            if ($interval === null) {
+                $previous = EmployeeTaskTimeInterval::query()->where('employee_id', $employee->id)
+                    ->where('ended_event_id', $eventId)->first();
+                if ($previous === null) {
+                    $this->assertEventUnused((int) $employee->id, $eventId);
+
+                    return null;
+                }
+
+                $hash = $this->eventHash('paused', $actor, (int) $previous->project_id, (int) $previous->project_task_id, $client);
+
+                return $this->endReplay((int) $employee->id, $eventId, $hash);
+            }
+
+            $hash = $this->eventHash('paused', $actor, (int) $interval->project_id, (int) $interval->project_task_id, $client);
+            $this->assertEventUnused((int) $employee->id, $eventId);
+            $closeAt = $now;
+            $closeReason = 'paused';
+            $expired = $this->expiredBoundary($interval, $now);
+            if ($expired !== null && $expired['at']->greaterThan($interval->started_at_utc)) {
+                $closeAt = $expired['at'];
+                $closeReason = $expired['reason'];
+            }
+            $this->closeInterval($interval, $actor, $closeReason, $eventId, $hash, $closeAt);
+
+            return $interval->fresh();
+        }, 3);
+    }
+
+    /** @param array{source:string,system_access_session_id:int,desktop_device_id:?int} $client */
     public function stop(User $actor, int $projectId, int $taskId, string $eventId, array $client): EmployeeTaskTimeInterval
     {
         return $this->endByEmployee($actor, $projectId, $taskId, $eventId, $client, 'stopped');

@@ -1284,13 +1284,22 @@ class ProjectManagementTest extends TestCase
             ]), QueryException::class);
 
             $this->authenticate($worker['user'], 'Employee');
+            $pauseEvent = (string) Str::uuid();
+            $paused = $this->postJson('/api/v1/attendance/me/task-time/pause-on-tab-close', ['event_id' => $pauseEvent])
+                ->assertOk()->json('data');
+            $this->assertSame('paused', $paused['end_reason']);
+            $pauseReplay = $tracking->pauseCurrent($worker['user'], $pauseEvent, $client);
+            $this->assertSame($paused['id'], $pauseReplay?->id);
+            $this->assertNull($tracking->current($worker['user']));
+            $resumed = $tracking->resume($worker['user'], (int) $project['id'], (int) $task['id'], (string) Str::uuid(), $client);
             $stopEvent = (string) Str::uuid();
             usleep(100000);
             $stopped = $tracking->stop($worker['user'], (int) $project['id'], (int) $task['id'], $stopEvent, $client);
             $stopReplay = $tracking->stop($worker['user'], (int) $project['id'], (int) $task['id'], $stopEvent, $client);
             $this->assertSame($stopped->id, $stopReplay->id);
-            $this->assertSame('stopped', DB::table('employee_task_time_intervals')->where('id', $first->id)->value('end_reason'));
-            $this->assertNotNull(DB::table('employee_task_time_intervals')->where('id', $first->id)->value('ended_at_utc'));
+            $this->assertSame('paused', DB::table('employee_task_time_intervals')->where('id', $first->id)->value('end_reason'));
+            $this->assertSame('stopped', DB::table('employee_task_time_intervals')->where('id', $resumed->id)->value('end_reason'));
+            $this->assertNotNull(DB::table('employee_task_time_intervals')->where('id', $resumed->id)->value('ended_at_utc'));
             $this->assertNull($tracking->current($worker['user']));
             $this->postJson('/api/v1/projects/'.$project['id'].'/tasks/'.$task['id'].'/task-time/start',
                 ['event_id' => (string) Str::uuid(), 'employee_id' => $worker['employee']->id])

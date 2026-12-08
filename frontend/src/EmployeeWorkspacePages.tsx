@@ -436,7 +436,7 @@ function TaskTimer({ employeeId, onChanged }: { employeeId: number; onChanged: (
   const activeTimerSummary = active
     ? `${selectedProjectName ?? (typeof active.project_name === 'string' ? active.project_name : `Project ${currentProject || '—'}`)} · ${activeTaskTitle ?? (currentTask ? `Task ${currentTask}` : 'Active task')} · ${timerStatusText}${rawStarted ? ` · Started ${formatTimestamp(rawStarted)}` : ''}${liveElapsed}`
     : 'No running timer';
-  return <section className="glass-card employee-action-form"><h2>Task timer</h2><p>Projects and currently assigned tasks come from your authorized Laravel API scope. Timer eligibility remains server-enforced.</p>
+  return <section className="glass-card employee-action-form"><h2>Task timer</h2><p>Projects and currently assigned tasks come from your authorized Laravel API scope. Timer eligibility remains server-enforced.</p><p className="task-timer-tab-close-note">Closing this portal tab automatically pauses the running task timer. Resume it when you return.</p>
     <p>{current.isPending ? 'Loading timer…' : current.isError ? 'Current timer could not be verified.' : activeTimerSummary}</p>
     {current.isError && <p role="alert">Timer state is unavailable; start, resume, pause and stop are disabled until it can be checked. <button onClick={() => void current.refetch()}>Retry</button></p>}
     {desktopPresence.isError
