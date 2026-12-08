@@ -13,6 +13,8 @@ class EmployeeInvitationMail extends Mailable
 
     public function __construct(
         public readonly string $employeeNumber,
+        public readonly string $recipientEmail,
+        #[\SensitiveParameter] private readonly string $activationCode,
         #[\SensitiveParameter] string $invitationUrl,
         public readonly CarbonInterface $expiresAt,
     ) {
@@ -31,6 +33,8 @@ class EmployeeInvitationMail extends Mailable
             text: 'emails.employee-invitation-text',
             with: [
                 'employeeNumber' => $this->employeeNumber,
+                'recipientEmail' => $this->recipientEmail,
+                'activationCode' => $this->activationCode,
                 'invitationUrl' => $this->invitationUrl,
                 'expiresAt' => $this->expiresAt,
             ],
@@ -41,6 +45,8 @@ class EmployeeInvitationMail extends Mailable
     {
         return [
             'employeeNumber' => $this->employeeNumber,
+            'recipientEmail' => $this->recipientEmail,
+            'activationCode' => '[REDACTED]',
             'invitationUrl' => '[REDACTED]',
             'expiresAt' => $this->expiresAt,
         ];

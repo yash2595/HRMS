@@ -51,7 +51,7 @@ class EmployeeInvitationDelivery
             ? ''
             : (str_contains($baseUrl, '?') ? '&' : '?');
         $invitationUrl = $baseUrl.$separator.http_build_query(
-            ['token' => $event->token],
+            ['token' => $event->token, 'email' => $event->invitation->recipient_email],
             '',
             '&',
             PHP_QUERY_RFC3986,
@@ -65,6 +65,8 @@ class EmployeeInvitationDelivery
         try {
             Mail::to($event->invitation->recipient_email)->send(new EmployeeInvitationMail(
                 $employeeNumber,
+                $event->invitation->recipient_email,
+                $event->token,
                 $invitationUrl,
                 $event->invitation->expires_at,
             ));

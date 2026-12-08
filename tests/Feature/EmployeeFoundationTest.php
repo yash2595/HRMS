@@ -276,6 +276,8 @@ class EmployeeFoundationTest extends TestCase
             return $mail->hasTo($payload['official_email'])
                 && $mail->employeeNumber === $employee->employee_number
                 && str_contains($body, $employee->employee_number)
+                && str_contains($body, 'one-time activation code')
+                && str_contains($body, $payload['official_email'])
                 && str_contains($body, 'https://portal.example.test/activate?token=')
                 && ! str_contains($body, 'untrusted.example.test')
                 && $token !== ''
@@ -939,7 +941,15 @@ class EmployeeFoundationTest extends TestCase
             ])->assertUnprocessable()->assertJsonValidationErrors('password');
             $this->assertSame('pending', $second['invitation']->fresh()->status);
 
-            $accepted = $service->accept($second['token'], 'Valid!Password123456');
+            $this->postJson('/api/v1/invitations/activate', [
+                'email' => 'other@example.test',
+                'token' => $second['token'],
+                'password' => 'Valid!Password123456',
+                'password_confirmation' => 'Valid!Password123456',
+            ])->assertUnprocessable()->assertJsonValidationErrors('invitation');
+            $this->assertSame('pending', $second['invitation']->fresh()->status);
+
+            $accepted = $service->accept($second['token'], 'Valid!Password123456', $employee->user->email);
             $this->assertSame('accepted', $accepted->status);
             $this->assertNotNull($accepted->accepted_at);
             $this->assertSame('active', $employee->user->fresh()->account_status);

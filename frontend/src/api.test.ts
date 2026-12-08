@@ -72,10 +72,10 @@ describe('central API client', () => {
       .mockResolvedValueOnce({ ok: true, json: async () => ({}) })
       .mockResolvedValueOnce({ ok: true, json: async () => ({ message: 'Account activated.' }) });
     vi.stubGlobal('fetch', fetchMock);
-    await activateInvitation('single-use-token', 'StrongPassword!123', 'StrongPassword!123');
+    await activateInvitation('single-use-token', 'StrongPassword!123', 'StrongPassword!123', 'employee@example.test');
     expect(fetchMock.mock.calls[1]).toMatchObject(['/api/v1/invitations/activate', expect.objectContaining({
       method: 'POST', credentials: 'same-origin',
-      body: JSON.stringify({ token: 'single-use-token', password: 'StrongPassword!123', password_confirmation: 'StrongPassword!123' }),
+      body: JSON.stringify({ token: 'single-use-token', email: 'employee@example.test', password: 'StrongPassword!123', password_confirmation: 'StrongPassword!123' }),
       headers: expect.objectContaining({ 'X-XSRF-TOKEN': 'csrf-value' }),
     })]);
   });

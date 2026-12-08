@@ -2,13 +2,29 @@
 
 namespace Tests\Unit;
 
+use App\Mail\EmployeeInvitationMail;
 use App\Models\EmployeeInvitation;
 use App\Services\Employees\EmployeeInvitationService;
+use Carbon\CarbonImmutable;
 use Illuminate\Validation\ValidationException;
 use Tests\TestCase;
 
 class EmployeeInvitationSecurityTest extends TestCase
 {
+    public function test_invitation_email_shows_manual_activation_credentials_without_exposing_them_in_debug_output(): void
+    {
+        $code = str_repeat('a', 64);
+        $mail = new EmployeeInvitationMail('EEV-123', 'employee@example.test', $code,
+            'https://portal.example.test/activate-invitation?token='.$code.'&email=employee%40example.test',
+            CarbonImmutable::now('UTC')->addDay());
+
+        $body = $mail->render();
+        $this->assertStringContainsString('employee@example.test', $body);
+        $this->assertStringContainsString($code, $body);
+        $this->assertStringContainsString('Your employee ID is not the activation code', $body);
+        $this->assertSame('[REDACTED]', $mail->__debugInfo()['activationCode']);
+    }
+
     public function test_raw_token_hash_is_hidden_from_invitation_serialization(): void
     {
         $invitation = new EmployeeInvitation([

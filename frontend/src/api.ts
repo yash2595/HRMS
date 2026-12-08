@@ -166,11 +166,11 @@ export async function onboardingStatus(): Promise<OnboardingStatus> {
   return (await api<{ data: OnboardingStatus }>('/api/v1/onboarding')).data;
 }
 
-export async function activateInvitation(token: string, password: string, passwordConfirmation: string): Promise<void> {
+export async function activateInvitation(token: string, password: string, passwordConfirmation: string, email?: string): Promise<void> {
   await csrfCookie();
   await api('/api/v1/invitations/activate', {
     method: 'POST',
-    body: JSON.stringify({ token, password, password_confirmation: passwordConfirmation }),
+    body: JSON.stringify({ token, ...(email ? { email } : {}), password, password_confirmation: passwordConfirmation }),
   });
 }
 

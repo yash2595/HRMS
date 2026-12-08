@@ -109,7 +109,7 @@ class EmployeeInvitationService
         }, 3);
     }
 
-    public function accept(string $token, string $password): EmployeeInvitation
+    public function accept(string $token, string $password, ?string $email = null): EmployeeInvitation
     {
         if (! preg_match('/\A[0-9a-f]{64}\z/D', $token)) {
             throw ValidationException::withMessages(['invitation' => 'Invalid or expired invitation.']);
@@ -121,7 +121,7 @@ class EmployeeInvitationService
 
         $tokenHash = hash('sha256', $token);
 
-        return DB::transaction(function () use ($tokenHash, $password): EmployeeInvitation {
+        return DB::transaction(function () use ($tokenHash, $password, $email): EmployeeInvitation {
             $identity = EmployeeInvitation::query()->where('token_hash', $tokenHash)->first();
             if ($identity === null) {
                 throw ValidationException::withMessages(['invitation' => 'Invalid or expired invitation.']);
@@ -137,7 +137,8 @@ class EmployeeInvitationService
                 || $employee->user_id !== $user->id || $employee->status !== 'active'
                 || $employee->archived_at !== null || $employee->employment_ended_at !== null
                 || $user->account_status !== 'pending' || $user->email_verified_at !== null
-                || mb_strtolower($user->email) !== $invitation->recipient_email) {
+                || mb_strtolower($user->email) !== $invitation->recipient_email
+                || ($email !== null && mb_strtolower(trim($email)) !== $invitation->recipient_email)) {
                 throw ValidationException::withMessages(['invitation' => 'Invalid or expired invitation.']);
             }
 

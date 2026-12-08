@@ -14,11 +14,12 @@ class EmployeeInvitationActivationController extends Controller
     {
         $data = $request->validate([
             'token' => ['required', 'string', 'max:128'],
+            'email' => ['nullable', 'email', 'max:255'],
             'password' => ['required', 'string', 'max:255', 'confirmed'],
         ]);
 
         try {
-            $invitations->accept($data['token'], $data['password']);
+            $invitations->accept($data['token'], $data['password'], $data['email'] ?? null);
         } catch (ValidationException $exception) {
             if (array_key_exists('invitation', $exception->errors())) {
                 throw ValidationException::withMessages(['invitation' => 'Invalid or expired invitation.']);
