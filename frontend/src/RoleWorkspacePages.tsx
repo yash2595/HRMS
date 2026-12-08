@@ -33,6 +33,17 @@ type Panel = { title: string; endpoint: string; description?: string };
 type Row = Record<string, unknown>;
 type PagePayload = { data?: unknown; meta?: Record<string, unknown> };
 
+export function employeeInvitationIdentity(row: Row): { employeeName: string; employeeIdLabel: string | null } {
+  const employeeNumber = typeof row.employee_number === 'string' && row.employee_number.trim() !== ''
+    ? row.employee_number
+    : null;
+
+  return {
+    employeeName: typeof row.employee_name === 'string' && row.employee_name.trim() !== '' ? row.employee_name : 'Employee',
+    employeeIdLabel: employeeNumber === null ? null : `Employee ID (not activation code): ${employeeNumber}`,
+  };
+}
+
 const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
 const dateOffset = (days: number) => { const date = new Date(); date.setDate(date.getDate() + days); return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(date); };
 const distanceMeters = (lat1: number, lon1: number, lat2: number, lon2: number) => {
@@ -1831,10 +1842,12 @@ export function EmployeeProvisioning({ workspace = 'HR' }: { workspace?: 'HR' | 
     {invitationNotice && <p role="status">{invitationNotice}</p>}
     <div className="role-lifecycle-list">
       <h3>Pending employee invitations</h3>
+      <p>Activation codes are sent to the employee’s official email and are not shown here. The employee ID is not an activation code; reissue the invitation after email delivery is configured.</p>
       {invitations.isPending ? <p role="status">Loading pending invitations…</p> : invitations.isError ? <p role="alert" className="status error">Pending invitations are unavailable for this workspace.</p> : pendingInvitations.length === 0 ? <p className="status">No pending employee invitations.</p> : pendingInvitations.map((row, index) => {
         const invitationId = Number(row.id ?? 0);
+        const identity = employeeInvitationIdentity(row);
         return <div className="role-lifecycle-row" key={invitationId || index}>
-          <p>{String(row.employee_name ?? 'Employee')}{row.employee_number ? ` · ${String(row.employee_number)}` : ''} · {String(row.recipient_email ?? '')} · Expires: {row.expires_at ? formatTimestamp(String(row.expires_at)) : '—'}</p>
+          <p>{identity.employeeName}{identity.employeeIdLabel ? ` · ${identity.employeeIdLabel}` : ''} · Recipient: {String(row.recipient_email ?? '')} · Expires: {row.expires_at ? formatTimestamp(String(row.expires_at)) : '—'}</p>
           <div className="role-action-row">
             <button className="secondary-button" type="button" disabled={!invitationId || reissueInvitation.isPending || cancelInvitation.isPending} onClick={() => reissueInvitation.mutate(invitationId)}>Reissue invitation</button>
             <button className="text-button" type="button" disabled={!invitationId || reissueInvitation.isPending || cancelInvitation.isPending} onClick={() => cancelInvitation.mutate(invitationId)}>Cancel</button>
