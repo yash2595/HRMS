@@ -73,14 +73,16 @@ class AttendanceLocationVerifier
         }
 
         if ($workMode === 'office') {
-            $outcome = $this->officeGeofences->verify($employee, $location, $nowUtc, $officeId);
+            $outcome = $this->officeGeofences->verifyAttendance($employee, $location, $nowUtc, $officeId);
+            $geofenceTestBypassed = (bool) ($outcome['geofence_test_bypassed'] ?? false);
 
             return [
                 'latitude' => (float) $location['latitude'],
                 'longitude' => (float) $location['longitude'],
                 'accuracy_meters' => (float) $location['accuracy_meters'],
                 'captured_at_utc' => CarbonImmutable::parse($location['captured_at'])->utc(),
-                'verification_status' => 'verified',
+                'verification_status' => $geofenceTestBypassed ? 'pending' : 'verified',
+                'geofence_test_bypassed' => $geofenceTestBypassed,
                 'approved_work_location_id' => null,
                 'office_id' => $outcome['office_id'],
                 'distance_meters' => round($outcome['distance_meters'], 2),

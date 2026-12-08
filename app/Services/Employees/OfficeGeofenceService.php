@@ -6,10 +6,13 @@ use App\Models\Employee;
 use App\Models\Office;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\ValidationException;
 
 class OfficeGeofenceService
 {
+    private const ATTENDANCE_TEST_MAX_DISTANCE_METERS = 1000;
+
     public function __construct(private readonly EmployeeOfficeAssignmentResolver $assignments) {}
 
     public function effectiveOffice(Employee $employee, CarbonImmutable $at): Office
@@ -36,9 +39,50 @@ class OfficeGeofenceService
     }
 
     /** @param array{latitude: float, longitude: float, accuracy_meters: float, captured_at: string} $location
+     * @return array{office_id: int, distance_meters: float, radius_meters: int, geofence_test_bypassed?: bool}
+     */
+    public function verifyAttendance(Employee $employee, array $location, CarbonImmutable $at, ?int $requestedOfficeId = null): array
+    {
+        $office = $this->effectiveOffice($employee, $at);
+        if ($requestedOfficeId !== null && $requestedOfficeId !== (int) $office->getKey()) {
+            throw ValidationException::withMessages(['office_id' => 'The selected office is not effective for this employee.']);
+        }
+
+        $bypassUntil = $this->attendanceTestBypassExpiry($at);
+        $result = $this->measureAgainstOffice($office, $location, $bypassUntil !== null);
+
+        if ($bypassUntil !== null && $result['distance_meters'] > $result['radius_meters']) {
+            if ($result['distance_meters'] > self::ATTENDANCE_TEST_MAX_DISTANCE_METERS) {
+                throw ValidationException::withMessages([
+                    'location' => sprintf('The location cannot be verified inside the assigned office (measured %d m from %s; allowed radius %d m).', (int) round($result['distance_meters']), $office->name ?: 'office', $result['radius_meters']),
+                ]);
+            }
+
+            $result['geofence_test_bypassed'] = true;
+            Log::warning('attendance.office_geofence_test_bypass_used', [
+                'employee_id' => (int) $employee->getKey(),
+                'office_id' => (int) $office->getKey(),
+                'distance_meters' => (int) round($result['distance_meters']),
+                'radius_meters' => $result['radius_meters'],
+                'expires_at_utc' => $bypassUntil->toIso8601String(),
+            ]);
+        }
+
+        return $result;
+    }
+
+    /** @param array{latitude: float, longitude: float, accuracy_meters: float, captured_at: string} $location
      * @return array{office_id: int, distance_meters: float, radius_meters: int}
      */
     public function verifyAgainstOffice(Office $office, array $location): array
+    {
+        return $this->measureAgainstOffice($office, $location, false);
+    }
+
+    /** @param array{latitude: float, longitude: float, accuracy_meters: float, captured_at: string} $location
+     * @return array{office_id: int, distance_meters: float, radius_meters: int}
+     */
+    private function measureAgainstOffice(Office $office, array $location, bool $allowOutsideRadiusForTest): array
     {
         if ($office->status !== 'active' || $office->trashed()) {
             throw ValidationException::withMessages(['office_id' => 'The selected office is not active.']);
@@ -65,13 +109,38 @@ class OfficeGeofenceService
         $radius = (int) $office->geofence_radius_meters;
         // Accuracy is independently capped above. Keep the configured radius as the distance boundary;
         // adding the accuracy estimate here would silently shrink that boundary for ordinary browsers.
-        if ($distance > $radius) {
+        if ($distance > $radius && ! $allowOutsideRadiusForTest) {
             throw ValidationException::withMessages([
                 'location' => sprintf('The location cannot be verified inside the assigned office (measured %d m from %s; allowed radius %d m).', (int) round($distance), $office->name ?: 'office', $radius),
             ]);
         }
 
         return ['office_id' => (int) $office->getKey(), 'distance_meters' => $distance, 'radius_meters' => $radius];
+    }
+
+    private function attendanceTestBypassExpiry(CarbonImmutable $now): ?CarbonImmutable
+    {
+        if ((string) config('app.env') !== 'production') {
+            return null;
+        }
+
+        $value = config('auth.location.attendance_test_geofence_bypass_until');
+        if (! is_string($value) || preg_match('/^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:Z|[+-]\\d{2}:\\d{2})$/D', trim($value)) !== 1) {
+            return null;
+        }
+
+        try {
+            $expiresAt = CarbonImmutable::parse($value)->utc();
+        } catch (\Throwable) {
+            return null;
+        }
+
+        $now = $now->utc();
+        if ($expiresAt->lessThanOrEqualTo($now) || $expiresAt->greaterThan($now->addHours(24))) {
+            return null;
+        }
+
+        return $expiresAt;
     }
 
     public function distanceMeters(float $latitude, float $longitude, float $siteLatitude, float $siteLongitude): float

@@ -246,9 +246,13 @@ export function EmployeeWorkspaceDashboard({
         body: '{}',
       });
     },
-    onSuccess: async (_, kind) => {
+    onSuccess: async (response, kind) => {
       const label = kind === 'checkin' ? 'Checked in successfully.' : kind === 'checkout' ? 'Checked out successfully.' : kind === 'break-start' ? 'Break started.' : 'Break ended.';
-      setActionNotice({ text: label });
+      const locationOutcome = asRecord(asRecord(asRecord(response).data).location_outcome);
+      const notice = locationOutcome.geofence_test_bypassed === true
+        ? `${label} Temporary geofence test mode was used; this location is pending review.`
+        : label;
+      setActionNotice({ text: notice });
       await refreshAll();
     },
     onError: (err) => {

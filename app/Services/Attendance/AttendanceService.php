@@ -108,6 +108,10 @@ class AttendanceService
                 'attendance_day_id' => (int) $day->getKey(),
                 'work_mode' => $workMode,
                 'source' => 'manual_entry',
+                'location_verification_status' => $location['verification_status'],
+                'geofence_test_bypassed' => (bool) ($location['geofence_test_bypassed'] ?? false),
+                'location_distance_meters' => $location['distance_meters'] ?? null,
+                'office_radius_meters' => $location['radius_meters'] ?? null,
             ]);
 
             $result = $session->fresh(['attendanceDay', 'office']);
@@ -118,6 +122,7 @@ class AttendanceService
                 'distance_meters' => $location['distance_meters'] ?? null,
                 'radius_meters' => $location['radius_meters'] ?? null,
                 'accuracy_meters' => $location['accuracy_meters'],
+                'geofence_test_bypassed' => (bool) ($location['geofence_test_bypassed'] ?? false),
             ]);
 
             return $result;
@@ -189,6 +194,10 @@ class AttendanceService
             $this->audit->record($actor, 'attendance.session.ended', 'attendance_session', (int) $session->getKey(), null, [
                 'attendance_day_id' => (int) $day->getKey(),
                 'source' => 'manual_entry',
+                'location_verification_status' => $location['verification_status'],
+                'geofence_test_bypassed' => (bool) ($location['geofence_test_bypassed'] ?? false),
+                'location_distance_meters' => $location['distance_meters'] ?? null,
+                'office_radius_meters' => $location['radius_meters'] ?? null,
             ]);
 
             $result = $session->fresh(['attendanceDay', 'office']);
@@ -199,6 +208,7 @@ class AttendanceService
                 'distance_meters' => $location['distance_meters'] ?? null,
                 'radius_meters' => $location['radius_meters'] ?? null,
                 'accuracy_meters' => $location['accuracy_meters'],
+                'geofence_test_bypassed' => (bool) ($location['geofence_test_bypassed'] ?? false),
             ]);
 
             return $result;
