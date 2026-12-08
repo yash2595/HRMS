@@ -1401,7 +1401,7 @@ function OfficeGeofenceManager({ initialSetupEmployee, onSetupComplete }: {
         <label>{initialSetup ? 'Reason for setup (at least 10 characters)' : 'Reason for change'}<textarea required minLength={10} maxLength={500} value={newOffice.change_reason} onChange={(event) => setNewOffice({ ...newOffice, change_reason: event.target.value })} /></label>
         {initialSetup && <p className="setup-step-hint">For example: <strong>Initial office geofence setup</strong>. Enter the reason above; the server saves it in audit history.</p>}
         {initialSetup && <p>Business timezone: Asia/Kolkata.</p>}
-        <button type="submit" disabled={create.isPending || (initialSetup && ([newOffice.latitude, newOffice.longitude, newOffice.geofence_radius_meters].some((value) => !value.trim()))) }>{create.isPending ? 'Creating…' : 'Create office and protected geofence'}</button>
+        <button type="submit" className="primary-button" disabled={create.isPending || (initialSetup && ([newOffice.latitude, newOffice.longitude, newOffice.geofence_radius_meters].some((value) => !value.trim()))) }>{create.isPending ? 'Creating…' : 'Create office and protected geofence'}</button>
       </form>
     </details>
     {!initialSetup && <label className="employee-filter">Search office code or name<input type="search" maxLength={100} value={officeSearch} onChange={(event) => setOfficeSearch(event.target.value)} /></label>}
@@ -1418,7 +1418,7 @@ function OfficeGeofenceManager({ initialSetupEmployee, onSetupComplete }: {
       <label>Current password<input type="password" autoComplete="current-password" value={proof.current_password} onChange={(event) => setProof({ ...proof, current_password: event.target.value })} required /></label>
       <label>MFA code, if enabled<input inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={proof.mfa_code} onChange={(event) => setProof({ ...proof, mfa_code: event.target.value.replace(/\D/g, '').slice(0, 6) })} /></label>
       <label>Reason for change<input minLength={10} maxLength={500} value={proof.change_reason} onChange={(event) => setProof({ ...proof, change_reason: event.target.value })} required /></label>
-      <button type="submit" disabled={save.isPending || !valuesValid || proof.change_reason.trim().length < 10}>{save.isPending ? 'Saving…' : 'Save protected geofence settings'}</button>
+      <button type="submit" className="primary-button" disabled={save.isPending || !valuesValid || proof.change_reason.trim().length < 10}>{save.isPending ? 'Saving…' : 'Save protected geofence settings'}</button>
     </form>}
     <section className="role-lifecycle-row"><h3>Effective-dated employee office assignments</h3>
       <p>{initialSetup ? 'Only your own Admin employee identity is available in this setup flow.' : 'Only active offices with a saved geofence can be assigned. Future assignments take effect at their server-validated UTC start time.'}</p>
@@ -1430,7 +1430,7 @@ function OfficeGeofenceManager({ initialSetupEmployee, onSetupComplete }: {
         {initialSetup ? <p className="setup-step-hint"><strong>Step 2:</strong> After creating the office, select it here, click <strong>Use Current Location to verify office assignment</strong>, then click <strong>Assign office</strong>. Choose Allow if the browser asks for your location.</p> : <label>Effective from (your local time)<input required type="datetime-local" value={effectiveFrom} onChange={(event) => setEffectiveFrom(event.target.value)} /></label>}
         {initialSetup && <button type="button" className="secondary-button" disabled={capturingLocation} onClick={() => captureCurrentLocation('assignment')}>{capturingLocation ? 'Verifying…' : 'Use Current Location to verify office assignment'}</button>}
         {initialSetup && assignmentLocation && <p role="status">Fresh browser location captured (accuracy ±{Math.round(assignmentLocation.accuracy_meters)} m){assignmentDistance !== null ? `; about ${Math.round(assignmentDistance)} m from the saved office pin.` : '.'} Save the assignment promptly.</p>}
-        <button type="submit" disabled={assignOffice.isPending || !employeeId || !selectedAssignmentOfficeId || !effectiveFrom || (initialSetup && !assignmentLocation)}>{assignOffice.isPending ? 'Saving…' : 'Assign office'}</button>
+        <button type="submit" className="primary-button" disabled={assignOffice.isPending || !employeeId || !selectedAssignmentOfficeId || !effectiveFrom || (initialSetup && !assignmentLocation)}>{assignOffice.isPending ? 'Saving…' : 'Assign office'}</button>
       </form>
       {employeeId && <>{assignmentsQuery.isPending && <p role="status">Loading assignment history…</p>}{assignmentsQuery.isError && <p role="alert" className="status error">Office assignment history is unavailable.</p>}
         {assignmentRows.map((assignment) => <div className="role-lifecycle-row" key={String(assignment.id)}><p>{String(offices.find((office) => String(office.id) === String(assignment.office_id))?.name ?? `Office ${assignment.office_id}`)} · {formatEnumText(String(assignment.status ?? 'active'))} · From {typeof assignment.effective_from_utc === 'string' ? formatTimestamp(assignment.effective_from_utc) : '—'} · To {typeof assignment.effective_to_utc === 'string' ? formatTimestamp(assignment.effective_to_utc) : 'Open'}</p>

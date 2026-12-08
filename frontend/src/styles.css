@@ -4606,3 +4606,142 @@ small,
   color: var(--mu);
   border: 1px solid var(--ln);
 }
+
+/* Consistent spacing, padding, and hierarchy across Admin panels and Admin Office geofencing */
+.glass-card > p:not(.status):not(.success-notice):not(.form-error) {
+  margin: 0 0 14px;
+  color: var(--mu);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.glass-card > .status:not(.error),
+.employee-data-card > .status:not(.error),
+.role-form > .status:not(.error),
+.role-lifecycle-row > .status:not(.error) {
+  margin: 12px 0 0;
+  padding: 4px 0;
+}
+
+.glass-card > .status:not(.error):last-child,
+.employee-data-card > .status:not(.error):last-child,
+.role-form > .status:not(.error):last-child {
+  margin-bottom: 0;
+}
+
+.glass-card > .role-action-row {
+  margin: 14px 0;
+}
+
+.glass-card > .role-action-row:last-child {
+  margin-bottom: 0;
+}
+
+.glass-card > .employee-table-wrap,
+.employee-data-card > .employee-table-wrap {
+  margin-top: 16px;
+}
+
+.role-task-workspace {
+  display: grid;
+  gap: 16px;
+}
+
+details.role-lifecycle-row,
+.employee-data-card > details.role-lifecycle-row {
+  display: block;
+  margin: 14px 0 18px;
+  padding: 14px 16px;
+  border: 1px solid var(--ln);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--cd) 55%, transparent);
+}
+
+details.role-lifecycle-row > summary {
+  cursor: pointer;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+details.role-lifecycle-row[open] > summary {
+  margin-bottom: 14px;
+}
+
+.employee-data-card > .employee-filter {
+  margin: 14px 0;
+}
+
+.employee-data-card > .employee-actions {
+  margin: 14px 0 18px;
+}
+
+.employee-actions button[aria-pressed="true"] {
+  border-color: var(--a);
+  background: color-mix(in srgb, var(--a) 18%, var(--cd));
+  color: var(--ink);
+  font-weight: 700;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--a) 38%, transparent);
+}
+
+.employee-data-card > .employee-action-form {
+  margin: 16px 0;
+}
+
+.employee-data-card > .employee-action-form:last-child {
+  margin-bottom: 0;
+}
+
+.employee-action-form > h3,
+.role-lifecycle-row > h3 {
+  margin: 0 0 2px;
+  font-size: 15px;
+}
+
+.employee-action-form > p:not(.setup-step-hint):not(.status):not(.form-error),
+.role-lifecycle-row > p:not(.setup-step-hint):not(.status):not(.form-error) {
+  margin: 0;
+  color: var(--mu);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.employee-data-card > section.role-lifecycle-row {
+  margin-top: 20px;
+  padding: 18px 0 4px;
+}
+
+.role-lifecycle-row .role-lifecycle-row {
+  padding: 12px 14px;
+  border: 1px solid var(--ln);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--cd) 45%, transparent);
+}
+
+.role-lifecycle-list {
+  display: grid;
+  gap: 14px;
+  margin-top: 20px;
+}
+
+.role-lifecycle-list > h3 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.employee-action-form + .role-lifecycle-row,
+.employee-action-form + .employee-table-wrap,
+.employee-action-form + .status,
+.employee-actions + .role-lifecycle-row,
+.employee-actions + .employee-action-form,
+.employee-filter + .employee-actions,
+.employee-filter + .role-lifecycle-row,
+.role-form + .role-lifecycle-list {
+  margin-top: 16px;
+}
+
+.employee-action-form > button[type="submit"],
+.employee-action-form > .employee-action-form > button[type="submit"] {
+  margin-top: 4px;
+  min-height: 40px;
+  padding: 9px 16px;
+}
