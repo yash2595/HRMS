@@ -340,7 +340,14 @@ export function formatReadableValue(
       return formatTimestamp(trimmed, tz);
     }
     if (/^\d{2}:\d{2}:\d{2}$/.test(trimmed)) return trimmed.slice(0, 5);
-    return formatEnumText(trimmed);
+    const tz = typeof siblingContext?.work_timezone === 'string' && siblingContext.work_timezone
+      ? siblingContext.work_timezone
+      : BUSINESS_TIMEZONE;
+    const withFormattedDates = trimmed.replace(
+      /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\b/g,
+      (iso) => formatTimestamp(iso, tz),
+    );
+    return formatEnumText(withFormattedDates);
   }
   if (Array.isArray(value)) {
     if (value.length === 0) return 'None';
