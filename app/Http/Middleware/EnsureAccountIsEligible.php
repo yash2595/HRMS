@@ -32,7 +32,8 @@ class EnsureAccountIsEligible
 
         $session = $request->hasSession() ? $request->session() : Auth::guard('web')->getSession();
 
-        $user = User::query()->with('employee')->find($authenticatedUser->getAuthIdentifier());
+        $user = $authenticatedUser;
+        $user->loadMissing('employee');
 
         if ($user === null || ! $user->canCompleteAuthentication()) {
             if ($user !== null) {

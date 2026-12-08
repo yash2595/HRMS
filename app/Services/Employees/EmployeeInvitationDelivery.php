@@ -56,7 +56,9 @@ class EmployeeInvitationDelivery
             '&',
             PHP_QUERY_RFC3986,
         );
-        $employeeNumber = $event->invitation->employee()->value('employee_number');
+        $employeeNumber = $event->invitation->relationLoaded('employee')
+            ? $event->invitation->employee?->employee_number
+            : $event->invitation->employee()->value('employee_number');
 
         if (! is_string($employeeNumber) || $employeeNumber === '') {
             throw new HttpException(503, 'Invitation delivery is temporarily unavailable.');

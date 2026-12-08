@@ -1468,10 +1468,7 @@ export function EmployeeProvisioning({ workspace = 'HR' }: { workspace?: 'HR' | 
   const [invitationError, setInvitationError] = useState('');
   const submissionLock = useRef(false);
   const refreshProvisioning = () => Promise.all([
-    client.invalidateQueries({ queryKey: ['role-panels'] }),
     client.invalidateQueries({ queryKey: ['role-dashboard'] }),
-    client.invalidateQueries({ queryKey: ['provision-catalog'] }),
-    client.invalidateQueries({ queryKey: ['onboarding-provisioning-catalogs'] }),
     client.invalidateQueries({ queryKey: ['employee-invitations'] }),
   ]);
   const save = useMutation({
@@ -1561,8 +1558,9 @@ export function EmployeeProvisioning({ workspace = 'HR' }: { workspace?: 'HR' | 
       <label>Joining date<input type="date" required value={form.joining_date} onChange={(e) => setForm((s) => ({ ...s, joining_date: e.target.value }))} />{fieldError('joining_date') && <span role="alert" className="field-error">{fieldError('joining_date')}</span>}</label>
       <label>Pre-onboarding date<input type="date" required max={form.joining_date || undefined} value={form.pre_onboarding_date} onChange={(e) => setForm((s) => ({ ...s, pre_onboarding_date: e.target.value }))} />{fieldError('pre_onboarding_date') && <span role="alert" className="field-error">{fieldError('pre_onboarding_date')}</span>}</label>
       <label>Employment type<select required value={form.employment_type} onChange={(e) => setForm((s) => ({ ...s, employment_type: e.target.value }))}><option value="">Select employment type</option>{employeeEmploymentTypeOptions.map((employmentType) => <option key={employmentType} value={employmentType}>{employmentType}</option>)}</select>{fieldError('employment_type') && <span role="alert" className="field-error">{fieldError('employment_type')}</span>}</label>
-      <button className="primary-button" disabled={sources.some((query) => query.isPending || query.isError) || save.isPending}>Create and send invitation</button>
+      <button className="primary-button" disabled={sources.some((query) => query.isPending || query.isError) || save.isPending}>{save.isPending ? 'Creating employee & sending invitation…' : 'Create and send invitation'}</button>
     </form>
+    {save.isPending && <p role="status">Provisioning employee and sending invitation email…</p>}
     {save.isError && <p role="alert" className="status error">{save.error instanceof ApiError ? save.error.message : 'Employee could not be provisioned.'}</p>}
     {pendingRecovery && <div className="role-lifecycle-row">
       <p>Pending account created{pendingRecovery.email ? ` for ${pendingRecovery.email}` : ''}. Retry email delivery using Reissue invitation once your mail server is reachable, or cancel the pending invitation.</p>

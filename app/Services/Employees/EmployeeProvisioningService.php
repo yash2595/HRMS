@@ -56,8 +56,10 @@ class EmployeeProvisioningService
         $data = $this->validateProvisioningInput($data);
         $this->invitationDelivery->assertAvailable();
 
+        $invitationToken = null;
+
         try {
-            return $this->structureLock->run(function () use ($actor, $data, $onProvisioned): array {
+            $result = $this->structureLock->run(function () use ($actor, $data, $onProvisioned, &$invitationToken): array {
                 $provisioner = User::query()->whereKey($actor->getKey())->lockForUpdate()->firstOrFail();
                 $this->authorizeProvisioner($provisioner);
                 $roleName = $data['role'] ?? 'Employee';
@@ -169,7 +171,7 @@ class EmployeeProvisioningService
                     'updated_at' => now('UTC'),
                 ]);
                 $onProvisioned?->__invoke($employee, $user, $issued['invitation']);
-                Event::dispatch(new EmployeeInvitationIssued($issued['invitation'], $issued['token']));
+                $invitationToken = $issued['token'];
 
                 return [
                     'employee' => $employee->fresh(),
@@ -187,6 +189,11 @@ class EmployeeProvisioningService
 
             throw $exception;
         }
+
+        $result['invitation']->setRelation('employee', $result['employee']);
+        Event::dispatch(new EmployeeInvitationIssued($result['invitation'], (string) $invitationToken));
+
+        return $result;
     }
 
     /**

@@ -6,6 +6,7 @@ use App\Models\Employee;
 use App\Models\User;
 use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Hash;
@@ -26,11 +27,29 @@ class EmployeeOnboardingService
 
     public function stage(User $user): string
     {
+        if ($user->employee?->id === null) {
+            return 'not_required';
+        }
+        $cacheKey = 'onboarding.stage.'.$user->getKey();
+        if (app()->isProduction()) {
+            $cached = Cache::get($cacheKey);
+            if (is_string($cached)) {
+                return $cached;
+            }
+        }
         $record = $this->record($user);
         if ($record === null) {
+            if (app()->isProduction()) {
+                Cache::put($cacheKey, 'not_required', 300);
+            }
+
             return 'not_required';
         }
         if (in_array($record->status, ['approved', 'completed'], true)) {
+            if (app()->isProduction()) {
+                Cache::put($cacheKey, 'approved', 300);
+            }
+
             return 'approved';
         }
         if ($user->email_verified_at === null || $user->must_change_password) {
