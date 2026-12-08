@@ -650,8 +650,16 @@ textarea:focus-visible {
 }
 
 .status.error,
-.inline-error,
 .form-error {
+  padding: 10px 14px;
+  border: 1px solid rgba(220, 38, 38, .35);
+  border-radius: 12px;
+  background: #fef2f2;
+  color: #991b1b;
+  font-weight: 500;
+}
+
+.inline-error {
   color: #a72535;
 }
 
