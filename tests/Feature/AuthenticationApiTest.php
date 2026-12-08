@@ -728,6 +728,7 @@ class AuthenticationApiTest extends TestCase
         $this->assertSame(1, $sessions->table('sessions')->where('id', $sessionId)->count());
 
         User::query()->whereKey($user->id)->update(['account_status' => 'disabled']);
+        $this->app['auth']->forgetGuards();
 
         $sessionIdBeforeDeactivationCheck = $this->app['session']->driver()->getId();
         $this->assertSame($sessionId, $sessionIdBeforeDeactivationCheck);
@@ -1301,7 +1302,18 @@ class AuthenticationApiTest extends TestCase
     public function test_mfa_enrollment_requires_password_and_confirmation_before_enabled(): void
     {
         [$user, $password] = $this->createActiveEmployee();
-        $this->actingAs($user, 'web');
+        $this->withCredentials();
+        $this->withHeader('Origin', 'http://localhost');
+        $this->postJson('/login', [
+            'email' => $user->email,
+            'password' => $password,
+            'location' => [
+                'latitude' => 19.076,
+                'longitude' => 72.8777,
+                'accuracy_meters' => 20,
+                'captured_at' => now('UTC')->toIso8601String(),
+            ],
+        ])->assertOk();
 
         $this->postJson('/api/v1/me/mfa/enrollment', ['current_password' => 'wrong-password'])->assertUnprocessable();
         $this->assertNull($user->fresh()->two_factor_secret);
@@ -1328,6 +1340,7 @@ class AuthenticationApiTest extends TestCase
         ])->assertOk()->assertJsonPath('enabled', true);
         $this->assertNotNull($user->fresh()->two_factor_confirmed_at);
         $this->assertCount(8, $user->fresh()->recoveryCodes());
+        $this->app['auth']->forgetGuards();
         $this->getJson('/api/v1/me')->assertUnauthorized();
         $this->assertGuest('web');
     }

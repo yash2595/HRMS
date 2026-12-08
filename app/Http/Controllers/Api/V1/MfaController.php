@@ -89,6 +89,10 @@ class MfaController extends Controller
 
         $this->revokeOtherSessions($user);
 
+        Auth::guard('web')->logout();
+        $this->sessionStore($request)->invalidate();
+        $this->sessionStore($request)->regenerateToken();
+
         return $this->privateJson(['enabled' => true, 'confirmed_at' => $user->two_factor_confirmed_at?->toIso8601String()]);
     }
 

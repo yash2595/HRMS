@@ -1118,7 +1118,7 @@ class EmployeeFoundationTest extends TestCase
         $tableCount = $this->testConnection->selectOne(
             "SELECT COUNT(*) AS table_count FROM information_schema.tables WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE'",
         );
-        $this->assertSame(135, (int) $tableCount->table_count);
+        $this->assertSame(136, (int) $tableCount->table_count);
         $organization = $this->createOrganization();
         $manager = $this->createEmployee($organization['designation'], $organization['office']);
         $directReport = $this->createEmployee($organization['designation'], $organization['office']);
@@ -1199,6 +1199,7 @@ class EmployeeFoundationTest extends TestCase
 
         $this->selectWorkspaceForTest($managerUser, 'Manager');
         $managerUser->removeRole($managerRole);
+        $this->forgetWorkspaceContextForTest();
         $this->assertFalse($scope->hasPermission($managerUser->fresh(), 'wfh.requests.decide'));
         $this->assertSame([], $scope->employees($managerUser->fresh(), 'wfh.requests.decide', ['organization'])->pluck('employees.id')->all());
     }
@@ -1227,6 +1228,24 @@ class EmployeeFoundationTest extends TestCase
         }
 
         $this->assertSame(0, EmployeeInvitation::query()->where('employee_id', $employee->id)->count());
+    }
+
+    public function test_invitation_delivery_accepts_a_complete_hostinger_smtp_configuration(): void
+    {
+        config([
+            'app.invitation_url' => 'https://portal.example.test/activate',
+            'mail.default' => 'smtp',
+            'mail.mailers.smtp.transport' => 'smtp',
+            'mail.mailers.smtp.host' => 'smtp.hostinger.com',
+            'mail.mailers.smtp.port' => 465,
+            'mail.mailers.smtp.username' => 'connect@example.test',
+            'mail.mailers.smtp.password' => 'test-mailbox-password',
+            'mail.from.address' => 'connect@example.test',
+        ]);
+
+        $this->assertTrue(Event::hasListeners(EmployeeInvitationIssued::class));
+        app(EmployeeInvitationDelivery::class)->assertAvailable();
+        $this->assertSame('smtp', config('mail.default'));
     }
 
     public function test_concurrent_invitation_inserts_allow_only_one_pending_record(): void

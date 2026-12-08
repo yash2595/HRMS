@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { attendanceDaysFromResponse, employeeWorkspaceEndpoints, projectOptionsFromResponse, taskOptionsFromResponse, tcrDraftFromResponse, tcrEntriesFromResponse, tcrMinutesTotal } from './EmployeeWorkspacePages';
+import { attendanceDaysFromResponse, employeeWorkspaceEndpoints, mfaConfirmationRequestBody, mfaEnrollmentRequestBody, mfaEnrollmentResult, mfaProofPayload, mfaStatusSummary, projectOptionsFromResponse, taskOptionsFromResponse, tcrDraftFromResponse, tcrEntriesFromResponse, tcrMinutesTotal } from './EmployeeWorkspacePages';
 
 describe('employee page API contracts', () => {
   it('supplies the date filters required by attendance history and summary endpoints', () => {
@@ -15,6 +15,34 @@ describe('employee page API contracts', () => {
     ] }])).toEqual([{ id: 7, work_date: '2026-12-04', status: 'present', sessions: [
       { id: 9, check_in_at_utc: '2026-12-04T03:30:00Z', check_out_at_utc: null, breaks: [{ id: 12, ended_at_utc: null }] },
     ] }]);
+  });
+});
+
+describe('employee MFA API contract', () => {
+  it('reads the backend enrollment and status responses from their top-level fields', () => {
+    expect(mfaEnrollmentResult({
+      enabled: false,
+      confirmed: false,
+      secret: 'TEST-SETUP-KEY',
+      qr_code_svg: '<svg viewBox="0 0 1 1"></svg>',
+      message: 'Scan and confirm.',
+    })).toEqual({ secret: 'TEST-SETUP-KEY', qrCodeSvg: '<svg viewBox="0 0 1 1"></svg>' });
+    expect(mfaStatusSummary({ enabled: true, confirmed_at: '2026-12-08T10:00:00Z', recovery_codes_remaining: 8 }))
+      .toBe('Enabled · 8 recovery codes remaining');
+    expect(mfaStatusSummary({ enabled: false, confirmed_at: null, recovery_codes_remaining: 0 })).toBe('Not enabled');
+  });
+
+  it('sends the current password and exactly one second-factor proof', () => {
+    expect(JSON.parse(mfaEnrollmentRequestBody('Correct Horse Battery')))
+      .toEqual({ current_password: 'Correct Horse Battery' });
+    expect(JSON.parse(mfaConfirmationRequestBody('Correct Horse Battery', '123456')))
+      .toEqual({ current_password: 'Correct Horse Battery', code: '123456' });
+    expect(mfaProofPayload('Correct Horse Battery', '123456'))
+      .toEqual({ current_password: 'Correct Horse Battery', code: '123456' });
+    expect(mfaProofPayload('Correct Horse Battery', 'recovery-code-123'))
+      .toEqual({ current_password: 'Correct Horse Battery', recovery_code: 'recovery-code-123' });
+    expect(mfaProofPayload('', '123456')).toBeNull();
+    expect(mfaProofPayload('Correct Horse Battery', '   ')).toBeNull();
   });
 });
 

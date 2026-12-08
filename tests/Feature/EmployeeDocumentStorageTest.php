@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\Department;
 use App\Models\Employee;
 use App\Models\EmployeeDocument;
+use App\Models\Office;
 use App\Models\User;
 use App\Services\Employees\DocumentMalwareScanner;
 use App\Services\Employees\EmployeeDocumentService;
@@ -35,7 +36,7 @@ class EmployeeDocumentStorageTest extends TestCase
 {
     private ?string $previousConnection = null;
 
-    private array $created = ['employees' => [], 'users' => [], 'designations' => [], 'departments' => [], 'policy_documents' => []];
+    private array $created = ['employees' => [], 'users' => [], 'designations' => [], 'departments' => [], 'offices' => [], 'policy_documents' => []];
 
     protected function setUp(): void
     {
@@ -85,6 +86,8 @@ class EmployeeDocumentStorageTest extends TestCase
             DB::table('notifications')->where('notifiable_type', User::class)
                 ->whereIn('notifiable_id', $this->created['users'])->delete();
             DB::table('audit_logs')->whereIn('actor_user_id', $this->created['users'])->delete();
+            DB::table('attendance_location_records')->whereIn('employee_id', $this->created['employees'])->delete();
+            DB::table('system_access_sessions')->whereIn('employee_id', $this->created['employees'])->delete();
             DB::table('employee_policy_acceptances')->whereIn('employee_id', $this->created['employees'])->delete();
             DB::table('employee_orientation_video_progress')->whereIn('employee_id', $this->created['employees'])->delete();
             DB::table('employee_payroll_bank_details')->whereIn('employee_id', $this->created['employees'])->delete();
@@ -1179,6 +1182,7 @@ class EmployeeDocumentStorageTest extends TestCase
         $state = $this->getJson($url)->assertOk()->json('data.experience');
         $input = ['record_id' => $id, 'snapshot_hash' => $state['snapshot_hash']];
         $employee->user->forceFill(['account_status' => 'disabled'])->save();
+        $this->authenticate($employee);
         $this->putJson($url.'/latest-employer', $input)->assertUnauthorized();
         $employee->user->forceFill(['account_status' => 'active', 'two_factor_confirmed_at' => now()])->save();
         $this->authenticate($employee);
@@ -1986,6 +1990,7 @@ class EmployeeDocumentStorageTest extends TestCase
         $disk->put($certificate->storage_key, $original);
         $role = $hr->user->roles()->where('name', 'HR')->firstOrFail();
         $role->revokePermissionTo('employees.documents.download.all');
+        $this->selectWorkspaceForTest($hr->user, 'HR');
         try {
             $service->review($hr->user, $employee->id, 'approved', null);
             $this->fail('HR review needs explicit document permission.');
@@ -1993,6 +1998,7 @@ class EmployeeDocumentStorageTest extends TestCase
             $this->assertSame('submitted', DB::table('employee_onboarding_records')->where('employee_id', $employee->id)->value('status'));
         } finally {
             $this->seed(DatabaseSeeder::class);
+            $this->selectWorkspaceForTest($hr->user, 'HR');
         }
         $service->review($hr->user, $employee->id, 'approved', null);
         $this->assertSame('approved', DB::table('employee_onboarding_records')->where('employee_id', $employee->id)->value('status'));
@@ -2483,6 +2489,9 @@ class EmployeeDocumentStorageTest extends TestCase
     public function test_admin_and_hr_can_edit_policies_upload_orientation_video_and_employee_can_reset_onboarding_password(): void
     {
         Storage::fake('private');
+        $this->withCredentials();
+        $this->withHeader('Origin', 'http://localhost');
+        $this->withHeader('Referer', 'http://localhost/');
         $this->mock(DocumentMalwareScanner::class)->shouldReceive('assertClean')->twice()->andReturnNull();
         $admin = $this->owner('Admin');
         $this->authenticate($admin, 'Admin');
@@ -2518,8 +2527,30 @@ class EmployeeDocumentStorageTest extends TestCase
 
         $employee = $this->owner();
         $this->draft($employee);
+        $officeSuffix = bin2hex(random_bytes(6));
+        $office = Office::query()->create([
+            'code' => 'OFF-'.$officeSuffix,
+            'name' => 'Onboarding test office '.$officeSuffix,
+            'latitude' => 19.076,
+            'longitude' => 72.8777,
+            'geofence_radius_meters' => 250,
+            'status' => 'active',
+        ]);
+        $this->created['offices'][] = $office->id;
+        $employee->forceFill(['office_id' => $office->id])->save();
         $employee->user->forceFill(['password' => \Illuminate\Support\Facades\Hash::make('InitialPass!123')])->save();
-        $this->authenticate($employee);
+        $this->app['auth']->forgetGuards();
+        $this->get('/sanctum/csrf-cookie')->assertNoContent();
+        $this->postJson('/login', [
+            'email' => $employee->user->email,
+            'password' => 'InitialPass!123',
+            'location' => [
+                'latitude' => 19.076,
+                'longitude' => 72.8777,
+                'accuracy_meters' => 20,
+                'captured_at' => now('UTC')->toIso8601String(),
+            ],
+        ])->assertOk();
 
         // Non-admin/HR cannot upload orientation video
         $this->post('/api/v1/onboarding/orientation/manage', [

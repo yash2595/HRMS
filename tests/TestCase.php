@@ -82,6 +82,7 @@ abstract class TestCase extends BaseTestCase
 
     protected function selectWorkspaceForTest(User $user, string $roleName): void
     {
+        $this->forgetWorkspaceContextForTest();
         $role = $user->roles()
             ->where('roles.name', $roleName)
             ->where('roles.guard_name', 'web')
@@ -102,5 +103,15 @@ abstract class TestCase extends BaseTestCase
         $request->attributes->set('workspace.role_id', (int) $role->getKey());
         $request->attributes->set('workspace.role_name', (string) $role->name);
         $request->attributes->set('workspace.invalidated', false);
+    }
+
+    protected function forgetWorkspaceContextForTest(): void
+    {
+        $attributes = app('request')->attributes;
+        foreach (array_keys($attributes->all()) as $key) {
+            if (str_starts_with((string) $key, 'workspace.')) {
+                $attributes->remove((string) $key);
+            }
+        }
     }
 }

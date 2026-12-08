@@ -653,9 +653,9 @@ class AttendanceFoundationTest extends TestCase
             ->where('table_schema', $settings['database'])
             ->where('table_type', 'BASE TABLE')
             ->count();
-        $this->assertSame(135, $tableCount);
+        $this->assertSame(136, $tableCount);
         $migrationCount = $this->testConnection->table('migrations')->count();
-        $this->assertSame(69, $migrationCount);
+        $this->assertSame(70, $migrationCount);
 
         $grants = $this->testConnection->select('SHOW GRANTS');
         $grantText = implode("\n", array_map(static fn (object $grant): string => (string) array_values((array) $grant)[0], $grants));
