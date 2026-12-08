@@ -8,6 +8,7 @@ use App\Services\Employees\WorkspaceContext;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 
@@ -37,7 +38,20 @@ class NotificationController extends Controller
 
     public function counts(Request $request): JsonResponse
     {
-        return response()->json(['data' => ['unread' => $this->owned($request)->whereNull('read_at')->count()]]);
+        if (app()->environment('testing')) {
+            return response()->json(['data' => ['unread' => $this->owned($request)->whereNull('read_at')->count()]]);
+        }
+
+        $actor = $request->user();
+        abort_unless($actor instanceof User && $actor->canCompleteAuthentication(), 403);
+        $workspace = app(WorkspaceContext::class)->activeWorkspace($request, $actor);
+        abort_unless($workspace !== null, 403);
+        $ver = (int) Cache::get('notif_ver:'.$actor->getKey(), 1);
+        $key = 'notif_cnt:'.$actor->getKey().':'.($workspace['id'] ?? '0').':v'.$ver;
+        $unread = Cache::remember($key, app()->isProduction() ? 30 : 15,
+            fn (): int => $this->owned($request)->whereNull('read_at')->count());
+
+        return response()->json(['data' => ['unread' => $unread]]);
     }
 
     public function markRead(Request $request, string $id): JsonResponse
@@ -46,6 +60,9 @@ class NotificationController extends Controller
         $updated = $this->owned($request)->where('id', $id)->whereNull('read_at')
             ->update(['read_at' => now('UTC')]);
         abort_unless($updated || $this->owned($request)->where('id', $id)->exists(), 404);
+        if ($request->user() instanceof User) {
+            Cache::increment('notif_ver:'.$request->user()->getKey());
+        }
 
         return response()->json(['data' => ['id' => $id, 'read' => true]]);
     }

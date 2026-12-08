@@ -2,6 +2,7 @@
 
 namespace App\Services\Employees;
 
+use App\Models\Employee;
 use App\Models\User;
 use App\Services\Attendance\AttendanceAuthorization;
 use App\Services\Attendance\AttendanceQueryService;
@@ -52,7 +53,7 @@ class WorkspaceDashboardService
         };
 
         if (! app()->environment('testing')) {
-            $ttlSeconds = app()->isProduction() ? 60 : 30;
+            $ttlSeconds = app()->isProduction() ? 120 : 45;
 
             return Cache::remember("ws-dash:{$actor->getKey()}:{$workspace}:{$from}:{$to}", $ttlSeconds, $build);
         }
@@ -225,6 +226,43 @@ class WorkspaceDashboardService
             ->where('staff.status', 'active')->whereNull('staff.archived_at')->whereNull('staff.employment_ended_at')
             ->select('designations.id', 'designations.name')->selectRaw('COUNT(*) AS employee_count')
             ->groupBy('designations.id', 'designations.name')->orderByDesc('employee_count')->limit(100)->get();
+        $nowUtc = CarbonImmutable::now('UTC');
+        $cutoff = $nowUtc->subSeconds((int) config('desktop.presence_online_seconds', 180))->format('Y-m-d H:i:s');
+        $canInvite = $this->scope->hasPermission($actor, 'employees.provision');
+        $canReviewDocs = $this->scope->hasPermission($actor, 'employees.documents.review.all');
+        $canViewPresence = $this->scope->hasPermission($actor, 'desktop.presence.view.all');
+
+        $scalarQuery = DB::query()
+            ->selectSub(
+                DB::table('notifications')->where('notifiable_type', User::class)
+                    ->where('notifiable_id', $actor->getKey())->whereNull('read_at')->selectRaw('COUNT(*)'),
+                'unread_notifications',
+            );
+        if ($canInvite) {
+            $scalarQuery->selectSub(
+                DB::table('employee_invitations')->where('status', 'pending')
+                    ->where('expires_at', '>', $nowUtc)->selectRaw('COUNT(*)'),
+                'pending_invitations',
+            );
+        }
+        if ($canReviewDocs) {
+            $scalarQuery->selectSub(
+                DB::table('employee_documents')->where('verification_status', 'pending')->selectRaw('COUNT(*)'),
+                'pending_documents',
+            );
+        }
+        if ($canViewPresence) {
+            $scalarQuery->selectSub(
+                DB::table('desktop_devices')->where('status', 'active')->selectRaw('COUNT(*)'),
+                'active_devices',
+            )->selectSub(
+                DB::table('desktop_devices')->where('status', 'active')
+                    ->where('last_heartbeat_at_utc', '>=', $cutoff)->selectRaw('COUNT(*)'),
+                'recent_heartbeat_devices',
+            );
+        }
+        $scalars = $scalarQuery->first();
+
         $sections = [
             'workforce' => $this->ready(['status_counts' => $statusRows, 'departments' => $departments,
                 'designations' => $designationDistribution]),
@@ -235,43 +273,33 @@ class WorkspaceDashboardService
                 ? $this->ready(['status_counts' => $this->projectStatusCounts($actor)],
                     '/api/v1/project-dashboard/team') : $this->unavailable('permission_required'),
             'approvals' => $this->ready($memoizedApprovals(), '/api/v1/approvals'),
-            'invitations' => $this->scope->hasPermission($actor, 'employees.provision')
-                ? $this->ready(['pending_count' => DB::table('employee_invitations')->where('status', 'pending')
-                    ->where('expires_at', '>', CarbonImmutable::now('UTC'))->count()]) : $this->unavailable('permission_required'),
-            'onboarding' => $this->scope->hasPermission($actor, 'employees.provision')
+            'invitations' => $canInvite
+                ? $this->ready(['pending_count' => (int) ($scalars->pending_invitations ?? 0)])
+                : $this->unavailable('permission_required'),
+            'onboarding' => $canInvite
                 ? $this->ready(['status_counts' => DB::table('employee_onboarding_records')->select('status')
                     ->selectRaw('COUNT(*) AS total')->groupBy('status')->get()
                     ->mapWithKeys(fn ($row) => [$row->status => (int) $row->total])->all()],
                     '/api/v1/onboarding/review-queue') : $this->unavailable('permission_required'),
-            'documents' => $this->scope->hasPermission($actor, 'employees.documents.review.all')
-                ? $this->ready(['pending_verification_count' => DB::table('employee_documents')
-                    ->where('verification_status', 'pending')->count()], '/api/v1/onboarding/document-review-queue')
+            'documents' => $canReviewDocs
+                ? $this->ready(['pending_verification_count' => (int) ($scalars->pending_documents ?? 0)],
+                    '/api/v1/onboarding/document-review-queue')
                 : $this->unavailable('permission_required'),
-            'policy_compliance' => $this->scope->hasPermission($actor, 'employees.provision')
+            'policy_compliance' => $canInvite
                 ? $this->ready($this->policyCompliance($employees), '/api/v1/onboarding/policies')
                 : $this->unavailable('permission_required'),
             'orientation_completion' => $this->unavailable('no_authoritative_mandatory_orientation_catalog'),
             'notifications' => $this->ready([
-                'unread_count' => DB::table('notifications')->where('notifiable_type', User::class)
-                    ->where('notifiable_id', $actor->getKey())->whereNull('read_at')->count(),
+                'unread_count' => (int) ($scalars->unread_notifications ?? 0),
             ], '/api/v1/notifications'),
             'activity_reports' => $this->ready(null, '/api/v1/attendance/employees/{employee}/activity-report'),
             'recent_activity' => $this->unavailable('no_reviewed_admin_activity_feed_contract'),
-            'desktop_connectivity' => $this->scope->hasPermission($actor, 'desktop.presence.view.all')
-                ? $this->ready((function (): array {
-                    $cutoff = CarbonImmutable::now('UTC')
-                        ->subSeconds((int) config('desktop.presence_online_seconds', 180))
-                        ->format('Y-m-d H:i:s');
-                    $row = DB::table('desktop_devices')
-                        ->where('status', 'active')
-                        ->selectRaw('COUNT(*) AS active_devices, COALESCE(SUM(CASE WHEN last_heartbeat_at_utc >= ? THEN 1 ELSE 0 END), 0) AS recent_heartbeat_devices', [$cutoff])
-                        ->first();
-
-                    return [
-                        'active_devices' => (int) ($row->active_devices ?? 0),
-                        'recent_heartbeat_devices' => (int) ($row->recent_heartbeat_devices ?? 0),
-                    ];
-                })(), '/api/v1/desktop/presence') : $this->unavailable('permission_required'),
+            'desktop_connectivity' => $canViewPresence
+                ? $this->ready([
+                    'active_devices' => (int) ($scalars->active_devices ?? 0),
+                    'recent_heartbeat_devices' => (int) ($scalars->recent_heartbeat_devices ?? 0),
+                ], '/api/v1/desktop/presence')
+                : $this->unavailable('permission_required'),
         ];
         if ($workspace === 'Admin') {
             $sections['archived_employees'] = $this->scope->hasPermission($actor, 'employees.lifecycle.manage')
@@ -450,6 +478,14 @@ class WorkspaceDashboardService
     {
         $employees = $this->dashboardEmployeeScope($actor, $workspace);
         $employeeId = $workspace === 'Employee' ? $this->scope->activeEmployeeId($actor) : null;
+        if (in_array($workspace, ['Team Leader', 'Manager'], true)) {
+            $scopedIds = (clone $employees)->limit(1501)->pluck('employees.id')->all();
+            if (count($scopedIds) <= 1500) {
+                $employees = $scopedIds === []
+                    ? Employee::query()->whereRaw('1 = 0')
+                    : Employee::query()->whereIn('employees.id', $scopedIds);
+            }
+        }
         $tcrPermission = match ($workspace) {
             'Employee' => 'tcr.view.own',
             'Manager' => 'tcr.review.direct',

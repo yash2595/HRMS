@@ -692,7 +692,7 @@ function EmployeeLifecycle() {
 function EmployeeExitManagement() {
   const client = useQueryClient();
   const employees = useQuery({
-    queryKey: ['employee-exit-directory'],
+    queryKey: ['shared', 'employees-all'],
     queryFn: () => api<PagePayload>('/api/v1/employee-directory?per_page=100'),
   });
   const [employeeId, setEmployeeId] = useState('');
@@ -791,7 +791,7 @@ function EmployeeExitManagement() {
 
 function AttendanceExportPanel() {
   const employees = useQuery({
-    queryKey: ['attendance-export-employees'],
+    queryKey: ['shared', 'employees-all'],
     queryFn: () => api<PagePayload>('/api/v1/employee-directory?per_page=100'),
   });
   const [employeeId, setEmployeeId] = useState('');
@@ -1189,7 +1189,7 @@ function OfficeGeofenceManager({ initialSetupEmployee, onSetupComplete }: {
   const selected = offices.find((office) => String(office.id) === selectedId);
   const coordinateCount = [fields.latitude, fields.longitude, fields.geofence_radius_meters].filter((value) => value.trim() !== '').length;
   const valuesValid = coordinateCount === 0 || coordinateCount === 3;
-  const employeeQuery = useQuery({ queryKey: ['admin-office-assignment-employees'], queryFn: () => api<PagePayload>(officeGeofenceApi.employees), enabled: !initialSetup });
+  const employeeQuery = useQuery({ queryKey: ['shared', 'employees-active'], queryFn: () => api<PagePayload>(officeGeofenceApi.employees), enabled: !initialSetup });
   const employees = initialSetupEmployee ? [initialSetupEmployee as unknown as Row] : rows(employeeQuery.data?.data);
   const assignmentsQuery = useQuery({ queryKey: ['admin-office-assignments', employeeId], queryFn: () => api<PagePayload>(officeGeofenceApi.assignments(employeeId)), enabled: Boolean(employeeId) });
   const assignmentRows = rows(assignmentsQuery.data?.data);
@@ -1403,7 +1403,7 @@ export function InitialOrganizationSetup({ employee, onSetupComplete }: {
 
 function TeamLeadershipManager() {
   const client = useQueryClient();
-  const teamsQuery = useQuery({ queryKey: ['admin-leadership-teams'], queryFn: () => api<PagePayload>(teamLeadershipApi.teams) });
+  const teamsQuery = useQuery({ queryKey: ['shared', 'teams-active'], queryFn: () => api<PagePayload>(teamLeadershipApi.teams) });
   const teams = rows(teamsQuery.data?.data);
   const [teamId, setTeamId] = useState('');
   const [employeeId, setEmployeeId] = useState('');
@@ -1468,8 +1468,8 @@ function TeamLeadershipManager() {
 
 function TeamMembershipManager() {
   const client = useQueryClient();
-  const teamsQuery = useQuery({ queryKey: ['admin-membership-teams'], queryFn: () => api<PagePayload>('/api/v1/organization/teams?status=active&per_page=100') });
-  const employeesQuery = useQuery({ queryKey: ['admin-membership-employees'], queryFn: () => api<PagePayload>('/api/v1/employee-directory?status=active&per_page=100') });
+  const teamsQuery = useQuery({ queryKey: ['shared', 'teams-active'], queryFn: () => api<PagePayload>('/api/v1/organization/teams?status=active&per_page=100') });
+  const employeesQuery = useQuery({ queryKey: ['shared', 'employees-active'], queryFn: () => api<PagePayload>('/api/v1/employee-directory?status=active&per_page=100') });
   const [teamId, setTeamId] = useState('');
   const [employeeId, setEmployeeId] = useState('');
   const [membershipType, setMembershipType] = useState<'primary' | 'secondary'>('primary');
@@ -1521,9 +1521,9 @@ function ShiftScheduleManager() {
   const client = useQueryClient();
   const shiftsQuery = useQuery({ queryKey: ['admin-shifts'], queryFn: () => api<PagePayload>(shiftScheduleApi.shifts) });
   const schedulesQuery = useQuery({ queryKey: ['admin-work-schedules'], queryFn: () => api<PagePayload>(shiftScheduleApi.schedules) });
-  const employeesQuery = useQuery({ queryKey: ['admin-shift-employees'], queryFn: () => api<PagePayload>('/api/v1/employee-directory?status=active&per_page=100') });
-  const departmentsQuery = useQuery({ queryKey: ['admin-shift-departments'], queryFn: () => api<PagePayload>('/api/v1/organization/departments?status=active&per_page=100') });
-  const teamsQuery = useQuery({ queryKey: ['admin-shift-teams'], queryFn: () => api<PagePayload>('/api/v1/organization/teams?status=active&per_page=100') });
+  const employeesQuery = useQuery({ queryKey: ['shared', 'employees-active'], queryFn: () => api<PagePayload>('/api/v1/employee-directory?status=active&per_page=100') });
+  const departmentsQuery = useQuery({ queryKey: ['shared', 'departments-active'], queryFn: () => api<PagePayload>('/api/v1/organization/departments?status=active&per_page=100') });
+  const teamsQuery = useQuery({ queryKey: ['shared', 'teams-active'], queryFn: () => api<PagePayload>('/api/v1/organization/teams?status=active&per_page=100') });
   const shifts = rows(shiftsQuery.data?.data);
   const schedules = rows(schedulesQuery.data?.data);
   const employees = rows(employeesQuery.data?.data);
@@ -1670,11 +1670,11 @@ function OrganizationStaffCatalog({ preferredDepartmentId = '', onDepartmentCrea
   preferredDepartmentId?: string; onDepartmentCreated?: (id: string) => void; onDesignationCreated?: (id: string) => void;
 } = {}) {
   const client = useQueryClient();
-  const departments = useQuery({ queryKey: ['organization-staff-catalog', 'departments'], queryFn: () => api<PagePayload>('/api/v1/organization/departments?per_page=100') });
-  const designations = useQuery({ queryKey: ['organization-staff-catalog', 'designations'], queryFn: () => api<PagePayload>('/api/v1/organization/designations?per_page=100') });
+  const departments = useQuery({ queryKey: ['shared', 'departments-all'], queryFn: () => api<PagePayload>('/api/v1/organization/departments?per_page=100') });
+  const designations = useQuery({ queryKey: ['shared', 'designations-all'], queryFn: () => api<PagePayload>('/api/v1/organization/designations?per_page=100') });
   const [department, setDepartment] = useState({ code: '', name: '' });
   const [designation, setDesignation] = useState({ department_id: preferredDepartmentId, code: '', name: '' });
-  const refresh = () => { void client.invalidateQueries({ queryKey: ['organization-staff-catalog'] }); void client.invalidateQueries({ queryKey: ['provision-catalog'] }); void client.invalidateQueries({ queryKey: ['role-panels'] }); };
+  const refresh = () => { void client.invalidateQueries({ queryKey: ['shared'] }); void client.invalidateQueries({ queryKey: ['role-panels'] }); };
   const createDepartment = useMutation({ mutationFn: () => api<PagePayload>('/api/v1/organization/departments', { method: 'POST', body: JSON.stringify({ ...department, status: 'active' }) }), onSuccess: (response) => {
     const created = response.data as Row | undefined;
     setDepartment({ code: '', name: '' });
@@ -1706,11 +1706,11 @@ function OrganizationStaffCatalog({ preferredDepartmentId = '', onDepartmentCrea
 export function EmployeeProvisioning({ workspace = 'HR' }: { workspace?: 'HR' | 'Admin' }) {
   const client = useQueryClient();
   const sources = useQueries({ queries: [
-    { queryKey: ['provision-catalog', 'departments'], queryFn: () => api<PagePayload>('/api/v1/organization/departments?per_page=100') },
-    { queryKey: ['provision-catalog', 'designations'], queryFn: () => api<PagePayload>('/api/v1/organization/designations?per_page=100') },
-    { queryKey: ['provision-catalog', 'offices'], queryFn: () => api<PagePayload>('/api/v1/organization/offices?per_page=100') },
-    { queryKey: ['provision-catalog', 'teams'], queryFn: () => api<PagePayload>('/api/v1/organization/teams?per_page=100') },
-    { queryKey: ['provision-catalog', 'employees'], queryFn: () => api<PagePayload>('/api/v1/employee-directory?reporting_manager_eligible=1&per_page=100') },
+    { queryKey: ['shared', 'departments-all'], queryFn: () => api<PagePayload>('/api/v1/organization/departments?per_page=100') },
+    { queryKey: ['shared', 'designations-all'], queryFn: () => api<PagePayload>('/api/v1/organization/designations?per_page=100') },
+    { queryKey: ['shared', 'offices-all'], queryFn: () => api<PagePayload>('/api/v1/organization/offices?per_page=100') },
+    { queryKey: ['shared', 'teams-all'], queryFn: () => api<PagePayload>('/api/v1/organization/teams?per_page=100') },
+    { queryKey: ['shared', 'employees-managers'], queryFn: () => api<PagePayload>('/api/v1/employee-directory?reporting_manager_eligible=1&per_page=100') },
   ] });
   const invitations = useQuery({
     queryKey: ['employee-invitations', 'pending'],
@@ -1727,6 +1727,8 @@ export function EmployeeProvisioning({ workspace = 'HR' }: { workspace?: 'HR' | 
   const refreshProvisioning = () => Promise.all([
     client.invalidateQueries({ queryKey: ['role-dashboard'] }),
     client.invalidateQueries({ queryKey: ['employee-invitations'] }),
+    client.invalidateQueries({ queryKey: ['shared'] }),
+    client.invalidateQueries({ queryKey: ['role-panels'] }),
   ]);
   const save = useMutation({
     mutationFn: () => api<PagePayload>('/api/v1/employees', { method: 'POST', body: JSON.stringify(buildEmployeeProvisioningPayload(form, workspace === 'Admin' ? form.role as 'Employee' | 'HR' : 'Employee')) }),
@@ -1873,7 +1875,7 @@ function PerformanceManagementWorkspace({ role }: { role: Role }) {
   const cycles = useQuery({ queryKey: ['performance-cycles'], queryFn: () => api<PagePayload>('/api/v1/performance/cycles?per_page=100') });
   const perfRecords = useQuery({ queryKey: ['performance-records-list', role], queryFn: () => api<PagePayload>('/api/v1/performance/records?per_page=50') });
   const employeeSource = canManageConfig ? '/api/v1/employee-directory?status=active&per_page=100' : '/api/v1/organization/chart?per_page=100';
-  const employees = useQuery({ queryKey: ['performance-employees', role], queryFn: () => api<PagePayload>(employeeSource) });
+  const employees = useQuery({ queryKey: ['shared', canManageConfig ? 'employees-active' : 'org-chart'], queryFn: () => api<PagePayload>(employeeSource) });
   const [templateForm, setTemplateForm] = useState({ code: '', name: '', description: '', measurement_type: '', unit: '', default_target: '' });
   const [cycleForm, setCycleForm] = useState({ code: '', name: '', starts_on: '', ends_on: '', appraisal_window_starts_on: '', appraisal_window_ends_on: '', score_component_weights: '' });
   const [selectedCycle, setSelectedCycle] = useState(''); const [assignment, setAssignment] = useState({ employee_id: '', kpi_template_id: '', target_value: '', weight_percent: '' });
@@ -1930,8 +1932,8 @@ function MeetingManagement({ role }: { role: Role }) {
   const meetings = useQuery({ queryKey: ['meeting-management-list', role], queryFn: () => api<PagePayload>(meetingPath) });
   const calendar = useQuery({ queryKey: ['meeting-management-calendar', role], queryFn: () => api<PagePayload>(calendarPath) });
   const employeeSource = role === 'HR' || role === 'Admin' ? '/api/v1/employee-directory?status=active&per_page=100' : '/api/v1/organization/chart?per_page=100';
-  const employees = useQuery({ queryKey: ['meeting-management-employees', role], queryFn: () => api<PagePayload>(employeeSource) });
-  const teams = useQuery({ queryKey: ['meeting-management-teams'], queryFn: () => api<PagePayload>('/api/v1/organization/teams?status=active&per_page=100') });
+  const employees = useQuery({ queryKey: ['shared', role === 'HR' || role === 'Admin' ? 'employees-active' : 'org-chart'], queryFn: () => api<PagePayload>(employeeSource) });
+  const teams = useQuery({ queryKey: ['shared', 'teams-active'], queryFn: () => api<PagePayload>('/api/v1/organization/teams?status=active&per_page=100') });
   const [subject, setSubject] = useState('');
   const [description, setDescription] = useState('');
   const [agenda, setAgenda] = useState('');
@@ -2092,7 +2094,7 @@ function ProjectAllocationManager({ projects, onChanged }: { projects: Row[]; on
   const [projectId, setProjectId] = useState(''); const [teamId, setTeamId] = useState(''); const [employeeId, setEmployeeId] = useState('');
   const [projectRole, setProjectRole] = useState('Contributor'); const [effectiveFrom, setEffectiveFrom] = useState(''); const [membershipToReassign, setMembershipToReassign] = useState(''); const [sequenceNumber, setSequenceNumber] = useState('1');
   const [milestoneTitle, setMilestoneTitle] = useState(''); const [milestoneDueOn, setMilestoneDueOn] = useState(''); const [notice, setNotice] = useState('');
-  const teams = useQuery({ queryKey: ['project-allocation-teams'], queryFn: () => api<PagePayload>('/api/v1/organization/teams?status=active&per_page=100') });
+  const teams = useQuery({ queryKey: ['shared', 'teams-active'], queryFn: () => api<PagePayload>('/api/v1/organization/teams?status=active&per_page=100') });
   const members = useQuery({ queryKey: ['project-members', projectId], enabled: Boolean(projectId), queryFn: () => api<PagePayload>(`/api/v1/projects/${encodeURIComponent(projectId)}/members?per_page=100`) });
   const eligible = useQuery({ queryKey: ['project-eligible-employees', projectId, teamId], enabled: Boolean(projectId && teamId), queryFn: () => api<PagePayload>(`/api/v1/projects/${encodeURIComponent(projectId)}/eligible-employees?team_id=${encodeURIComponent(teamId)}&per_page=100`) });
   const milestones = useQuery({ queryKey: ['project-milestones', projectId], enabled: Boolean(projectId), queryFn: () => api<PagePayload>(`/api/v1/projects/${encodeURIComponent(projectId)}/milestones?per_page=100`) });
@@ -2115,9 +2117,9 @@ function ProjectAllocationManager({ projects, onChanged }: { projects: Row[]; on
 export function NoticeManagement() {
   const client = useQueryClient();
   const noticesQuery = useQuery({ queryKey: ['hr-notices-management'], queryFn: () => api<PagePayload>('/api/v1/hr/notices?per_page=50') });
-  const departmentsQuery = useQuery({ queryKey: ['notice-departments'], queryFn: () => api<PagePayload>('/api/v1/organization/departments?per_page=100') });
-  const teamsQuery = useQuery({ queryKey: ['notice-teams'], queryFn: () => api<PagePayload>('/api/v1/organization/teams?per_page=100') });
-  const employeesQuery = useQuery({ queryKey: ['notice-employees'], queryFn: () => api<PagePayload>('/api/v1/employee-directory?status=active&per_page=100') });
+  const departmentsQuery = useQuery({ queryKey: ['shared', 'departments-all'], queryFn: () => api<PagePayload>('/api/v1/organization/departments?per_page=100') });
+  const teamsQuery = useQuery({ queryKey: ['shared', 'teams-all'], queryFn: () => api<PagePayload>('/api/v1/organization/teams?per_page=100') });
+  const employeesQuery = useQuery({ queryKey: ['shared', 'employees-active'], queryFn: () => api<PagePayload>('/api/v1/employee-directory?status=active&per_page=100') });
   const [form, setForm] = useState({ title: '', body: '', audience_type: 'all', department_id: '', team_id: '' });
   const [selectedEmployees, setSelectedEmployees] = useState<string[]>([]);
   const [notice, setNotice] = useState('');
@@ -2207,8 +2209,8 @@ export function NoticeManagement() {
 
 export function AssetAssignments() {
   const client = useQueryClient();
-  const employees = useQuery({ queryKey: ['asset-employee-list'], queryFn: () => api<PagePayload>('/api/v1/employee-directory?per_page=100') });
-  const offices = useQuery({ queryKey: ['asset-office-list'], queryFn: () => api<PagePayload>('/api/v1/organization/offices?per_page=100') });
+  const employees = useQuery({ queryKey: ['shared', 'employees-all'], queryFn: () => api<PagePayload>('/api/v1/employee-directory?per_page=100') });
+  const offices = useQuery({ queryKey: ['shared', 'offices-all'], queryFn: () => api<PagePayload>('/api/v1/organization/offices?per_page=100') });
   const [employeeId, setEmployeeId] = useState(''); const [returned, setReturned] = useState<Record<string, string>>({});
   const [assetForm, setAssetForm] = useState({ asset_tag: '', asset_type: 'laptop', name: '', office_id: '', serial_number: '' });
   const [issueForm, setIssueForm] = useState({ asset_id: '', employee_id: '', issued_on: today(), condition_at_issue: 'good' });

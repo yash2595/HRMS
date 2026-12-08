@@ -7,6 +7,7 @@ use App\Models\User;
 use App\Services\Employees\EmployeeScopedAuthorization;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 
@@ -27,6 +28,16 @@ class EmployeeDirectoryController extends Controller
             'document_verification_status' => ['sometimes', Rule::in(['pending', 'verified', 'rejected', 'missing'])],
             'per_page' => ['sometimes', 'integer', 'min:1', 'max:100'],
         ]);
+        $canUseCache = ! app()->environment('testing') && ! isset($data['search']);
+        if ($canUseCache) {
+            $ver = (int) Cache::get('dir_ver', 1);
+            $pageNum = max(1, (int) $request->input('page', 1));
+            $cacheKey = 'dir:v'.$ver.':'.sha1(json_encode([$data, $pageNum]));
+            $cached = Cache::get($cacheKey);
+            if (is_array($cached)) {
+                return response()->json($cached)->header('Cache-Control', 'private, no-store');
+            }
+        }
         $query = DB::table('employees')->join('users', 'users.id', '=', 'employees.user_id')
             ->join('designations', 'designations.id', '=', 'employees.designation_id')
             ->join('departments', 'departments.id', '=', 'designations.department_id');
@@ -85,8 +96,13 @@ class EmployeeDirectoryController extends Controller
             'employees.office_id', 'employees.employment_started_at', 'employees.employment_ended_at', 'employees.status',
         ]);
 
-        return response()->json(['data' => $page->items(), 'meta' => [
+        $payload = ['data' => $page->items(), 'meta' => [
             'current_page' => $page->currentPage(), 'per_page' => $page->perPage(), 'total' => $page->total(),
-        ]])->header('Cache-Control', 'private, no-store');
+        ]];
+        if ($canUseCache && isset($cacheKey)) {
+            Cache::put($cacheKey, $payload, app()->isProduction() ? 45 : 20);
+        }
+
+        return response()->json($payload)->header('Cache-Control', 'private, no-store');
     }
 }

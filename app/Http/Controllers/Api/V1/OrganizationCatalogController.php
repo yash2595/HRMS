@@ -14,6 +14,7 @@ use App\Services\Employees\WorkspaceContext;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\Rule;
@@ -33,6 +34,25 @@ class OrganizationCatalogController extends Controller
             'office_id' => ['sometimes', 'integer', 'min:1'],
             'per_page' => ['sometimes', 'integer', 'min:1', 'max:100'],
         ]);
+
+        $pageNumber = max(1, (int) $request->input('page', 1));
+        $canUseCache = ! app()->environment('testing') && empty($filters['q']);
+        if ($canUseCache) {
+            $ver = (int) Cache::get('cat_ver:'.$resource, 1);
+            $includeGeofence = $resource === 'offices'
+                && app(WorkspaceContext::class)->activeRoleName($actor) === 'Admin'
+                && app(EmployeeScopedAuthorization::class)->hasPermission($actor, 'organization.offices.geofence.manage');
+            $teamScopeKey = $resource === 'teams' && ! app(EmployeeScopedAuthorization::class)->hasPermission($actor, 'organization.teams.view')
+                ? (string) (app(EmployeeScopedAuthorization::class)->activeEmployeeId($actor) ?? 0)
+                : 'all';
+            $cacheKey = 'cat:'.$resource.':v'.$ver.':p'.$pageNumber.':pp'.((int) ($filters['per_page'] ?? 20))
+                .':s'.($filters['status'] ?? '').':d'.($filters['department_id'] ?? '').':o'.($filters['office_id'] ?? '')
+                .':g'.($includeGeofence ? '1' : '0').':t'.$teamScopeKey;
+            $cached = Cache::get($cacheKey);
+            if (is_array($cached)) {
+                return response()->json($cached);
+            }
+        }
 
         $columns = match ($resource) {
             'departments' => ['id', 'code', 'name', 'status', 'created_at', 'updated_at'],
@@ -76,11 +96,15 @@ class OrganizationCatalogController extends Controller
         }
 
         $page = $query->paginate((int) ($filters['per_page'] ?? 20));
-
-        return response()->json([
+        $payload = [
             'data' => $page->items(),
             'meta' => ['current_page' => $page->currentPage(), 'per_page' => $page->perPage(), 'total' => $page->total()],
-        ]);
+        ];
+        if ($canUseCache && isset($cacheKey)) {
+            Cache::put($cacheKey, $payload, app()->isProduction() ? 120 : 45);
+        }
+
+        return response()->json($payload);
     }
 
     public function store(Request $request, string $resource, OrganizationCatalogService $catalog): JsonResponse
@@ -90,6 +114,7 @@ class OrganizationCatalogController extends Controller
         Gate::forUser($actor)->authorize('manageAny', $modelClass);
         $data = $this->validatedAttributes($request, $resource, true);
         $record = $catalog->create($resource, $data, $actor);
+        Cache::increment('cat_ver:'.$resource);
 
         return response()->json(['data' => $this->serialize($resource, $record, $actor)], 201);
     }
@@ -103,6 +128,7 @@ class OrganizationCatalogController extends Controller
         $existing = $modelClass::query()->findOrFail($id);
         $data = $this->validatedAttributes($request, $resource, false, $id, $existing);
         $record = $catalog->update($resource, $id, $data, $actor);
+        Cache::increment('cat_ver:'.$resource);
 
         return response()->json(['data' => $this->serialize($resource, $record, $actor)]);
     }
@@ -114,6 +140,7 @@ class OrganizationCatalogController extends Controller
         $modelClass = $this->modelClass($resource);
         Gate::forUser($actor)->authorize('archiveAny', $modelClass);
         $record = $catalog->archive($resource, $id, $actor);
+        Cache::increment('cat_ver:'.$resource);
 
         return response()->json([
             'data' => ['id' => $record->getKey(), 'status' => 'inactive', 'archived' => true],

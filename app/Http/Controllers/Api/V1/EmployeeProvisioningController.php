@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Employees\StoreProvisionedEmployeeRequest;
 use App\Services\Employees\EmployeeProvisioningService;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Support\Facades\Cache;
 
 class EmployeeProvisioningController extends Controller
 {
@@ -14,6 +15,7 @@ class EmployeeProvisioningController extends Controller
         EmployeeProvisioningService $provisioning,
     ): JsonResponse {
         $result = $provisioning->provision($request->user(), $request->validated());
+        Cache::increment('dir_ver');
         $employee = $result['employee'];
         $user = $result['user'];
         $invitation = $result['invitation'];

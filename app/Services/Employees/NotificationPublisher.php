@@ -4,6 +4,7 @@ namespace App\Services\Employees;
 
 use App\Models\User;
 use Carbon\CarbonImmutable;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -36,6 +37,9 @@ class NotificationPublisher
             'channel' => 'in_app', 'delivery_status' => 'delivered', 'delivered_at_utc' => now('UTC'),
             'created_at' => now('UTC'), 'updated_at' => now('UTC'),
         ]) : 0;
+        if ($inAppInserted === 1) {
+            Cache::increment('notif_ver:'.$recipientId);
+        }
 
         if (! in_array('email', $channels, true) || ! $this->smtpConfigured()) {
             return $inAppInserted === 1;
