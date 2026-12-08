@@ -5,6 +5,7 @@ namespace App\Http\Responses;
 use App\Models\User;
 use App\Services\Employees\AuthenticationSecurityAudit;
 use App\Services\Employees\InitialOrganizationSetupService;
+use App\Services\Employees\LoginLocationPolicy;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Str;
@@ -23,8 +24,12 @@ class SecureTwoFactorChallenge extends RedirectIfTwoFactorAuthenticatable
         $request->session()->forget('auth.field_duty_pending');
         $ttl = (int) config('auth.mfa.challenge_ttl_seconds', 300);
 
-        if (! $user instanceof User || ! in_array($mode, ['location', 'wfh_exempt', 'admin_exempt'], true)
-            || ($mode === 'admin_exempt' && ! $user->hasRole('Admin', 'web')) || $ttl < 30 || $ttl > 600) {
+        $temporaryGeofenceBypass = $user instanceof User && $mode === 'temporary_geofence_exempt'
+            && ! $initialSetup && $user->employee !== null
+            && app(LoginLocationPolicy::class)->temporaryGeofenceBypassActive();
+        if (! $user instanceof User || ! in_array($mode, ['location', 'wfh_exempt', 'admin_exempt', 'temporary_geofence_exempt'], true)
+            || ($mode === 'admin_exempt' && ! $user->hasRole('Admin', 'web'))
+            || ($mode === 'temporary_geofence_exempt' && ! $temporaryGeofenceBypass) || $ttl < 30 || $ttl > 600) {
             $request->session()->invalidate();
             $request->session()->regenerateToken();
 

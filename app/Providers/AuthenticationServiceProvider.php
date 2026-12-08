@@ -122,10 +122,14 @@ class AuthenticationServiceProvider extends ServiceProvider
 
             $now = CarbonImmutable::now('UTC');
             $adminLocationExempt = $user->hasRole('Admin', 'web');
-            $location = $adminLocationExempt ? null : $request->input('location');
             $initialSetup = app(InitialOrganizationSetupService::class)->mayStart($user);
+            $temporaryGeofenceBypass = ! $adminLocationExempt && ! $initialSetup && $user->employee !== null
+                && app(LoginLocationPolicy::class)->temporaryGeofenceBypassActive($now);
+            $location = ($adminLocationExempt || $temporaryGeofenceBypass) ? null : $request->input('location');
             if ($adminLocationExempt) {
                 $mode = 'admin_exempt';
+            } elseif ($temporaryGeofenceBypass) {
+                $mode = 'temporary_geofence_exempt';
             } elseif ($location === null) {
                 try {
                     $exempt = ! $initialSetup && $user->employee !== null

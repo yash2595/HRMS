@@ -6,6 +6,7 @@ use App\Models\User;
 use App\Services\Desktop\DesktopSessionHandoffService;
 use App\Services\Employees\AuthenticationSecurityAudit;
 use App\Services\Employees\InitialOrganizationSetupService;
+use App\Services\Employees\LoginLocationPolicy;
 use App\Services\Employees\SystemAccessSessionService;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
@@ -35,8 +36,12 @@ class AuthenticationLoginResponse implements LoginResponse
             $setupUserId = (int) $request->session()->pull('auth.initial_organization_setup_pending', 0);
             $initialSetup = $setupUserId === (int) $user->getKey()
                 && app(InitialOrganizationSetupService::class)->mayStart($user);
-            if (! in_array($mode, ['location', 'wfh_exempt', 'admin_exempt'], true)
-                || ($mode === 'admin_exempt' && ! $user->hasRole('Admin', 'web'))) {
+            $temporaryGeofenceBypass = $mode === 'temporary_geofence_exempt'
+                && ! $initialSetup && $user->employee !== null
+                && app(LoginLocationPolicy::class)->temporaryGeofenceBypassActive();
+            if (! in_array($mode, ['location', 'wfh_exempt', 'admin_exempt', 'temporary_geofence_exempt'], true)
+                || ($mode === 'admin_exempt' && ! $user->hasRole('Admin', 'web'))
+                || ($mode === 'temporary_geofence_exempt' && ! $temporaryGeofenceBypass)) {
                 Auth::guard('web')->logout();
                 $request->session()->invalidate();
                 $request->session()->regenerateToken();
@@ -53,7 +58,7 @@ class AuthenticationLoginResponse implements LoginResponse
 
             $exempt = $mode === 'wfh_exempt';
             $adminExempt = $mode === 'admin_exempt';
-            if ($initialSetup && ($exempt || (! $adminExempt && ! is_array($location)))) {
+            if ($initialSetup && ($exempt || $temporaryGeofenceBypass || (! $adminExempt && ! is_array($location)))) {
                 Auth::guard('web')->logout();
                 $request->session()->invalidate();
                 $request->session()->regenerateToken();
@@ -62,9 +67,10 @@ class AuthenticationLoginResponse implements LoginResponse
             }
 
             try {
-                DB::transaction(function () use ($user, $request, $location, $exempt, $adminExempt, $initialSetup): void {
+                DB::transaction(function () use ($user, $request, $location, $exempt, $adminExempt, $temporaryGeofenceBypass, $initialSetup): void {
                     app(SystemAccessSessionService::class)->recordLogin($user, $request, $initialSetup ? null : (is_array($location) ? $location : null));
-                    app(AuthenticationSecurityAudit::class)->record($user, $initialSetup ? 'auth.initial_organization_setup' : ($exempt ? 'auth.wfh_exemption_used' : ($adminExempt ? 'auth.admin_location_exemption_used' : 'auth.location_login')));
+                    $action = $initialSetup ? 'auth.initial_organization_setup' : ($exempt ? 'auth.wfh_exemption_used' : ($adminExempt ? 'auth.admin_location_exemption_used' : ($temporaryGeofenceBypass ? 'auth.temporary_geofence_bypass_used' : 'auth.location_login')));
+                    app(AuthenticationSecurityAudit::class)->record($user, $action);
                     if ($initialSetup && $adminExempt) {
                         app(AuthenticationSecurityAudit::class)->record($user, 'auth.admin_location_exemption_used');
                     }

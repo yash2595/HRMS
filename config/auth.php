@@ -13,6 +13,7 @@ return [
         'max_age_seconds' => (int) env('LOGIN_LOCATION_MAX_AGE_SECONDS', 120),
         'future_skew_seconds' => (int) env('LOGIN_LOCATION_FUTURE_SKEW_SECONDS', 10),
         'max_office_radius_meters' => (int) env('OFFICE_GEOFENCE_MAX_RADIUS_METERS', 5000),
+        'login_geofence_bypass_until' => env('LOGIN_GEOFENCE_BYPASS_UNTIL'),
     ],
 
     'mfa' => [

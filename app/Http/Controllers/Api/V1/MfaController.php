@@ -207,6 +207,11 @@ class MfaController extends Controller
                     if (! $user->hasRole('Admin', 'web')) {
                         return ['status' => 'invalidated'];
                     }
+                } elseif ($pending['mode'] === 'temporary_geofence_exempt') {
+                    if ($user->hasRole('Admin', 'web') || $user->employee === null
+                        || ! app(LoginLocationPolicy::class)->temporaryGeofenceBypassActive($completedAt)) {
+                        return ['status' => 'invalidated'];
+                    }
                 } else {
                     return ['status' => 'invalidated'];
                 }
@@ -265,6 +270,11 @@ class MfaController extends Controller
                     && ($user->employee === null || ! app(WfhEligibilityResolver::class)->isEligibleForUpdate($user->employee, $verifiedAt))) {
                     return ['status' => 'invalidated'];
                 }
+                if ($pending['mode'] === 'temporary_geofence_exempt'
+                    && ($user->hasRole('Admin', 'web') || $user->employee === null
+                        || ! app(LoginLocationPolicy::class)->temporaryGeofenceBypassActive($verifiedAt))) {
+                    return ['status' => 'invalidated'];
+                }
 
                 $request->session()->forget('auth.mfa.pending');
                 $request->session()->regenerate(true);
@@ -291,6 +301,8 @@ class MfaController extends Controller
                 app(AuthenticationSecurityAudit::class)->record($user, $usedRecoveryCode ? 'auth.mfa_recovery_login' : 'auth.mfa_login');
                 if ($pending['mode'] === 'admin_exempt') {
                     app(AuthenticationSecurityAudit::class)->record($user, 'auth.admin_location_exemption_used');
+                } elseif ($pending['mode'] === 'temporary_geofence_exempt') {
+                    app(AuthenticationSecurityAudit::class)->record($user, 'auth.temporary_geofence_bypass_used');
                 }
 
                 return ['status' => 'authenticated'];
