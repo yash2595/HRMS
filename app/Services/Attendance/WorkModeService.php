@@ -36,7 +36,7 @@ class WorkModeService
     {
         $this->attendance->ownEmployee($actor, 'attendance.sessions.manage-own');
         if (! $this->desktopHandoffs->hasLiveDesktopBoundToBrowserSession($actor, $request)) {
-            throw new ConflictHttpException('Connect EEV Workforce Desktop to this browser before starting System Work. The desktop must send a recent heartbeat.');
+            throw new ConflictHttpException('Connect EEV Workforce Desktop to this browser before starting System Work or a task timer. The desktop must send a recent heartbeat.');
         }
     }
 
