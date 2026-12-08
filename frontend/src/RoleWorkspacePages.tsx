@@ -106,7 +106,7 @@ export function roleWorkspacePanels(role: Role, path: string): Panel[] {
     { title: 'Assigned projects and tasks', endpoint: '/api/v1/projects?per_page=50' },
     { title: 'Task workload', endpoint: '/api/v1/project-dashboard/team' },
   ];
-  if (path === '/meetings') return [{ title: 'Meetings', endpoint: `/api/v1/meetings?from=${dateOffset(-30)}&to=${dateOffset(60)}&timezone=Asia%2FKolkata` }, { title: 'Calendar', endpoint: `/api/v1/calendar?from=${dateOffset(-30)}&to=${dateOffset(60)}&timezone=Asia%2FKolkata&visibility=${role === 'HR' || role === 'Admin' ? 'organization' : role === 'Manager' ? 'personal' : 'team'}` }];
+  if (path === '/meetings') return [{ title: 'Meetings', endpoint: `/api/v1/meetings?from=${dateOffset(-30)}&to=${dateOffset(60)}&timezone=Asia%2FKolkata` }, { title: 'Calendar', endpoint: `/api/v1/calendar?from=${dateOffset(-30)}&to=${dateOffset(60)}&timezone=Asia%2FKolkata&visibility=${role === 'HR' || role === 'Admin' ? 'organization' : 'personal'}` }];
   if (path === '/performance') return [
     { title: 'Performance records', endpoint: '/api/v1/performance/records?per_page=50' },
     { title: 'KPI cycles', endpoint: '/api/v1/performance/cycles?per_page=50' },
@@ -1730,7 +1730,7 @@ function PerformanceManagementWorkspace({ role }: { role: Role }) {
 function MeetingManagement({ role }: { role: Role }) {
   const client = useQueryClient();
   const timezone = 'Asia/Kolkata';
-  const visibility = role === 'HR' || role === 'Admin' ? 'organization' : role === 'Manager' ? 'personal' : 'team';
+  const visibility = role === 'HR' || role === 'Admin' ? 'organization' : 'personal';
   const meetingPath = `/api/v1/meetings?from=${dateOffset(-30)}&to=${dateOffset(60)}&timezone=${encodeURIComponent(timezone)}&per_page=100`;
   const calendarPath = `/api/v1/calendar?from=${dateOffset(-30)}&to=${dateOffset(60)}&timezone=${encodeURIComponent(timezone)}&visibility=${visibility}`;
   const meetings = useQuery({ queryKey: ['meeting-management-list', role], queryFn: () => api<PagePayload>(meetingPath) });
