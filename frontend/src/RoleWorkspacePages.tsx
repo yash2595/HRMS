@@ -1673,7 +1673,7 @@ export function RoleWorkspacePage({ role, item }: { role: Role; item: Item }) {
     {(role === 'HR' || role === 'Admin') && item.path === '/attendance' && <BiometricSyncPanel compact />}
     {item.path === '/meetings' && <MeetingManagement role={role} />}
     {role === 'HR' && item.path === '/leave' && <LeavePolicyDrafts />}
-    {(role === 'HR' || role === 'Admin') && item.path === '/policies' && <OnboardingContentManager />}
+    {(role === 'HR' || role === 'Admin') && item.path === '/policies' && <OnboardingContentManager showPolicyDocuments={role !== 'Admin'} />}
     {item.path === '/performance' && <PerformanceManagementWorkspace role={role} />}
     {role === 'Manager' && item.path === '/finance' && <ManagerProjectFinance />}
     {(role === 'Manager' || role === 'Team Leader') && (item.path === '/tasks' || item.path === '/assignments') && <TaskManagement />}
@@ -2553,11 +2553,12 @@ function detectYouTubeDurationSeconds(videoId: string): Promise<number | null> {
   })).catch(() => null);
 }
 
-function OnboardingContentManager() {
+function OnboardingContentManager({ showPolicyDocuments = true }: { showPolicyDocuments?: boolean } = {}) {
   const client = useQueryClient();
   const policiesQuery = useQuery({
     queryKey: ['onboarding-policies-manage'],
     queryFn: () => api<{ data?: { policies?: Row[] } }>('/api/v1/onboarding/policies/manage'),
+    enabled: showPolicyDocuments,
   });
   const videosQuery = useQuery({
     queryKey: ['onboarding-orientation-manage'],
@@ -2791,7 +2792,7 @@ function OnboardingContentManager() {
   const fallbackVideo = videosQuery.data?.data?.fallback ?? null;
 
   return <>
-    <section className="glass-card employee-data-card">
+    {showPolicyDocuments && <section className="glass-card employee-data-card">
       <h2>Onboarding Policy Documents (Upload &amp; Edit)</h2>
       <p className="status">Upload a company policy PDF for onboarding employees. Publishing a new or updated policy automatically replaces the previous published policy.</p>
       <form className="role-form" onSubmit={(event: FormEvent) => { event.preventDefault(); setPolicyMessage(''); uploadPolicy.mutate(); }}>
@@ -2842,7 +2843,7 @@ function OnboardingContentManager() {
           </div>)}
         </div>
       </details>}
-    </section>
+    </section>}
 
     <section className="glass-card employee-data-card">
       <h2>HR Policy &amp; Orientation Video</h2>
