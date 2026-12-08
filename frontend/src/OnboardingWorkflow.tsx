@@ -7,7 +7,7 @@ import { activeProvisioningRows, buildEmployeeProvisioningPayload, changeProvisi
 import { cleanRecordFields, formatDateOnly, formatDurationSeconds, formatEnumText, formatFieldLabel, formatTimestamp } from './format';
 import {
   apiBlob, buildEmploymentClassification, loadCandidate, loadReviewDetails, loadReviewQueue, onboardingPoliciesComplete,
-  onboardingSections, onboardingSectionUnlocked, onboardingVideoComplete, openDocument, policyContentPath,
+  onboardingSections, onboardingSectionUnlocked, onboardingVideoComplete, openDocument, parseYoutubePlaybackMessage, policyContentPath,
   provisionEmployee, reviewOnboarding, saveJson, uploadDocument,
   type DocumentItem, type Orientation,
 } from './onboarding';
@@ -113,6 +113,7 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
   const readingPolicyIds = useRef(new Set<number>());
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [videoError, setVideoError] = useState('');
+  const [videoFinalizing, setVideoFinalizing] = useState(false);
   const [videoPlaying, setVideoPlaying] = useState(false);
   const [videoMuted, setVideoMuted] = useState(false);
   const videoCurrentTime = useRef(snapshot.orientation.position_seconds ?? 0);
@@ -215,6 +216,7 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
     const duration = snapshot.orientation.duration_seconds ?? 0;
     const forceFinalPosition = force || (duration > 0 && position >= duration);
     const targetPos = forceFinalPosition && duration > 0 && position >= duration - 0.5 ? duration : Math.floor(position);
+    if (forceFinalPosition && duration > 0 && targetPos === duration) setVideoFinalizing(true);
     if (!state) return;
     if (state.sending) {
       if (forceFinalPosition) state.pendingForcePos = targetPos;
@@ -245,12 +247,14 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
       setVideoError('');
       await client.refetchQueries({ queryKey: ['candidate-onboarding', employeeId] });
       if (saved.completed && saved.completed_at_utc) {
+        setVideoFinalizing(false);
         client.setQueryData<Awaited<ReturnType<typeof loadCandidate>>>(['candidate-onboarding', employeeId], (current) => current
           ? { ...current, orientation: { ...current.orientation, completed_at_utc: saved.completed_at_utc ?? null } }
           : current);
         setNotice('Orientation video completed. You can now proceed to your profile and dashboard onboarding steps.');
       }
     } catch (failure) {
+      setVideoFinalizing(false);
       setVideoError(errorText(failure));
       void client.refetchQueries({ queryKey: ['candidate-onboarding', employeeId] });
     }
@@ -284,15 +288,10 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
     }, 1000);
     const onMessage = (event: MessageEvent) => {
       if (!/^https:\/\/(www\.)?youtube(-nocookie)?\.com$/i.test(event.origin) || typeof event.data !== 'string') return;
-      let payload: { event?: string; info?: { playerState?: number; currentTime?: number } };
-      try {
-        payload = JSON.parse(event.data) as { event?: string; info?: { playerState?: number; currentTime?: number } };
-      } catch {
-        return;
-      }
-      if (!payload || !payload.info) return;
+      const payload = parseYoutubePlaybackMessage(event.data);
+      if (!payload) return;
       receivedEvent = true;
-      const { playerState, currentTime } = payload.info;
+      const { playerState, currentTime } = payload;
       if (playerState === 1) {
         setYtPlaying(true);
         if (progressRef.current.sequence === 1) void deliverProgressRef.current(0, true);
@@ -301,6 +300,7 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
         if (playerState === 0) {
           const endPos = snapshot.orientation.duration_seconds ?? 0;
           if (endPos > 0) {
+            setVideoFinalizing(true);
             videoCurrentTime.current = endPos;
             void deliverProgressRef.current(endPos, true);
           }
@@ -481,6 +481,7 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
           </div>}
         </>}
         {videoError && !snapshot.orientation.completed_at_utc && <p role="alert" className="form-error">{videoError}</p>}
+        {videoFinalizing && !snapshot.orientation.completed_at_utc && <p role="status" className="status">Video finished. Confirming the complete watch time with the server…</p>}
       </>}
     </Panel>;
 

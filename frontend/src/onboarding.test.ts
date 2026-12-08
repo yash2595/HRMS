@@ -1,13 +1,20 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buildEmploymentClassification, onboardingDashboardAllowed, onboardingPoliciesComplete,
-  onboardingSectionUnlocked, onboardingVideoComplete, policyContentPath, unwrapPage, unwrapPolicies,
+  onboardingSectionUnlocked, onboardingVideoComplete, parseYoutubePlaybackMessage, policyContentPath, unwrapPage, unwrapPolicies,
   type Orientation, type PolicyItem,
 } from './onboarding';
 
 afterEach(() => vi.unstubAllGlobals());
 
 describe('candidate onboarding contracts', () => {
+  it('keeps the YouTube ended state even when its event payload is numeric zero', () => {
+    expect(parseYoutubePlaybackMessage('{"event":"onStateChange","info":0}')).toEqual({ playerState: 0, currentTime: undefined });
+    expect(parseYoutubePlaybackMessage('{"event":"infoDelivery","info":{"playerState":0,"currentTime":28}}'))
+      .toEqual({ playerState: 0, currentTime: 28 });
+    expect(parseYoutubePlaybackMessage('{not json')).toBeNull();
+  });
+
   it('sends no stale experience values for a fresher', () => {
     expect(buildEmploymentClassification({ employment_category: 'fresher', declared_experience_years: '8', previous_employer_count: '2' }))
       .toEqual({ employment_category: 'fresher' });
