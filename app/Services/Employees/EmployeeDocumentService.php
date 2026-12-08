@@ -85,14 +85,8 @@ class EmployeeDocumentService
         }
         if ($type === 'passport_photo') {
             app(OnboardingPersonalInformation::class)->assertEditable($actor, $employee);
-            $image = @getimagesize($file->getRealPath());
-            if (! $image || ! in_array($image['mime'], ['image/jpeg', 'image/png'], true)
-                || $file->getSize() > config('employee-documents.photo.max_bytes') || $image[0] < config('employee-documents.photo.min_width') || $image[1] < config('employee-documents.photo.min_height')
-                || config('employee-documents.photo.min_ratio') > $image[0] / $image[1] || config('employee-documents.photo.max_ratio') < $image[0] / $image[1]) {
-                throw ValidationException::withMessages(['file' => 'Use a portrait JPEG or PNG, at least 300 by 400 pixels and at most 2 MiB.']);
-            }
         }
-        $info = $this->validator->inspect($file);
+        $info = $this->validator->inspect($file, $type === 'passport_photo' ? ['png', 'jpg', 'jpeg'] : null);
         $sourcePath = $file->getRealPath();
         $sourceHash = is_string($sourcePath) ? hash_file('sha256', $sourcePath) : false;
         if (! is_string($sourcePath) || ! is_file($sourcePath) || ! is_readable($sourcePath)

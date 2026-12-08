@@ -704,8 +704,8 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
       <Field label="Mobile number" value={personal.mobile_number ?? ''} onChange={updateField.bind(null, 'mobile_number')} required />
       <Field label="Alternate number" value={personal.alternate_number ?? ''} onChange={updateField.bind(null, 'alternate_number')} />
       <button className="primary-button" disabled={busy || submitted}>{busy ? 'Saving…' : 'Save personal details'}</button>
-    </form><div className="onboarding-divider"><strong>Profile photograph</strong><p>Upload a current passport-size photograph (JPG, PNG, or WebP).</p>
-      <input aria-label="Upload profile photograph" className="onboarding-file-input" type="file" accept="image/jpeg,image/png,image/webp" disabled={busy || submitted}
+    </form><div className="onboarding-divider"><strong>Profile photograph</strong><p>Upload a JPEG or PNG image up to 5 MB. No minimum image dimensions are required.</p>
+      <input aria-label="Upload profile photograph" className="onboarding-file-input" type="file" accept="image/jpeg,image/png" disabled={busy || submitted}
         onChange={(event) => { const file = event.target.files?.[0]; event.currentTarget.value = ''; void upload('passport_photo', file); }} />
       {personal.photo_document_id && <p className="status">Profile photo uploaded (ID {String(personal.photo_document_id)}).</p>}
     </div></Panel>;

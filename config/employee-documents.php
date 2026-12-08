@@ -55,7 +55,6 @@ $requirements = [
 ];
 
 return [
-    'photo' => ['max_bytes' => 2 * 1024 * 1024, 'min_width' => 300, 'min_height' => 400, 'min_ratio' => 0.65, 'max_ratio' => 0.85],
     'max_bytes' => 5 * 1024 * 1024,
     'max_policy_video_bytes' => 40 * 1024 * 1024,
     'policy_video_scanner_timeout' => 120,
