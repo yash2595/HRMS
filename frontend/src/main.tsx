@@ -3,9 +3,18 @@ import ReactDOM from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { BrowserRouter } from 'react-router-dom';
 import { App } from './App';
+import { ApiError } from './api';
 import './styles.css';
 
-const queryClient = new QueryClient({ defaultOptions: { queries: { retry: 0, staleTime: 60_000, refetchOnWindowFocus: false } } });
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      retry: (failureCount, error) => failureCount < 1 && !(error instanceof ApiError && [400, 401, 403, 404, 409, 422].includes(error.status)),
+      staleTime: 60_000,
+      refetchOnWindowFocus: false,
+    },
+  },
+});
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
