@@ -572,7 +572,7 @@ function DataPanel({ panel, data, error, errorStatus, pending, retry }: { panel:
   return <section className="glass-card employee-data-card role-data-panel"><h2>{panel.title}</h2>
     {panel.description && <p>{panel.description}</p>}
     {pending ? <p role="status">Loading authorized records…</p> : error ? <><p role="alert" className="status error">{errorText}</p><button className="secondary-button" onClick={retry}>Retry</button></>
-      : values.length === 0 ? <p className="status">No records returned for this workspace.</p>
+      : values.length === 0 ? <p className="status">No records found.</p>
         : <div className="employee-table-wrap"><table><thead><tr><th>Record</th><th>Details</th></tr></thead><tbody>{values.map((row) => {
           const cleanFields = row.fields.filter(([key, value]) => !(key === 'Name' && value === row.title) && !(key === 'Title' && value === row.title));
           return <tr key={row.id}><td className="role-record-title">{row.title}</td><td>{cleanFields.length === 0 ? '—' : <div className="role-fields-wrap">{cleanFields.map(([key, value]) => {
@@ -1609,7 +1609,7 @@ function ShiftScheduleManager() {
           <label>Code<input maxLength={32} value={schedule.code} onChange={(event) => setSchedule({ ...schedule, code: event.target.value })} required /></label>
           <label>Version<input type="number" min="1" max="65535" value={schedule.version} onChange={(event) => setSchedule({ ...schedule, version: event.target.value })} required /></label>
           <label>Name<input maxLength={120} value={schedule.name} onChange={(event) => setSchedule({ ...schedule, name: event.target.value })} required /></label>
-          <label>Timezone (IANA)<input value={schedule.timezone} onChange={(event) => setSchedule({ ...schedule, timezone: event.target.value })} required /></label>
+          <label>Timezone<input value={schedule.timezone} onChange={(event) => setSchedule({ ...schedule, timezone: event.target.value })} required /></label>
           <label>Department<select value={schedule.department_id} onChange={(event) => setSchedule({ ...schedule, department_id: event.target.value, team_id: '' })}><option value="">All permitted scope</option>{departments.map((item) => <option key={String(item.id)} value={String(item.id)}>{String(item.name ?? item.code ?? item.id)}</option>)}</select></label>
           <label>Team<select disabled={!schedule.department_id} value={schedule.team_id} onChange={(event) => setSchedule({ ...schedule, team_id: event.target.value })}><option value="">{schedule.department_id ? 'Department-wide' : 'Choose department first'}</option>{teams.filter((item) => schedule.department_id && String(item.department_id) === schedule.department_id).map((item) => <option key={String(item.id)} value={String(item.id)}>{String(item.name ?? item.code ?? item.id)}</option>)}</select></label>
           <button type="submit" disabled={createSchedule.isPending}>{createSchedule.isPending ? 'Creating…' : 'Create schedule draft'}</button>
@@ -1643,7 +1643,11 @@ function ShiftScheduleManager() {
 
 export function RoleWorkspacePage({ role, item }: { role: Role; item: Item }) {
   const panels = useMemo(() => roleWorkspacePanels(role, item.path), [role, item.path]);
-  const visiblePanels = (role === 'Admin' && ['/automations', '/settings', '/offices', '/shifts'].includes(item.path)) || ['/meetings', '/performance', '/permissions'].includes(item.path) || (role === 'HR' && (item.path === '/leave' || item.path === '/notices')) ? [] : panels;
+  const visiblePanels = ((role === 'Admin' && ['/automations', '/settings', '/offices', '/shifts'].includes(item.path)) || ['/meetings', '/performance', '/permissions'].includes(item.path) || (role === 'HR' && (item.path === '/leave' || item.path === '/notices'))
+    ? []
+    : panels).filter((panel) => !(role === 'Admin' && item.path === '/employees' && panel.title === 'Archived employees')
+    && !(['Admin', 'HR'].includes(role) && item.path === '/policies' && panel.title === 'Notices')
+    && !(item.path === '/notifications' && panel.title === 'Counts'));
   const panelInterval = item.path === '/notifications' ? 60_000 : ['/approvals', '/tcr', '/leave', '/wfh', '/overtime', '/on-duty', '/automations'].includes(item.path) ? 60_000 : false;
   const queries = useQueries({ queries: visiblePanels.map((panel) => ({ queryKey: ['role-panels', panel.endpoint], queryFn: () => api<PagePayload>(panel.endpoint), refetchInterval: panelInterval, refetchIntervalInBackground: false })) });
   return <div className="resource-page role-workspace-page"><div className="hero compact"><div><div className="hero-kicker">{role} workspace</div><h1>{item.label}</h1></div></div>
@@ -1677,7 +1681,7 @@ export function RoleWorkspacePage({ role, item }: { role: Role; item: Item }) {
     {role === 'Admin' && item.path === '/employees' && <EmployeeLifecycle />}
     {item.path === '/notifications' && <RoleNotificationActions notifications={queries[0]?.data} />}
     {item.path === '/approvals' || item.path === '/tcr' || item.path === '/leave' || item.path === '/wfh' || item.path === '/overtime' || item.path === '/on-duty' ? <ApprovalQueue /> : null}
-    {panels.length === 0 && item.path !== '/import' && item.path !== '/exit' && item.path !== '/policies' && !(role === 'Manager' && item.path === '/finance') && !((role === 'HR' || role === 'Admin') && item.path === '/assets') && <section className="glass-card"><h2>{item.label}</h2><p className="status">No API contract is registered for this module in the current backend.</p></section>}
+    {panels.length === 0 && item.path !== '/import' && item.path !== '/exit' && item.path !== '/policies' && !(role === 'Manager' && item.path === '/finance') && !((role === 'HR' || role === 'Admin') && item.path === '/assets') && <section className="glass-card"><h2>{item.label}</h2><p className="status">This module is not available for the current workspace.</p></section>}
     <div className="role-panel-grid">{visiblePanels.map((panel, index) => <DataPanel key={panel.endpoint} panel={panel} data={queries[index]?.data} pending={queries[index]?.isPending ?? false} error={queries[index]?.isError ?? false} errorStatus={queries[index]?.error instanceof ApiError ? queries[index].error.status : undefined} retry={() => void queries[index]?.refetch()} />)}</div>
   </div>;
 }
@@ -2779,8 +2783,8 @@ function LiveDesktopPresencePanel() {
   });
   const items = rows(query.data?.data);
   return <section className="glass-card employee-data-card">
-    <div className="hd"><h2>Live desktop telemetry presence</h2><button type="button" className="gh" onClick={() => void query.refetch()}>Refresh</button></div>
-    <p className="status">Shows live Electron companion connectivity and System Work active/idle state synced from recent device heartbeats.</p>
+    <div className="hd"><h2>Live desktop presence</h2><button type="button" className="gh" onClick={() => void query.refetch()}>Refresh</button></div>
+    <p className="status">Shows connected desktop companions and current work state.</p>
     {query.isPending && <p role="status">Checking live desktop presence…</p>}
     {query.isError && <p role="alert" className="status error">{query.error instanceof ApiError && query.error.status === 426
       ? 'Desktop telemetry presence requires a verified HTTPS connection.'
