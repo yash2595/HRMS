@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'rea
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, api } from './api';
 import { InvitationActivationCode } from './InvitationActivationCode';
+import { PolicyPdfReader } from './PolicyPdfReader';
 import { activeProvisioningRows, buildEmployeeProvisioningPayload, changeProvisioningDepartment, changeProvisioningOffice, employeeEmploymentTypeOptions, provisioningDesignations, provisioningTeams } from './employeeProvisioning';
 import { cleanRecordFields, formatDateOnly, formatDurationSeconds, formatEnumText, formatFieldLabel, formatTimestamp } from './format';
 import {
@@ -96,9 +97,10 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
   const [latestEmployerId, setLatestEmployerId] = useState('');
   const [documentType, setDocumentType] = useState(''); const [employmentHistoryId, setEmploymentHistoryId] = useState(''); const [evidencePeriod, setEvidencePeriod] = useState('');
   const [contact, setContact] = useState<RecordValue>({ contact_name: '', relationship: '', phone_number: '', alternate_phone_number: '', is_primary: 'false' });
-  const [policyAckChecked, setPolicyAckChecked] = useState(policiesComplete);
-  const [policyDocsState, setPolicyDocsState] = useState<{ key: string; urls: Record<number, string> }>({ key: '', urls: {} });
-  const policyDocUrls = policyDocsState.urls;
+  const [policyAckState, setPolicyAckState] = useState<{ key: string; checked: boolean }>({ key: '', checked: false });
+  const [policyDocsState, setPolicyDocsState] = useState<{ key: string; blobs: Record<number, Blob>; errors: Record<number, string> }>({ key: '', blobs: {}, errors: {} });
+  const [policyLoadAttempt, setPolicyLoadAttempt] = useState(0);
+  const readingPolicyIds = useRef(new Set<number>());
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [videoError, setVideoError] = useState('');
   const [videoPlaying, setVideoPlaying] = useState(false);
@@ -116,35 +118,33 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
   }, [snapshot.orientation]);
 
   const policyKey = snapshot.policies.map((p) => `${p.id}:${p.sha256}`).join('|');
+  const policyAckChecked = policyAckState.key === policyKey && policyAckState.checked;
   const policiesLoading = section === 1 && snapshot.policies.length > 0 && policyDocsState.key !== policyKey;
+  const allPoliciesRead = snapshot.policies.length > 0 && snapshot.policies.every((policy) => policy.read_completed || policy.accepted);
+  useEffect(() => { readingPolicyIds.current.clear(); }, [policyKey]);
   useEffect(() => {
     if (section !== 1 || snapshot.policies.length === 0) return;
     let cancelled = false;
-    const loaded: Record<number, string> = {};
+    const loaded: Record<number, Blob> = {};
+    const errors: Record<number, string> = {};
     void Promise.all(snapshot.policies.map(async (policy) => {
       const path = policyContentPath(policy.content_url);
-      if (!path) return;
+      if (!path) { errors[policy.id] = 'The policy link is invalid. Ask HR to republish this policy.'; return; }
       try {
         const blob = await apiBlob(path);
-        if (!cancelled) loaded[policy.id] = URL.createObjectURL(blob);
-      } catch {
-        // Fallback button remains available if inline preview fails.
+        if (blob.type && !blob.type.toLowerCase().startsWith('application/pdf')) {
+          errors[policy.id] = 'The server did not return a PDF. Ask HR to reupload this policy.';
+          return;
+        }
+        if (!cancelled) loaded[policy.id] = blob;
+      } catch (failure) {
+        errors[policy.id] = errorText(failure);
       }
     })).then(() => {
-      if (cancelled) {
-        Object.values(loaded).forEach((url) => URL.revokeObjectURL(url));
-        return;
-      }
-      setPolicyDocsState((prev) => {
-        Object.values(prev.urls).forEach((url) => URL.revokeObjectURL(url));
-        return { key: policyKey, urls: loaded };
-      });
+      if (!cancelled) setPolicyDocsState({ key: policyKey, blobs: loaded, errors });
     });
-    return () => {
-      cancelled = true;
-      Object.values(loaded).forEach((url) => URL.revokeObjectURL(url));
-    };
-  }, [section, policyKey]); // eslint-disable-line react-hooks/exhaustive-deps
+    return () => { cancelled = true; };
+  }, [section, policyKey, policyLoadAttempt]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (section !== 2 || !snapshot.orientation.configured || snapshot.orientation.completed_at_utc || snapshot.orientation.player_provider !== 'private_file' || videoUrl) return;
@@ -172,25 +172,24 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
     return (value: string) => setter({ ...state, [key]: value });
   }
 
-  async function openPolicyTab(contentUrl: string) {
-    const path = policyContentPath(contentUrl);
-    if (!path) { setError('The server returned an untrusted policy content address.'); return; }
-    const popup = window.open('about:blank', '_blank');
-    if (popup) { popup.opener = null; popup.document.body.textContent = 'Loading the approved private policy…'; }
-    await perform('Policy PDF opened.', async () => {
-      const blob = await apiBlob(path); const url = URL.createObjectURL(blob);
-      if (popup) popup.location.replace(url);
-    }, false);
+  async function markPolicyRead(policyId: number): Promise<boolean> {
+    if (readingPolicyIds.current.has(policyId)) return false;
+    readingPolicyIds.current.add(policyId);
+    try {
+      await saveJson(`/api/v1/onboarding/policies/${policyId}/read`, 'POST', { scroll_acknowledged: true });
+      await client.refetchQueries({ queryKey: ['candidate-onboarding', employeeId] });
+      return true;
+    } catch (failure) {
+      readingPolicyIds.current.delete(policyId);
+      setError(errorText(failure));
+      return false;
+    }
   }
 
   async function acceptAllPoliciesAndContinue() {
+    if (!allPoliciesRead || !policyAckChecked || policiesLoading || Object.keys(policyDocsState.errors).length > 0) return;
     await perform('All company policies accepted. Proceeding to your required HR orientation video.', async () => {
       for (const policy of snapshot.policies) {
-        const path = policyContentPath(policy.content_url);
-        if (!policy.read_completed) {
-          if (path && !policyDocUrls[policy.id]) await apiBlob(path);
-          await saveJson(`/api/v1/onboarding/policies/${policy.id}/read`, 'POST', { scroll_acknowledged: true });
-        }
         if (!policy.accepted) {
           await saveJson(`/api/v1/onboarding/policies/${policy.id}/accept`, 'POST', { scroll_acknowledged: true });
         }
@@ -284,26 +283,27 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
     </Panel>;
 
     if (section === 1) return <Panel title="Step 2 · Company Policy Documents">
-      <p className="status">Read all active company policies below in one combined view and accept at the bottom. You cannot move to the next step until every policy is accepted.</p>
+      <p className="status">Read each policy in this page. Scroll inside every PDF to its last page, then confirm acceptance to unlock the orientation video.</p>
       {snapshot.policies.length === 0 && <p className="form-error" role="status">No current published policies are uploaded yet. HR or Admin must publish at least one policy PDF before you can continue.</p>}
       {policiesLoading && <p role="status">Loading company policy documents…</p>}
-      <div className="combined-policy-document" style={{ maxHeight: 540, overflowY: 'auto', paddingRight: 6, display: 'grid', gap: 16 }}>
+      <div className="combined-policy-document">
         {snapshot.policies.map((policy, idx) => <div className="onboarding-record" key={policy.id}>
           <strong>{idx + 1}. {policy.title || formatEnumText(policy.policy_type)} · Version {policy.version}</strong>
           <span>{policy.mandatory ? 'Required' : 'Optional'} · {policy.accepted ? 'Accepted' : 'Pending acceptance'}</span>
-          {policyDocUrls[policy.id]
-            ? <iframe title={`Policy PDF ${policy.title || policy.id}`} src={policyDocUrls[policy.id]} style={{ width: '100%', height: 380, border: '1px solid var(--ln)', borderRadius: 10, background: '#fff' }} />
-            : <p className="status">Preparing inline document preview…</p>}
-          <div className="onboarding-actions">
-            <button type="button" className="text-button" disabled={busy} onClick={() => void openPolicyTab(policy.content_url)}>Open PDF in new tab</button>
-          </div>
+          {policyDocsState.key === policyKey && policyDocsState.blobs[policy.id]
+            ? <PolicyPdfReader key={`${policy.id}:${policy.sha256}`} blob={policyDocsState.blobs[policy.id]} title={policy.title || formatEnumText(policy.policy_type)}
+                readCompleted={policy.read_completed || policy.accepted} onReachedEnd={() => markPolicyRead(policy.id)} />
+            : policyDocsState.key === policyKey && policyDocsState.errors[policy.id]
+              ? <div><p className="form-error" role="alert">{policyDocsState.errors[policy.id]}</p>
+                  <button type="button" className="secondary-button" onClick={() => { setPolicyDocsState({ key: '', blobs: {}, errors: {} }); setPolicyLoadAttempt((n) => n + 1); }}>Retry loading PDF</button></div>
+              : <p className="status" role="status">Loading policy PDF…</p>}
         </div>)}
       </div>
       {snapshot.policies.length > 0 && <div className="onboarding-divider">
-        <label className="onboarding-checkbox"><input type="checkbox" checked={policyAckChecked || policiesComplete} disabled={policiesComplete} onChange={(e) => setPolicyAckChecked(e.target.checked)} /> I have read and accept all company policy documents listed above.</label>
+        <label className="onboarding-checkbox"><input type="checkbox" checked={policyAckChecked || policiesComplete} disabled={policiesComplete || !allPoliciesRead} onChange={(e) => setPolicyAckState({ key: policyKey, checked: e.target.checked })} /> I have read and accept all company policy documents listed above.</label>
         <div className="onboarding-actions">
           {!policiesComplete
-            ? <button type="button" className="primary-button" disabled={busy || !policyAckChecked} onClick={() => void acceptAllPoliciesAndContinue()}>{busy ? 'Saving acceptance…' : 'Accept Policies & Continue'}</button>
+            ? <button type="button" className="primary-button" disabled={busy || !policyAckChecked || !allPoliciesRead || policiesLoading || Object.keys(policyDocsState.errors).length > 0} onClick={() => void acceptAllPoliciesAndContinue()}>{busy ? 'Saving acceptance…' : 'Accept Policies & Continue'}</button>
             : <button type="button" className="primary-button" onClick={() => setSection(2)}>Continue to HR Orientation Video</button>}
         </div>
       </div>}
