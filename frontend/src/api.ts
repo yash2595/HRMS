@@ -53,6 +53,13 @@ export type OnboardingStatus = {
 
 export type ApiValidationErrors = Record<string, string[]>;
 
+// Share identical concurrent reads across components without retaining private API responses.
+const inFlightGetRequests = new Map<string, Promise<unknown>>();
+
+function clearInFlightGetRequests(): void {
+  inFlightGetRequests.clear();
+}
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -78,8 +85,8 @@ function xsrfToken(): string | undefined {
   return value ? decodeURIComponent(value) : undefined;
 }
 
-export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
-  if (!path.startsWith('/') || path.startsWith('//')) throw new Error('Invalid API path.');
+async function requestApi<T>(path: string, init: RequestInit): Promise<T> {
+  const method = (init.method ?? 'GET').toUpperCase();
   const response = await fetch(path, {
     ...init,
     credentials: 'same-origin',
@@ -94,6 +101,7 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const payload: unknown = await response.json().catch(() => null);
   if (!response.ok) {
     if (response.status === 401 && path.startsWith('/api/v1/') && path !== '/api/v1/invitations/activate') {
+      clearInFlightGetRequests();
       window.dispatchEvent(new Event('eev:session-expired'));
     }
     const message = payload && typeof payload === 'object' && 'message' in payload && typeof payload.message === 'string'
@@ -104,7 +112,28 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
       ? payload.data as Record<string, unknown> : undefined;
     throw new ApiError(response.status, message, code, readValidationErrors(payload), errorData);
   }
+  if (method !== 'GET') clearInFlightGetRequests();
   return payload as T;
+}
+
+export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+  if (!path.startsWith('/') || path.startsWith('//')) throw new Error('Invalid API path.');
+  const method = (init.method ?? 'GET').toUpperCase();
+  if (method !== 'GET' || init.signal) return requestApi<T>(path, init);
+
+  const headers = [...new Headers(init.headers).entries()].sort(([left], [right]) => left.localeCompare(right));
+  const requestKey = `${path}:${JSON.stringify(headers)}`;
+  let request = inFlightGetRequests.get(requestKey);
+  if (!request) {
+    request = requestApi<unknown>(path, init);
+    inFlightGetRequests.set(requestKey, request);
+  }
+
+  try {
+    return await request as T;
+  } finally {
+    if (inFlightGetRequests.get(requestKey) === request) inFlightGetRequests.delete(requestKey);
+  }
 }
 
 export async function apiBlob(path: string): Promise<Blob> {
@@ -148,6 +177,7 @@ export async function csrfCookie(): Promise<void> {
 }
 
 export async function signIn(identity: string, password: string, location?: LoginLocation): Promise<AuthenticationResponse> {
+  clearInFlightGetRequests();
   await csrfCookie();
   return api('/login', {
     method: 'POST',
@@ -156,6 +186,7 @@ export async function signIn(identity: string, password: string, location?: Logi
 }
 
 export async function verifyMfa(challengeId: string, proof: { code: string } | { recovery_code: string }): Promise<AuthenticationResponse> {
+  clearInFlightGetRequests();
   await csrfCookie();
   return api('/two-factor-challenge', {
     method: 'POST',
@@ -263,12 +294,14 @@ export async function currentUser(): Promise<CurrentUser> {
 }
 
 export async function switchWorkspace(workspaceId: number): Promise<Workspace> {
+  clearInFlightGetRequests();
   return (await api<{ data: { active_workspace: Workspace } }>('/api/v1/me/workspace', {
     method: 'PUT', body: JSON.stringify({ workspace_id: workspaceId }),
   })).data.active_workspace;
 }
 
 export async function logout(): Promise<DesktopHandoff | null> {
+  clearInFlightGetRequests();
   await csrfCookie();
   const result = await api<{ desktop_companion?: DesktopHandoff }>('/logout', { method: 'POST' });
   return result.desktop_companion ?? null;

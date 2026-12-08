@@ -140,8 +140,8 @@ export function roleWorkspacePanels(role: Role, path: string): Panel[] {
     ? [{ title: 'Finance report', endpoint: '/api/v1/finance/reports' }, { title: 'Attendance discrepancy report', endpoint: `/api/v1/attendance/discrepancies?${period}&per_page=50` }]
     : [{ title: 'Attendance discrepancy report', endpoint: `/api/v1/attendance/discrepancies?${period}&per_page=50` }, { title: 'Employee directory report', endpoint: '/api/v1/employee-directory?per_page=50' }];
   if (path === '/organization') return [
-    { title: 'Departments', endpoint: '/api/v1/organization/departments?per_page=50' },
-    { title: 'Designations', endpoint: '/api/v1/organization/designations?per_page=50' },
+    { title: 'Departments', endpoint: '/api/v1/organization/departments?per_page=100' },
+    { title: 'Designations', endpoint: '/api/v1/organization/designations?per_page=100' },
     { title: 'Teams', endpoint: '/api/v1/organization/teams?per_page=50' },
     { title: 'Organization chart', endpoint: '/api/v1/organization/chart?per_page=50' },
   ];
@@ -156,7 +156,7 @@ export function roleWorkspacePanels(role: Role, path: string): Panel[] {
     { title: 'Automation rules', endpoint: '/api/v1/admin/automations' },
     { title: 'Execution history', endpoint: '/api/v1/admin/automations/executions?limit=50' },
   ];
-  if (path === '/shifts') return [{ title: 'Shifts', endpoint: '/api/v1/shifts?per_page=50' }, { title: 'Work schedules', endpoint: '/api/v1/work-schedules?per_page=50' }];
+  if (path === '/shifts') return [{ title: 'Shifts', endpoint: '/api/v1/shifts?per_page=100' }, { title: 'Work schedules', endpoint: '/api/v1/work-schedules?per_page=100' }];
   return [];
 }
 
@@ -1686,17 +1686,34 @@ function OrganizationStaffCatalog({ preferredDepartmentId = '', onDepartmentCrea
   const designations = useQuery({ queryKey: ['shared', 'designations-all'], queryFn: () => api<PagePayload>('/api/v1/organization/designations?per_page=100') });
   const [department, setDepartment] = useState({ code: '', name: '' });
   const [designation, setDesignation] = useState({ department_id: preferredDepartmentId, code: '', name: '' });
-  const refresh = () => { void client.invalidateQueries({ queryKey: ['shared'] }); void client.invalidateQueries({ queryKey: ['role-panels'] }); };
+  const cacheCatalogRecord = (key: string[], record: Row) => {
+    client.setQueryData<PagePayload>(key, (current) => ({
+      ...(current ?? {}),
+      data: [...rows(current?.data).filter((item) => String(item.id) !== String(record.id)), record],
+    }));
+  };
+  const refreshOrganizationList = (resource: 'departments' | 'designations') => {
+    void client.invalidateQueries({ queryKey: ['role-panels', `/api/v1/organization/${resource}?per_page=100`] });
+  };
   const createDepartment = useMutation({ mutationFn: () => api<PagePayload>('/api/v1/organization/departments', { method: 'POST', body: JSON.stringify({ ...department, status: 'active' }) }), onSuccess: (response) => {
     const created = response.data as Row | undefined;
     setDepartment({ code: '', name: '' });
-    if (created?.id) { setDesignation((current) => ({ ...current, department_id: String(created.id) })); onDepartmentCreated?.(String(created.id)); }
-    refresh();
+    if (created?.id) {
+      cacheCatalogRecord(['shared', 'departments-all'], created);
+      cacheCatalogRecord(['shared', 'departments-active'], created);
+      setDesignation((current) => ({ ...current, department_id: String(created.id) }));
+      onDepartmentCreated?.(String(created.id));
+    }
+    refreshOrganizationList('departments');
   } });
   const createDesignation = useMutation({ mutationFn: () => api<PagePayload>('/api/v1/organization/designations', { method: 'POST', body: JSON.stringify({ ...designation, department_id: Number(designation.department_id), status: 'active' }) }), onSuccess: (response) => {
     const created = response.data as Row | undefined;
-    if (created?.id) onDesignationCreated?.(String(created.id));
-    setDesignation((current) => ({ ...current, code: '', name: '' })); refresh();
+    if (created?.id) {
+      cacheCatalogRecord(['shared', 'designations-all'], created);
+      onDesignationCreated?.(String(created.id));
+    }
+    setDesignation((current) => ({ ...current, code: '', name: '' }));
+    refreshOrganizationList('designations');
   } });
   return <section className="glass-card employee-data-card"><h2>Departments and staff designations</h2><p>Create the correct department and job title before inviting HR or other employees. Account role and designation remain separate.</p>
     <div className="organization-staff-forms"><form className="employee-action-form" onSubmit={(event) => { event.preventDefault(); createDepartment.mutate(); }}><h3>Add department</h3>
@@ -1740,7 +1757,6 @@ export function EmployeeProvisioning({ workspace = 'HR' }: { workspace?: 'HR' | 
   const refreshProvisioning = () => Promise.all([
     client.invalidateQueries({ queryKey: ['role-dashboard'] }),
     client.invalidateQueries({ queryKey: ['employee-invitations'] }),
-    client.invalidateQueries({ queryKey: ['shared'] }),
     client.invalidateQueries({ queryKey: ['role-panels'] }),
   ]);
   const save = useMutation({

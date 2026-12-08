@@ -573,12 +573,21 @@ class OnboardingOrientationService
     private function configuration(): array
     {
         if (Schema::hasTable('onboarding_orientation_configs')) {
-            $active = DB::table('onboarding_orientation_configs')->where('status', 'published')->orderByDesc('id')->first();
-            if ($active !== null) {
+            $published = DB::table('onboarding_orientation_configs')
+                ->where('status', 'published')
+                ->orderByDesc('id')
+                ->get();
+
+            foreach ($published as $active) {
+                $provider = (string) $active->provider;
+                if ($provider === 'private_file' && (! is_string($active->storage_key) || ! Storage::disk('private')->exists($active->storage_key))) {
+                    continue;
+                }
+
                 $maxRate = (float) $active->max_playback_rate;
 
                 return [
-                    'provider' => (string) $active->provider,
+                    'provider' => $provider,
                     'version' => (string) $active->version,
                     'duration' => (int) $active->duration_seconds,
                     'max_rate' => $maxRate >= 1.0 && $maxRate <= 2.0 ? $maxRate : 1.0,
