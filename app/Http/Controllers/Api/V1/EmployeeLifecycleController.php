@@ -6,9 +6,9 @@ use App\Http\Controllers\Controller;
 use App\Models\Employee;
 use App\Models\User;
 use App\Services\Employees\EmployeeArchiveService;
+use App\Support\VersionedCache;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
 class EmployeeLifecycleController extends Controller
@@ -44,7 +44,8 @@ class EmployeeLifecycleController extends Controller
     public function archive(Request $request, int $employee, EmployeeArchiveService $lifecycle): JsonResponse
     {
         $archived = $lifecycle->archiveForAdmin($this->actor($request), $employee, $this->proof($request));
-        Cache::increment('dir_ver');
+        VersionedCache::bump('dir_ver');
+        VersionedCache::bump('chart_ver');
 
         return response()->json(['data' => $this->state($archived)]);
     }
@@ -52,7 +53,8 @@ class EmployeeLifecycleController extends Controller
     public function restore(Request $request, int $employee, EmployeeArchiveService $lifecycle): JsonResponse
     {
         $restored = $lifecycle->restoreForAdmin($this->actor($request), $employee, $this->proof($request));
-        Cache::increment('dir_ver');
+        VersionedCache::bump('dir_ver');
+        VersionedCache::bump('chart_ver');
 
         return response()->json(['data' => $this->state($restored)]);
     }
@@ -60,7 +62,8 @@ class EmployeeLifecycleController extends Controller
     public function reactivate(Request $request, int $employee, EmployeeArchiveService $lifecycle): JsonResponse
     {
         $reactivated = $lifecycle->reactivateForAdmin($this->actor($request), $employee, $this->proof($request));
-        Cache::increment('dir_ver');
+        VersionedCache::bump('dir_ver');
+        VersionedCache::bump('chart_ver');
 
         return response()->json(['data' => $this->state($reactivated)]);
     }

@@ -450,9 +450,14 @@ class WorkspaceContext
         if (! app()->environment('testing')) {
             $result = [];
             $missing = [];
+            $cacheKeys = [];
             foreach ($roleIds as $roleId) {
                 $id = (int) $roleId;
-                $cached = Cache::get('workspace.role_perms.'.$id);
+                $cacheKeys[$id] = 'workspace.role_perms.'.$id;
+            }
+            $hits = Cache::many(array_values($cacheKeys));
+            foreach ($cacheKeys as $id => $cacheKey) {
+                $cached = $hits[$cacheKey] ?? null;
                 if (is_array($cached)) {
                     $result[$id] = $cached;
                 } else {

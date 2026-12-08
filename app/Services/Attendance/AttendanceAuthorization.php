@@ -17,6 +17,16 @@ class AttendanceAuthorization
     {
         abort_unless($this->employees->hasPermission($actor, $permission), 403);
 
+        if ($actor->relationLoaded('employee')) {
+            $loaded = $actor->getRelation('employee');
+            if ($loaded instanceof Employee
+                && $loaded->status === 'active'
+                && $loaded->archived_at === null
+                && $loaded->employment_ended_at === null) {
+                return $loaded;
+            }
+        }
+
         return Employee::query()
             ->where('user_id', $actor->getKey())
             ->where('status', 'active')
@@ -115,6 +125,21 @@ class AttendanceAuthorization
 
     private function actorDepartmentId(User $actor): ?int
     {
+        if ($actor->relationLoaded('employee')) {
+            $loaded = $actor->getRelation('employee');
+            if ($loaded instanceof Employee
+                && $loaded->status === 'active'
+                && $loaded->archived_at === null
+                && $loaded->employment_ended_at === null) {
+                $loaded->loadMissing('designation');
+                $departmentId = $loaded->designation?->department_id;
+
+                return $departmentId === null ? null : (int) $departmentId;
+            }
+
+            return null;
+        }
+
         $employee = Employee::query()
             ->with('designation')
             ->where('user_id', $actor->getKey())

@@ -14,6 +14,7 @@ use App\Services\Employees\OrganizationChartService;
 use App\Services\Employees\ReportingRelationshipService;
 use App\Services\Employees\TeamLeadershipService;
 use App\Services\Employees\TeamMembershipService;
+use App\Support\VersionedCache;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Http\JsonResponse;
@@ -247,6 +248,7 @@ class OrganizationStructureController extends Controller
             $authorize,
             $actor,
         );
+        VersionedCache::bump('chart_ver');
 
         return response()->json(['data' => $this->reportingData($record)], 201);
     }

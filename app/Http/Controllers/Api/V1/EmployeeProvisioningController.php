@@ -5,8 +5,8 @@ namespace App\Http\Controllers\Api\V1;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Employees\StoreProvisionedEmployeeRequest;
 use App\Services\Employees\EmployeeProvisioningService;
+use App\Support\VersionedCache;
 use Illuminate\Http\JsonResponse;
-use Illuminate\Support\Facades\Cache;
 
 class EmployeeProvisioningController extends Controller
 {
@@ -15,7 +15,8 @@ class EmployeeProvisioningController extends Controller
         EmployeeProvisioningService $provisioning,
     ): JsonResponse {
         $result = $provisioning->provision($request->user(), $request->validated());
-        Cache::increment('dir_ver');
+        VersionedCache::bump('dir_ver');
+        VersionedCache::bump('chart_ver');
         $employee = $result['employee'];
         $user = $result['user'];
         $invitation = $result['invitation'];

@@ -3,8 +3,8 @@
 namespace App\Services\Employees;
 
 use App\Models\User;
+use App\Support\VersionedCache;
 use Carbon\CarbonImmutable;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -38,7 +38,7 @@ class NotificationPublisher
             'created_at' => now('UTC'), 'updated_at' => now('UTC'),
         ]) : 0;
         if ($inAppInserted === 1) {
-            Cache::increment('notif_ver:'.$recipientId);
+            VersionedCache::bump('notif_ver:'.$recipientId);
         }
 
         if (! in_array('email', $channels, true) || ! $this->smtpConfigured()) {
