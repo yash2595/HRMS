@@ -5,6 +5,7 @@ namespace App\Services\Employees;
 use App\Events\EmployeeInvitationIssued;
 use App\Mail\EmployeeInvitationMail;
 use Illuminate\Http\Exceptions\HttpResponseException;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Mail;
 use Symfony\Component\HttpKernel\Exception\HttpException;
@@ -72,7 +73,14 @@ class EmployeeInvitationDelivery
                 $invitationUrl,
                 $event->invitation->expires_at,
             ));
-        } catch (TransportExceptionInterface) {
+        } catch (TransportExceptionInterface $exception) {
+            Log::error('Employee invitation email delivery failed.', [
+                'invitation_id' => (int) $event->invitation->id,
+                'employee_id' => (int) $event->invitation->employee_id,
+                'transport' => (string) config('mail.default'),
+                'exception_class' => $exception::class,
+            ]);
+
             throw new HttpResponseException(response()->json([
                 'code' => 'invitation_delivery_failed',
                 'message' => 'The account remains pending. Reissue the invitation to retry delivery.',

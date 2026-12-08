@@ -1,5 +1,16 @@
 <?php
 
+use App\Support\SmtpConfiguration;
+
+$smtpPort = (int) env('MAIL_PORT', 2525);
+$smtpScheme = SmtpConfiguration::scheme(
+    env('MAIL_SCHEME'),
+    env('MAIL_ENCRYPTION'),
+    $smtpPort,
+);
+$smtpUsername = env('MAIL_USERNAME');
+$fromAddress = SmtpConfiguration::senderAddress(env('MAIL_FROM_ADDRESS'), $smtpUsername);
+
 return [
 
     /*
@@ -39,11 +50,11 @@ return [
 
         'smtp' => [
             'transport' => 'smtp',
-            'scheme' => env('MAIL_SCHEME'),
+            'scheme' => $smtpScheme,
             'url' => env('MAIL_URL'),
             'host' => env('MAIL_HOST', '127.0.0.1'),
-            'port' => env('MAIL_PORT', 2525),
-            'username' => env('MAIL_USERNAME'),
+            'port' => $smtpPort,
+            'username' => $smtpUsername,
             'password' => env('MAIL_PASSWORD'),
             'timeout' => (int) env('MAIL_TIMEOUT', 8),
             'local_domain' => env('MAIL_EHLO_DOMAIN', parse_url((string) env('APP_URL', 'http://localhost'), PHP_URL_HOST)),
@@ -111,7 +122,7 @@ return [
     */
 
     'from' => [
-        'address' => env('MAIL_FROM_ADDRESS', 'hello@example.com'),
+        'address' => $fromAddress,
         'name' => env('MAIL_FROM_NAME', env('APP_NAME', 'Laravel')),
     ],
 
