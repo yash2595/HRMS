@@ -23,6 +23,7 @@ RUN apt-get update \
     && printf 'Listen __PORT__\n' > /usr/local/share/eev/ports.conf.template \
     && mv "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini" \
     && printf "opcache.enable=1\nopcache.validate_timestamps=0\nopcache.memory_consumption=128\nopcache.interned_strings_buffer=16\nopcache.max_accelerated_files=20000\n" > "$PHP_INI_DIR/conf.d/opcache-prod.ini" \
+    && printf "upload_max_filesize=100M\npost_max_size=110M\nmax_execution_time=120\nmax_input_time=120\n" > "$PHP_INI_DIR/conf.d/uploads.ini" \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer
@@ -31,6 +32,7 @@ ENV APP_ENV=production \
     APP_DEBUG=false \
     LOG_CHANNEL=stderr \
     DB_PERSISTENT=true \
+    EEV_SKIP_CLAMAV_SCAN=true \
     SESSION_DRIVER=database \
     SESSION_SECURE_COOKIE=true \
     CACHE_STORE=file \

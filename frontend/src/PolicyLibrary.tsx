@@ -41,6 +41,11 @@ export function PolicyManagement() {
   const [fileInputKey, setFileInputKey] = useState(0);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editVersion, setEditVersion] = useState('');
+  const [editMandatory, setEditMandatory] = useState(true);
+  const [editFile, setEditFile] = useState<File | null>(null);
   const upload = useMutation({
     mutationFn: async () => {
       if (!file) throw new Error('Choose a PDF document or MP4 video.');
@@ -55,6 +60,22 @@ export function PolicyManagement() {
       await client.invalidateQueries({ queryKey: ['company-policy-library'] });
     },
     onError: (failure) => { setError(failure instanceof ApiError ? failure.message : 'Policy upload failed.'); setNotice(''); },
+  });
+  const saveEdit = useMutation({
+    mutationFn: async (id: number) => {
+      const body = new FormData();
+      body.set('title', editTitle.trim());
+      body.set('version', editVersion.trim());
+      body.set('mandatory', editMandatory ? '1' : '0');
+      if (editFile) body.set('file', editFile);
+      return api(`/api/v1/onboarding/policies/${id}/update`, { method: 'POST', body });
+    },
+    onSuccess: async () => {
+      setNotice('Policy updated cleanly.'); setError('');
+      setEditingId(null); setEditFile(null);
+      await client.invalidateQueries({ queryKey: ['company-policy-library'] });
+    },
+    onError: (failure) => { setError(failure instanceof ApiError ? failure.message : 'Policy update failed.'); setNotice(''); },
   });
   const publish = useMutation({
     mutationFn: (id: number) => api(`/api/v1/onboarding/policies/${id}/publish`, { method: 'POST', body: JSON.stringify({}) }),
@@ -79,15 +100,29 @@ export function PolicyManagement() {
     {query.isPending && <p role="status">Loading policy library…</p>}
     {query.isError && <p className="status error" role="alert">Private policy library could not be loaded.</p>}
     {query.data && policies.length === 0 && <p className="status">No company policies have been uploaded yet.</p>}
-    {policies.map((policy) => <article className="onboarding-record" key={policy.id}>
-      <strong>{policy.title}</strong>
-      <span>{policy.policy_type.replaceAll('_', ' ')} · v{policy.version} · {policy.media_type.toUpperCase()} · {displayBytes(policy.size_bytes)} · {policy.mandatory ? 'Required' : 'Optional'} · {policy.status}</span>
-      <span>{policy.original_filename || 'Private policy file'}</span>
-      <div className="onboarding-actions">
-        <a className="secondary-button" href={`/api/v1/onboarding/policies/manage/${policy.id}/content`} target="_blank" rel="noreferrer">Preview private file</a>
-        {policy.status === 'draft' && <button type="button" className="primary-button" disabled={publish.isPending} onClick={() => publish.mutate(policy.id)}>{publish.isPending ? 'Publishing…' : 'Publish to employees'}</button>}
-      </div>
-    </article>)}
+    {policies.map((policy) => {
+      const isEditing = editingId === policy.id;
+      return <article className="onboarding-record" key={policy.id}>
+        <strong>{policy.title}</strong>
+        <span>{policy.policy_type.replaceAll('_', ' ')} · v{policy.version} · {policy.media_type.toUpperCase()} · {displayBytes(policy.size_bytes)} · {policy.mandatory ? 'Required' : 'Optional'} · {policy.status}</span>
+        <span>{policy.original_filename || 'Private policy file'}</span>
+        <div className="onboarding-actions">
+          <a className="secondary-button" href={`/api/v1/onboarding/policies/manage/${policy.id}/content`} target="_blank" rel="noreferrer">Preview private file</a>
+          <button type="button" className="secondary-button" onClick={() => {
+            if (isEditing) { setEditingId(null); setEditFile(null); return; }
+            setEditingId(policy.id); setEditTitle(policy.title); setEditVersion(policy.version); setEditMandatory(policy.mandatory); setEditFile(null);
+          }}>{isEditing ? 'Close editor' : 'Edit policy'}</button>
+          {policy.status === 'draft' && <button type="button" className="primary-button" disabled={publish.isPending} onClick={() => publish.mutate(policy.id)}>{publish.isPending ? 'Publishing…' : 'Publish to employees'}</button>}
+        </div>
+        {isEditing && <form className="employee-action-form" style={{ marginTop: 12 }} onSubmit={(event) => { event.preventDefault(); setError(''); setNotice(''); saveEdit.mutate(policy.id); }}>
+          <label>Updated title<input required maxLength={190} value={editTitle} onChange={(e) => setEditTitle(e.target.value)} /></label>
+          <label>Updated version<input required maxLength={32} value={editVersion} onChange={(e) => setEditVersion(e.target.value)} /></label>
+          <label>Replacement PDF or MP4 (optional)<input type="file" accept=".pdf,application/pdf,.mp4,video/mp4" onChange={(e) => setEditFile(e.target.files?.[0] ?? null)} /></label>
+          <label className="checkbox-field"><input type="checkbox" checked={editMandatory} onChange={(e) => setEditMandatory(e.target.checked)} /> Require employees to review and accept this policy</label>
+          <button type="submit" className="primary-button" disabled={saveEdit.isPending}>{saveEdit.isPending ? 'Saving changes…' : 'Save policy changes'}</button>
+        </form>}
+      </article>;
+    })}
   </section>;
 }
 

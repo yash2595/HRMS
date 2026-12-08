@@ -74,7 +74,7 @@ class OnboardingPolicyController extends Controller
             throw ValidationException::withMessages(['policy' => 'Provide only the approved policy metadata and PDF.']);
         }
         if ($request->hasFile('file')) {
-            $request->validate(['file' => ['required', 'file', 'max:5120']]);
+            $request->validate(['file' => ['required', 'file', 'max:40960']]);
         }
 
         return response()->json([
