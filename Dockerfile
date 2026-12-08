@@ -32,7 +32,6 @@ ENV APP_ENV=production \
     APP_DEBUG=false \
     LOG_CHANNEL=stderr \
     DB_PERSISTENT=true \
-    EEV_SKIP_CLAMAV_SCAN=true \
     SESSION_DRIVER=file \
     SESSION_SECURE_COOKIE=true \
     CACHE_STORE=file \

@@ -34,6 +34,7 @@ class OnboardingPolicyService
         private readonly WorkspaceContext $workspace,
         private readonly OnboardingPersonalInformation $onboarding,
         private readonly OrganizationAudit $audit,
+        private readonly PolicyMediaStore $mediaStore,
     ) {}
 
     public function current(User $actor, ?Request $request = null): array
@@ -101,9 +102,22 @@ class OnboardingPolicyService
         $this->assertPolicyManager($actor);
     }
 
-    public function content(User $actor, int $policyId): string
+    public function contentBytes(User $actor, int $policyId, int $maxBytes): ?string
     {
-        return $this->streamContent($actor, $policyId)['path'];
+        $file = $this->streamContent($actor, $policyId);
+        try {
+            $size = @filesize($file['path']);
+            if (! is_int($size) || $size < 1 || $size > $maxBytes) {
+                return null;
+            }
+            $bytes = @file_get_contents($file['path']);
+
+            return is_string($bytes) ? $bytes : null;
+        } finally {
+            if ($file['temporary']) {
+                @unlink($file['path']);
+            }
+        }
     }
 
     /** @return array{path: string, media_type: string, filename: string} */
@@ -124,7 +138,6 @@ class OnboardingPolicyService
         $employee = Employee::query()->where('user_id', $actor->id)->firstOrFail();
         Gate::forUser($actor)->authorize('viewProfile', $employee);
         $policy = $this->currentPublishedPolicy($policyId);
-        $this->verifiedPath($policy);
         $request->session()->put($this->readSessionKey((int) $employee->id, $policyId, (string) $policy->sha256), [
             'opened_at_utc' => CarbonImmutable::now('UTC')->toISOString(), 'read_completed' => false,
         ]);
@@ -193,7 +206,7 @@ class OnboardingPolicyService
             if ($existing !== null) {
                 return ['policy_id' => $policyId, 'accepted' => true, 'accepted_at_utc' => (string) $existing->accepted_at_utc];
             }
-            $this->verifiedPath($policy);
+            $this->assertContentAvailable($policy);
             $currentPolicies = $this->publishedPolicies();
             if ($currentPolicies->isEmpty()) {
                 throw ValidationException::withMessages(['policy' => 'No current policy documents are available to accept.']);
@@ -251,18 +264,21 @@ class OnboardingPolicyService
 
         $key = 'onboarding/policies/'.Str::uuid().'.'.$info['extension'];
         $disk = Storage::disk('private');
+        $databaseBacked = $info['media_type'] === 'pdf';
         $stored = false;
         try {
-            $stored = $disk->putFileAs(dirname($key), $file, basename($key), ['visibility' => 'private']) === $key;
-            if (! $stored) {
-                throw new ServiceUnavailableHttpException(null, 'Policy document storage is unavailable.');
+            if (! $databaseBacked) {
+                $stored = $disk->putFileAs(dirname($key), $file, basename($key), ['visibility' => 'private']) === $key;
+                if (! $stored) {
+                    throw new ServiceUnavailableHttpException(null, 'Policy document storage is unavailable.');
+                }
+                $path = $disk->path($key);
+                $storedHash = hash_file('sha256', $path);
+                if (! is_string($storedHash) || ! hash_equals($info['hash'], $storedHash)) {
+                    throw new ServiceUnavailableHttpException(null, 'Policy document storage is unavailable.');
+                }
             }
-            $path = $disk->path($key);
-            $storedHash = hash_file('sha256', $path);
-            if (! is_string($storedHash) || ! hash_equals($info['hash'], $storedHash)) {
-                throw new ServiceUnavailableHttpException(null, 'Policy document storage is unavailable.');
-            }
-            $policyId = DB::transaction(function () use ($actor, $data, $key, $info): int {
+            $policyId = DB::transaction(function () use ($actor, $data, $key, $info, $databaseBacked, $sourcePath): int {
                 $user = User::query()->whereKey($actor->id)->lockForUpdate()->firstOrFail();
                 $this->assertPolicyManager($user);
                 if (DB::table('policy_documents')->where('policy_type', $data['policy_type'])
@@ -272,10 +288,13 @@ class OnboardingPolicyService
                 $id = DB::table('policy_documents')->insertGetId([
                     'policy_type' => $data['policy_type'], 'version' => $data['version'], 'title' => trim($data['title']),
                     'media_type' => $info['media_type'], 'original_filename' => $info['original_filename'],
-                    'size_bytes' => $info['bytes'], 'storage_disk' => 'private', 'storage_key' => $key, 'sha256' => $info['hash'],
+                    'size_bytes' => $info['bytes'], 'storage_disk' => $databaseBacked ? 'database' : 'private', 'storage_key' => $key, 'sha256' => $info['hash'],
                     'mandatory' => (bool) $data['mandatory'], 'status' => 'draft', 'published_by_user_id' => null,
                     'effective_from_utc' => null, 'retired_at_utc' => null, 'created_at' => now('UTC'), 'updated_at' => now('UTC'),
                 ]);
+                if ($databaseBacked) {
+                    $this->mediaStore->store((int) $id, $sourcePath, (int) $info['bytes'], (string) $info['hash']);
+                }
                 $this->audit->record($user, 'onboarding.policy_uploaded', 'policy_document', (int) $id, null, [
                     'policy_type' => $data['policy_type'], 'version' => $data['version'], 'media_type' => $info['media_type'],
                     'size_bytes' => $info['bytes'], 'sha256' => $info['hash'],
@@ -316,7 +335,7 @@ class OnboardingPolicyService
             if ($policy === null || $policy->status !== 'draft') {
                 throw ValidationException::withMessages(['policy' => 'Only an unpublished draft can be published.']);
             }
-            $this->verifiedPath($policy);
+            $this->assertContentAvailable($policy);
             $now = CarbonImmutable::now('UTC');
             DB::table('policy_documents')->where('status', 'published')->where('id', '!=', $policyId)
                 ->update(['status' => 'retired', 'retired_at_utc' => $now, 'updated_at' => $now]);
@@ -457,7 +476,7 @@ class OnboardingPolicyService
         return is_array($state) && ($state['read_completed'] ?? false) === true;
     }
 
-    /** @return array{path: string, media_type: string, filename: string} */
+    /** @return array{path: string, media_type: string, filename: string, temporary: bool} */
     private function contentDetails(object $policy): array
     {
         $mediaType = $policy->media_type ?? 'pdf';
@@ -465,8 +484,20 @@ class OnboardingPolicyService
             throw new NotFoundHttpException;
         }
 
-        return ['path' => $this->verifiedPath($policy), 'media_type' => $mediaType,
+        $databaseBacked = $mediaType === 'pdf' && $policy->storage_disk === 'database';
+
+        return ['path' => $databaseBacked ? $this->mediaStore->materialize($policy) : $this->verifiedPath($policy),
+            'temporary' => $databaseBacked, 'media_type' => $mediaType,
             'filename' => $policy->original_filename ?: 'company-policy.'.$mediaType];
+    }
+
+    private function assertContentAvailable(object $policy): void
+    {
+        if (($policy->media_type ?? 'pdf') === 'pdf' && $policy->storage_disk === 'database') {
+            $this->mediaStore->assertAvailable($policy);
+            return;
+        }
+        $this->verifiedPath($policy);
     }
 
     private function verifiedPath(object $policy): string
@@ -480,7 +511,7 @@ class OnboardingPolicyService
         try {
             $disk = Storage::disk('private');
             if (! $disk->exists($policy->storage_key)) {
-                throw new NotFoundHttpException;
+                throw new ServiceUnavailableHttpException(null, 'Policy PDF is unavailable. Ask HR to reupload it.');
             }
             $path = $disk->path($policy->storage_key);
             if (! is_file($path) || ! is_string($policy->sha256)

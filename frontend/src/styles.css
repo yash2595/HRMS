@@ -8,8 +8,11 @@
   box-sizing: border-box;
 }
 
+html,
 body {
   margin: 0;
+  min-height: 100%;
+  background: #0a2a1f;
 }
 
 button,
@@ -1114,6 +1117,33 @@ textarea:focus-visible {
   text-decoration: none;
 }
 
+.onboarding-shell {
+  display: grid;
+  align-content: start;
+  gap: 18px;
+  padding: 20px 18px 40px;
+}
+
+.onboarding-topbar {
+  width: min(1180px, 100%);
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 16px;
+  border: 1px solid var(--ln);
+  border-radius: 16px;
+  background: var(--cd);
+}
+
+.onboarding-topbar-brand {
+  font-weight: 750;
+  font-size: 14px;
+  color: var(--ink);
+  letter-spacing: .01em;
+}
+
 .onboarding-page {
   width: min(1180px, 100%);
   margin: 0 auto;
@@ -1191,7 +1221,8 @@ textarea:focus-visible {
 
 .onboarding-form>.primary-button,
 .onboarding-form>.secondary-button,
-.onboarding-form>.status {
+.onboarding-form>.status,
+.onboarding-form>.onboarding-actions {
   grid-column: 1 / -1;
 }
 
@@ -1245,6 +1276,23 @@ textarea:focus-visible {
   color: var(--mu);
   font-size: 12px;
 }
+
+.combined-policy-document { display: grid; gap: 18px; }
+.policy-pdf-reader { display: grid; gap: 10px; min-width: 0; }
+.policy-pdf-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; border: 1px solid color-mix(in srgb, var(--ln) 65%, transparent); border-radius: 12px; background: color-mix(in srgb, var(--cd) 75%, transparent); font-size: 12px; }
+.policy-pdf-toolbar strong { color: var(--ink); font-weight: 700; }
+.policy-pdf-toolbar span { color: var(--mu); }
+.policy-pdf-viewport { height: min(68vh, 620px); min-height: 360px; overflow: auto; overscroll-behavior: contain; background: rgba(9, 20, 22, 0.78); border: 1px solid color-mix(in srgb, var(--ln) 65%, transparent); border-radius: 14px; outline-offset: 3px; }
+.policy-pdf-viewport:focus-visible { outline: 3px solid #20b89d; }
+.policy-pdf-pages { display: grid; justify-items: center; gap: 16px; padding: 18px; }
+.policy-pdf-page { position: relative; overflow: hidden; min-height: 240px; max-width: 100%; background: #ffffff; border-radius: 6px; box-shadow: 0 8px 28px rgba(0, 0, 0, 0.42); }
+.policy-pdf-page canvas { display: block; max-width: 100%; height: auto !important; }
+.policy-pdf-end { padding: 14px 12px 12px; text-align: center; color: #b8d8d0; font-size: 12px; font-weight: 700; }
+.policy-pdf-footer { margin: 4px 18px 22px; padding: 16px 18px; border: 1px solid rgba(47, 158, 111, 0.45); border-radius: 12px; background: rgba(13, 42, 36, 0.94); color: #eef7f4; display: grid; gap: 12px; }
+.policy-pdf-footer .onboarding-checkbox { color: #eef7f4; }
+.policy-pdf-footer .onboarding-actions { margin-top: 0; }
+.policy-pdf-status { margin: 0; font-size: 12px; color: var(--mu); }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 
 .document-row {
   display: flex;
@@ -4112,4 +4160,46 @@ small,
   .automation-cards-grid {
     grid-template-columns: 1fr;
   }
+}
+
+
+/* Shared portal frame from the local v6 design, layered over the latest portal screens. */
+.app-shell.shell { grid-template-columns: 248px minmax(0,1fr); gap: 14px; max-width: 1520px; margin: 0 auto; padding: 14px; }
+.sidebar.g { gap: 2px; padding: 14px; border-radius: 28px; backdrop-filter: blur(22px) saturate(1.35); }
+.brand.bn { gap: 10px; margin: 0 0 8px; padding: 10px; border-radius: 18px; background: rgba(255,255,255,.1); border-color: rgba(255,255,255,.18); }
+.brand-mark.brand-logo { width: 40px; height: 40px; border: 0; border-radius: 0; background: none; box-shadow: none; color: #fff; }
+.brand strong { font-size: 15px; font-weight: 800; letter-spacing: 0; }
+.brand small { color: rgba(255,255,255,.6); font-size: 10.5px; }
+.workspace-card { position: relative; display: flex; align-items: center; gap: 10px; min-height: 62px; margin: 0 0 8px; padding: 10px 12px; border: 1px solid rgba(255,255,255,.18); border-radius: 18px; background: rgba(255,255,255,.1); color: #fff; }
+.workspace-card-icon { display: grid; place-items: center; width: 34px; height: 34px; flex: none; border-radius: 12px; background: rgba(255,255,255,.12); }
+.workspace-card-copy { display: grid; min-width: 0; gap: 2px; }
+.workspace-card-copy strong { overflow: hidden; color: #fff; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.workspace-card-copy small { overflow: hidden; color: rgba(255,255,255,.65); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.workspace-card select { position: absolute; z-index: 2; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.workspace-card select option { color: #111; }
+.workspace-card:focus-within { outline: 2px solid #59e6c9; outline-offset: 2px; }
+.workspace-card-chevron { margin-left: auto; color: rgba(255,255,255,.72); pointer-events: none; }
+.sidebar nav { gap: 2px; }
+.sidebar-caption { margin: 14px 10px 4px; padding: 0; color: rgba(255,255,255,.55); font-size: 10.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
+.nav-item { gap: 10px; min-height: 39px; padding: 8px 12px; border-radius: 14px; font-size: 13.5px; color: rgba(255,255,255,.86); }
+.nav-item.active { background: linear-gradient(135deg,#269c7a,#177354); box-shadow: inset 0 0 0 1px rgba(255,255,255,.28),0 6px 20px rgba(38,156,122,.28); }
+.nav-icon { width: 18px; font-size: 16px; }
+.sidebar-footer { margin-top: auto; border-radius: 16px; background: rgba(255,255,255,.1); }
+.topbar.tb { min-height: 60px; gap: 10px; margin-bottom: 14px; padding: 9px 10px 9px 14px; border-radius: 99px; backdrop-filter: blur(22px) saturate(1.35); }
+.topbar-actions { gap: 7px; flex: none; }
+.topbar-actions .ib { position: relative; display: inline-grid; place-items: center; min-width: 42px; height: 42px; padding: 0; border-radius: 50%; }
+.topbar-actions .signout-button { min-height: 38px; padding: 0 12px; border-radius: 99px; font-size: 11px; }
+.content-panel.pn { padding: clamp(16px,2.4vw,30px); border-radius: 34px; backdrop-filter: blur(22px) saturate(1.35); }
+@media(max-width:860px) {
+  .app-shell.shell { grid-template-columns: minmax(0,1fr); gap: 0; padding: 12px; }
+  .topbar.tb { justify-content: flex-end; padding: 8px; border-radius: 24px; }
+  .sidebar.g { padding: 14px; }
+}
+@media(max-width:580px) {
+  .app-shell.shell { padding: 10px 10px 84px; }
+  .topbar.tb { gap: 5px; }
+  .topbar-actions { gap: 4px; }
+  .topbar-actions .ib { min-width: 38px; height: 38px; }
+  .topbar-actions .signout-button { min-height: 36px; padding: 0 9px; }
+  .content-panel.pn { padding: 14px; }
 }

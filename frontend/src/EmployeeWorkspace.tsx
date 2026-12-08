@@ -117,8 +117,7 @@ export function EmployeeWorkspaceDashboard({ name = 'Employee', unread = 0, offi
   const presenceQuery = useQuery({
     queryKey: ['employee-dashboard-desktop-presence'],
     queryFn: () => api<{ data?: { device_name?: string; connection_state?: string; work_state?: string; today_active_seconds?: number; today_idle_seconds?: number; today_productivity_percent?: number | null; last_heartbeat_at_utc?: string | null }[] }>('/api/v1/desktop/presence?per_page=5'),
-    refetchInterval: (q) => (q.state.error instanceof ApiError && q.state.error.status === 426 ? false : 45_000),
-    refetchIntervalInBackground: false,
+    staleTime: 60_000,
     retry: false,
   });
 

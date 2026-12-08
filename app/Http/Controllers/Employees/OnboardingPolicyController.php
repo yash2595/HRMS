@@ -25,7 +25,14 @@ class OnboardingPolicyController extends Controller
     public function content(Request $request, int $policy, OnboardingPolicyService $service)
     {
         $file = $service->streamContent($request->user(), $policy);
-        $service->rememberContentOpened($request->user(), $policy, $request);
+        try {
+            $service->rememberContentOpened($request->user(), $policy, $request);
+        } catch (\Throwable $exception) {
+            if ($file['temporary']) {
+                @unlink($file['path']);
+            }
+            throw $exception;
+        }
 
         return $this->privateFile($file);
     }
@@ -82,7 +89,7 @@ class OnboardingPolicyController extends Controller
         ])->header('Cache-Control', 'no-store');
     }
 
-    /** @param array{path: string, media_type: string, filename: string} $file */
+    /** @param array{path: string, media_type: string, filename: string, temporary: bool} $file */
     private function privateFile(array $file): Response
     {
         $filename = preg_match('/^[a-zA-Z0-9][a-zA-Z0-9 _-]{0,160}\.(pdf|mp4)$/iD', $file['filename']) === 1
@@ -99,14 +106,20 @@ class OnboardingPolicyController extends Controller
         if ($file['media_type'] === 'pdf') {
             $stream = @fopen($file['path'], 'rb');
             if ($stream === false) {
+                if ($file['temporary']) {
+                    @unlink($file['path']);
+                }
                 throw new ServiceUnavailableHttpException(null, 'Policy document storage is unavailable.');
             }
 
-            return response()->stream(static function () use ($stream): void {
+            return response()->stream(static function () use ($stream, $file): void {
                 try {
                     fpassthru($stream);
                 } finally {
                     fclose($stream);
+                    if ($file['temporary']) {
+                        @unlink($file['path']);
+                    }
                 }
             }, 200, $headers);
         }

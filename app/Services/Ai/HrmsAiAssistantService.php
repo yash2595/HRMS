@@ -164,12 +164,7 @@ class HrmsAiAssistantService
 
         $sources = [];
         foreach (array_slice($policies, 0, (int) config('hrms_ai.max_policy_sources', 4)) as $policy) {
-            $path = $this->policies->content($actor, (int) $policy['id']);
-            $size = @filesize($path);
-            if (! is_int($size) || $size < 1 || $size > (int) config('hrms_ai.max_document_bytes')) {
-                continue;
-            }
-            $bytes = @file_get_contents($path);
+            $bytes = $this->policies->contentBytes($actor, (int) $policy['id'], (int) config('hrms_ai.max_document_bytes'));
             if (! is_string($bytes) || ! hash_equals((string) $policy['sha256'], hash('sha256', $bytes))) {
                 continue;
             }
