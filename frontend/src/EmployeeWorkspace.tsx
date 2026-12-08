@@ -91,6 +91,7 @@ export function EmployeeWorkspaceDashboard({ name = 'Employee', unread = 0, offi
   const timerQuery = useQuery({
     queryKey: ['employee-task-timer'],
     queryFn: () => api<TaskTimerPayload>('/api/v1/attendance/me/task-time/current'),
+    staleTime: 30_000,
     refetchInterval: 45_000,
     refetchIntervalInBackground: false,
   });
@@ -98,16 +99,19 @@ export function EmployeeWorkspaceDashboard({ name = 'Employee', unread = 0, offi
   const projectsQuery = useQuery({
     queryKey: ['employee-dashboard-projects'],
     queryFn: () => api<ProjectDashboardPayload>('/api/v1/project-dashboard/employee'),
+    staleTime: 120_000,
   });
 
   const meetingsQuery = useQuery({
     queryKey: ['employee-dashboard-meetings', todayStr],
     queryFn: () => api<MeetingsPayload>(`/api/v1/meetings?from=${istDate(-1)}&to=${istDate(14)}&timezone=Asia%2FKolkata`),
+    staleTime: 120_000,
   });
 
   const notificationsQuery = useQuery({
     queryKey: ['employee-dashboard-notifications'],
     queryFn: () => api<NotificationsPayload>('/api/v1/notifications?per_page=8'),
+    staleTime: 60_000,
   });
 
   const presenceQuery = useQuery({

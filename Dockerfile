@@ -18,7 +18,7 @@ RUN apt-get update \
     && (getent group 1000 >/dev/null || groupadd --gid 1000 render-secrets) \
     && usermod --append --groups 1000 www-data \
     && docker-php-ext-install -j"$(nproc)" bcmath mbstring opcache pdo_mysql xml \
-    && a2enmod rewrite headers setenvif \
+    && a2enmod rewrite headers setenvif deflate \
     && mkdir -p /usr/local/share/eev \
     && printf 'Listen __PORT__\n' > /usr/local/share/eev/ports.conf.template \
     && mv "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini" \

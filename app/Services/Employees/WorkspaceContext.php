@@ -391,11 +391,11 @@ class WorkspaceContext
     /** @return Collection<int, Role> */
     private function assignedRoles(User $user): Collection
     {
-        if (app()->isProduction()) {
+        if (! app()->environment('testing')) {
             /** @var list<array{id: int, name: string, guard_name: string}> $rows */
             $rows = Cache::remember(
                 'workspace.user_roles.v2.'.$user->getKey(),
-                30,
+                app()->isProduction() ? 60 : 20,
                 static fn (): array => $user->roles()
                     ->where('roles.guard_name', 'web')
                     ->get(['roles.id', 'roles.name', 'roles.guard_name'])
@@ -418,6 +418,13 @@ class WorkspaceContext
 
     private function isAssignedRole(User $user, int $roleId, bool $lock = false): bool
     {
+        if (! $lock) {
+            $cachedRoles = app('request')->attributes->get('workspace.authorized_roles.'.$user->getKey());
+            if ($cachedRoles instanceof Collection) {
+                return $cachedRoles->contains('id', $roleId);
+            }
+        }
+
         $query = $user->roles()
             ->whereKey($roleId)
             ->where('roles.guard_name', 'web');
@@ -440,7 +447,7 @@ class WorkspaceContext
             return [];
         }
 
-        if (app()->isProduction()) {
+        if (! app()->environment('testing')) {
             $result = [];
             $missing = [];
             foreach ($roleIds as $roleId) {
@@ -481,8 +488,8 @@ class WorkspaceContext
             $id = (int) $roleId;
             $perms = $fetched[$id] ?? [];
             $result[$id] = $perms;
-            if (app()->isProduction()) {
-                Cache::put('workspace.role_perms.'.$id, $perms, 60);
+            if (! app()->environment('testing')) {
+                Cache::put('workspace.role_perms.'.$id, $perms, app()->isProduction() ? 120 : 20);
             }
         }
 

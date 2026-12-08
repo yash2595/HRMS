@@ -112,25 +112,28 @@ export function RoleDashboardRouter({ role, name, unread = 0 }: { role: Role; na
   const notificationsQuery = useQuery({
     queryKey: ['role-dashboard-notifications', role],
     queryFn: () => api<PagePayload>('/api/v1/notifications?per_page=8'),
-    enabled: Boolean(dashboardQuery.data),
+    staleTime: 60_000,
   });
 
   const officesQuery = useQuery({
     queryKey: ['role-dashboard-offices'],
     queryFn: () => api<PagePayload>('/api/v1/organization/offices?per_page=50'),
-    enabled: role === 'Admin' && Boolean(dashboardQuery.data),
+    enabled: role === 'Admin',
+    staleTime: 180_000,
   });
 
   const teamProjectQuery = useQuery({
     queryKey: ['role-dashboard-team-projects'],
     queryFn: () => api<PagePayload>('/api/v1/project-dashboard/team'),
-    enabled: (role === 'Manager' || role === 'Team Leader') && Boolean(dashboardQuery.data),
+    enabled: role === 'Manager' || role === 'Team Leader',
+    staleTime: 120_000,
   });
 
   const orgChartQuery = useQuery({
     queryKey: ['role-dashboard-org-chart'],
     queryFn: () => api<PagePayload>('/api/v1/organization/chart?per_page=50'),
-    enabled: (role === 'Manager' || role === 'Team Leader') && Boolean(dashboardQuery.data),
+    enabled: role === 'Manager' || role === 'Team Leader',
+    staleTime: 180_000,
   });
 
   const greetingHour = new Date().getHours();

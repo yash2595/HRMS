@@ -31,7 +31,8 @@ class EmployeeOnboardingService
             return 'not_required';
         }
         $cacheKey = 'onboarding.stage.'.$user->getKey();
-        if (app()->isProduction()) {
+        $cacheTtl = app()->isProduction() ? 300 : 30;
+        if (! app()->environment('testing')) {
             $cached = Cache::get($cacheKey);
             if (is_string($cached)) {
                 return $cached;
@@ -39,15 +40,15 @@ class EmployeeOnboardingService
         }
         $record = $this->record($user);
         if ($record === null) {
-            if (app()->isProduction()) {
-                Cache::put($cacheKey, 'not_required', 300);
+            if (! app()->environment('testing')) {
+                Cache::put($cacheKey, 'not_required', $cacheTtl);
             }
 
             return 'not_required';
         }
         if (in_array($record->status, ['approved', 'completed'], true)) {
-            if (app()->isProduction()) {
-                Cache::put($cacheKey, 'approved', 300);
+            if (! app()->environment('testing')) {
+                Cache::put($cacheKey, 'approved', $cacheTtl);
             }
 
             return 'approved';

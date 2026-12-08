@@ -464,17 +464,38 @@ export function App() {
   const userQuery = useQuery({ queryKey: ['me'], queryFn: currentUser, staleTime: 60_000, refetchOnWindowFocus: false });
   const user = userQuery.data; const workspace = user?.active_workspace ?? null;
   const role = roleFromWorkspace(workspace); const items = role ? navigation[role] : [];
-  const onboardingQuery = useQuery({ queryKey: ['onboarding'], queryFn: onboardingStatus, enabled: Boolean(user && !user.initial_setup_required), staleTime: 60_000, refetchOnWindowFocus: false });
-  const onboardingAllowed = onboardingDashboardAllowed(onboardingQuery.data?.stage ?? '');
+  const hasUserOnboardingStage = typeof user?.onboarding_stage === 'string' && user.onboarding_stage !== '';
+  const onboardingQuery = useQuery({
+    queryKey: ['onboarding'],
+    queryFn: onboardingStatus,
+    enabled: Boolean(user && !user.initial_setup_required && !hasUserOnboardingStage),
+    staleTime: 300_000,
+    refetchOnWindowFocus: false,
+  });
+  const onboardingAllowed = onboardingDashboardAllowed(user?.onboarding_stage ?? onboardingQuery.data?.stage ?? '');
   const accessQuery = useQuery({
     queryKey: ['portal-access', user?.id, workspace?.id],
     queryFn: () => api<{ data: { unread: number } }>('/api/v1/notifications/counts'),
-    enabled: Boolean(user && !user.initial_setup_required && role && onboardingAllowed),
+    enabled: Boolean(user && !user.initial_setup_required && role),
     staleTime: 60_000,
+    retry: false,
     refetchInterval: 90_000,
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: false,
   });
+  useEffect(() => {
+    if (!user || user.initial_setup_required || !role) return;
+    if (role === 'Employee') {
+      void import('./EmployeeWorkspace');
+      void import('./EmployeeWorkspacePages');
+    } else {
+      void import('./RoleWorkspacePages');
+    }
+    if (onboardingAllowed) {
+      const dashKey = role === 'Employee' ? ['workspace-dashboard', 'Employee'] : ['role-dashboard', role];
+      void queryClient.prefetchQuery({ queryKey: dashKey, queryFn: () => api('/api/v1/dashboard'), staleTime: 60_000 });
+    }
+  }, [user, role, onboardingAllowed, queryClient]);
   const desktopPresenceQuery = useQuery({
     queryKey: ['topbar-desktop-presence', user?.id, workspace?.id],
     queryFn: () => api<{ data?: { connection_state?: string; work_state?: string; today_productivity_percent?: number | null }[] }>('/api/v1/desktop/presence?per_page=5'),
@@ -623,13 +644,12 @@ export function App() {
   if (!role) return <div className="auth-app" style={style}><WorkspaceSelection user={user} busy={changeWorkspace.isPending} onSelect={(id) => changeWorkspace.mutate(id)} />
     {switchError && <p className="form-error" role="alert">{switchError}</p>}<button className="text-button" onClick={() => void signOut()}>Sign out</button></div>;
 
-  if (onboardingQuery.isPending && !onboardingQuery.data) return <div className="app-loading" style={style}>Verifying onboarding and account eligibility…</div>;
-  if (onboardingQuery.isError && (!onboardingQuery.data || (onboardingQuery.error instanceof ApiError && (onboardingQuery.error.status === 401 || onboardingQuery.error.status === 403)))) return <div className="auth-app" style={style}><AuthPanel title="Access is restricted" description="The server could not verify your onboarding status. Regular workspace data remains closed.">
+  if (!hasUserOnboardingStage && onboardingQuery.isPending && !onboardingQuery.data) return <div className="app-loading" style={style}>Verifying onboarding and account eligibility…</div>;
+  if (!hasUserOnboardingStage && onboardingQuery.isError && (!onboardingQuery.data || (onboardingQuery.error instanceof ApiError && (onboardingQuery.error.status === 401 || onboardingQuery.error.status === 403)))) return <div className="auth-app" style={style}><AuthPanel title="Access is restricted" description="The server could not verify your onboarding status. Regular workspace data remains closed.">
     <button className="primary-button" onClick={() => void onboardingQuery.refetch()}>Retry verification</button><button className="text-button" onClick={() => void signOut()}>Sign out</button>
   </AuthPanel></div>;
   if (!onboardingAllowed) return <div className="auth-app" style={style}><OnboardingWorkflow role={role} employeeId={user.employee?.id ?? null} /><button className="text-button" onClick={() => void signOut()}>Sign out</button></div>;
 
-  if (accessQuery.isPending && !accessQuery.data) return <div className="app-loading" style={style}>Verifying start date and workspace access…</div>;
   if (accessQuery.isError && (!accessQuery.data || (accessQuery.error instanceof ApiError && (accessQuery.error.status === 401 || accessQuery.error.status === 403)))) {
     if (accessQuery.error instanceof ApiError && accessQuery.error.code === 'employment_not_started') {
       return <div className="auth-app" style={style}><AuthPanel title="Your joining date has not started" description="The server has not enabled regular workspace access yet. No client-side setting can change this date.">

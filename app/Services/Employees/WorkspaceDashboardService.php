@@ -32,10 +32,14 @@ class WorkspaceDashboardService
     public function forWorkspace(User $actor, string $workspace, string $from, string $to): array
     {
         $build = function () use ($actor, $workspace, $from, $to): array {
+            $approvalCounts = null;
+            $memoizedApprovals = function () use (&$approvalCounts, $actor): array {
+                return $approvalCounts ??= $this->approvals->counts($actor);
+            };
             $sections = match ($workspace) {
                 'Employee' => $this->employee($actor, $from, $to),
-                'Team Leader', 'Manager' => $this->team($actor, $workspace, $from, $to),
-                'HR', 'Admin' => $this->organization($actor, $workspace, $from, $to),
+                'Team Leader', 'Manager' => $this->team($actor, $workspace, $from, $to, $memoizedApprovals),
+                'HR', 'Admin' => $this->organization($actor, $workspace, $from, $to, $memoizedApprovals),
                 default => abort(403),
             };
 
@@ -47,8 +51,10 @@ class WorkspaceDashboardService
             ];
         };
 
-        if (app()->isProduction()) {
-            return Cache::remember("ws-dash:{$actor->getKey()}:{$workspace}:{$from}:{$to}", 60, $build);
+        if (! app()->environment('testing')) {
+            $ttlSeconds = app()->isProduction() ? 60 : 30;
+
+            return Cache::remember("ws-dash:{$actor->getKey()}:{$workspace}:{$from}:{$to}", $ttlSeconds, $build);
         }
 
         return $build();
@@ -152,8 +158,8 @@ class WorkspaceDashboardService
         return $sections + $this->dependentSections($actor, 'Employee', $from, $to);
     }
 
-    /** @return array<string, mixed> */
-    private function team(User $actor, string $workspace, string $from, string $to): array
+    /** @param callable(): array<string, mixed> $memoizedApprovals @return array<string, mixed> */
+    private function team(User $actor, string $workspace, string $from, string $to, callable $memoizedApprovals): array
     {
         $permission = $workspace === 'Manager' ? 'attendance.history.view.department' : 'attendance.history.view.team';
         abort_unless($this->scope->hasPermission($actor, $permission), 403);
@@ -184,7 +190,7 @@ class WorkspaceDashboardService
             'recorded_task_duration' => $canViewProjectTasks
                 ? $this->ready($recordedTaskDuration)
                 : $recordedTaskDuration,
-            'approvals' => $this->ready($this->approvals->counts($actor), '/api/v1/approvals'),
+            'approvals' => $this->ready($memoizedApprovals(), '/api/v1/approvals'),
             'work_summaries' => $this->ready([
                 'submitted_count' => DB::table('attendance_session_work_summaries as summaries')
                     ->join('attendance_days as days', 'days.id', '=', 'summaries.attendance_day_id')
@@ -199,11 +205,11 @@ class WorkspaceDashboardService
         $sections['project_finance'] = $workspace === 'Manager' && $this->scope->hasPermission($actor, 'finance.project.view')
             ? $this->ready(null, '/api/v1/projects/{project}/finance') : $this->unavailable('permission_required');
 
-        return $sections + $this->dependentSections($actor, $workspace, $from, $to);
+        return $sections + $this->dependentSections($actor, $workspace, $from, $to, $memoizedApprovals);
     }
 
-    /** @return array<string, mixed> */
-    private function organization(User $actor, string $workspace, string $from, string $to): array
+    /** @param callable(): array<string, mixed> $memoizedApprovals @return array<string, mixed> */
+    private function organization(User $actor, string $workspace, string $from, string $to, callable $memoizedApprovals): array
     {
         abort_unless($this->scope->hasPermission($actor, 'attendance.history.view.all'), 403);
         $employees = $this->scope->employees($actor, 'attendance.history.view.all', ['organization']);
@@ -228,7 +234,7 @@ class WorkspaceDashboardService
             'projects' => $this->scope->hasPermission($actor, 'projects.view.all')
                 ? $this->ready(['status_counts' => $this->projectStatusCounts($actor)],
                     '/api/v1/project-dashboard/team') : $this->unavailable('permission_required'),
-            'approvals' => $this->ready($this->approvals->counts($actor), '/api/v1/approvals'),
+            'approvals' => $this->ready($memoizedApprovals(), '/api/v1/approvals'),
             'invitations' => $this->scope->hasPermission($actor, 'employees.provision')
                 ? $this->ready(['pending_count' => DB::table('employee_invitations')->where('status', 'pending')
                     ->where('expires_at', '>', CarbonImmutable::now('UTC'))->count()]) : $this->unavailable('permission_required'),
@@ -274,10 +280,13 @@ class WorkspaceDashboardService
             $sections['system_health'] = $this->unavailable('no_authoritative_system_health_provider');
         }
         $sections['finance'] = $this->scope->hasPermission($actor, 'finance.organization.view')
-            ? $this->ready($this->finance->organizationReport($actor, ['from' => $from, 'to' => $to, 'per_page' => 10]),
-                '/api/v1/finance/reports') : $this->unavailable('permission_required');
+            ? $this->ready([
+                'report_endpoint' => '/api/v1/finance/reports',
+                'scope' => 'organization',
+            ], '/api/v1/finance/reports')
+            : $this->unavailable('permission_required');
 
-        return $sections + $this->dependentSections($actor, $workspace, $from, $to);
+        return $sections + $this->dependentSections($actor, $workspace, $from, $to, $memoizedApprovals);
     }
 
     /** @return list<array{work_date: string, recorded_days: int, recorded_sessions: int}> */
@@ -436,8 +445,8 @@ class WorkspaceDashboardService
             'missing_acceptances' => max(0, ($employeeCount * $policyCount) - $acceptanceCount)];
     }
 
-    /** @return array<string, mixed> */
-    private function dependentSections(User $actor, string $workspace, string $from, string $to): array
+    /** @param ?callable(): array<string, mixed> $memoizedApprovals @return array<string, mixed> */
+    private function dependentSections(User $actor, string $workspace, string $from, string $to, ?callable $memoizedApprovals = null): array
     {
         $employees = $this->dashboardEmployeeScope($actor, $workspace);
         $employeeId = $workspace === 'Employee' ? $this->scope->activeEmployeeId($actor) : null;
@@ -554,11 +563,22 @@ class WorkspaceDashboardService
 
         $exitQuery = DB::table('employee_exit_records')->whereBetween('created_at', [$from.' 00:00:00', $to.' 23:59:59'])
             ->whereIn('employee_id', (clone $employees)->select('employees.id'));
-        $exits = in_array($workspace, ['HR', 'Admin'], true)
-            && $this->scope->hasPermission($actor, 'employee-exits.manage')
-                ? $this->ready(['status_counts' => $this->groupedCounts($exitQuery, 'status'),
-                    'asset_clearance_counts' => $this->groupedCounts($exitQuery, 'asset_clearance_status')])
-                : $this->unavailable('permission_required');
+        $exits = $this->unavailable('permission_required');
+        if (in_array($workspace, ['HR', 'Admin'], true) && $this->scope->hasPermission($actor, 'employee-exits.manage')) {
+            $exitGroups = $exitQuery->select('status', 'asset_clearance_status')->selectRaw('COUNT(*) AS total')
+                ->groupBy('status', 'asset_clearance_status')->get();
+            $exitStatusCounts = [];
+            $exitClearanceCounts = [];
+            foreach ($exitGroups as $groupRow) {
+                $total = (int) $groupRow->total;
+                $exitStatusCounts[$groupRow->status] = ($exitStatusCounts[$groupRow->status] ?? 0) + $total;
+                $exitClearanceCounts[$groupRow->asset_clearance_status] = ($exitClearanceCounts[$groupRow->asset_clearance_status] ?? 0) + $total;
+            }
+            $exits = $this->ready([
+                'status_counts' => $exitStatusCounts,
+                'asset_clearance_counts' => $exitClearanceCounts,
+            ]);
+        }
 
         if (in_array($workspace, ['HR', 'Admin'], true) && $this->scope->hasPermission($actor, 'employees.import.confirm')) {
             $importCounts = $this->groupedCounts(
@@ -580,7 +600,8 @@ class WorkspaceDashboardService
                 'report_count' => array_sum($tcrCounts),
                 'status_counts' => $tcrCounts,
                 'pending_review_count' => in_array($workspace, ['Manager', 'Team Leader'], true)
-                    ? (int) ($this->approvals->counts($actor)['by_category']['tcr'] ?? 0) : null,
+                    ? (int) (($memoizedApprovals !== null ? $memoizedApprovals() : $this->approvals->counts($actor))['by_category']['tcr'] ?? 0)
+                    : null,
                 'evidence_basis' => 'attendance, approved duty, task timer and submitted work summaries',
             ], '/api/v1/tcr/history');
         }

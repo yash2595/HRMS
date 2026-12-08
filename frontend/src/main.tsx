@@ -9,8 +9,9 @@ import './styles.css';
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      retry: (failureCount, error) => failureCount < 1 && !(error instanceof ApiError && [400, 401, 403, 404, 409, 422].includes(error.status)),
-      staleTime: 60_000,
+      retry: (failureCount, error) => failureCount < 1 && !(error instanceof ApiError && [400, 401, 403, 404, 409, 422, 426].includes(error.status)),
+      staleTime: 120_000,
+      gcTime: 600_000,
       refetchOnWindowFocus: false,
     },
   },

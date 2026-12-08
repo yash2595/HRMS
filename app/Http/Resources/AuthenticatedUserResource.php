@@ -3,6 +3,7 @@
 namespace App\Http\Resources;
 
 use App\Services\Employees\EmployeeOfficeAssignmentResolver;
+use App\Services\Employees\EmployeeOnboardingService;
 use App\Services\Employees\InitialOrganizationSetupService;
 use App\Services\Employees\WorkspaceContext;
 use Carbon\CarbonImmutable;
@@ -28,6 +29,7 @@ class AuthenticatedUserResource extends JsonResource
             'workspaces' => $workspaces,
             'active_workspace' => $workspaceContext->activeWorkspace($request, $this->resource, $workspaces),
             'initial_setup_required' => app(InitialOrganizationSetupService::class)->isPending($request, $this->resource),
+            'onboarding_stage' => app(EmployeeOnboardingService::class)->stage($this->resource),
             'employee' => $employee === null ? null : [
                 'id' => (int) $employee->id,
                 'employee_number' => $employee->employee_number,
