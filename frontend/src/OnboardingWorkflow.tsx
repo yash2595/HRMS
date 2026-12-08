@@ -80,12 +80,12 @@ function Panel({ title, children }: { title: string; children: ReactNode }) {
   return <section className="glass-card onboarding-card"><h2>{title}</h2>{children}</section>;
 }
 
-function Field({ label, value, onChange, type = 'text', required = false, minLength, maxLength, max, error }: {
-  label: string; value: string; onChange: (value: string) => void; type?: string; required?: boolean; minLength?: number; maxLength?: number; max?: string; error?: string;
+function Field({ label, value, onChange, type = 'text', required = false, minLength, maxLength, min, max, pattern, placeholder, error }: {
+  label: string; value: string; onChange: (value: string) => void; type?: string; required?: boolean; minLength?: number; maxLength?: number; min?: string; max?: string; pattern?: string; placeholder?: string; error?: string;
 }) {
   const id = `onboarding-${label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
   return <label className="onboarding-field" htmlFor={id}><span>{label}{required && <span className="required-star" aria-hidden="true"> *</span>}</span>
-    <input id={id} type={type} value={value} onChange={(event) => onChange(event.target.value)} required={required} minLength={minLength} maxLength={maxLength} max={max} />
+    <input id={id} type={type} value={value} onChange={(event) => onChange(event.target.value)} required={required} minLength={minLength} maxLength={maxLength} min={min} max={max} pattern={pattern} placeholder={placeholder} />
     {error && <span role="alert" className="field-error">{error}</span>}
   </label>;
 }
@@ -690,23 +690,39 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
     </Panel>;
     }
 
-    if (section === 3) return <Panel title="Personal information and profile photo"><p className="onboarding-required-hint">Fields marked with <span className="required-star">*</span> are required.</p><form className="onboarding-form" onSubmit={(event: FormEvent) => { event.preventDefault(); void perform('Personal details saved.', () => saveJson('/api/v1/onboarding/personal-information', 'PATCH', personal), true, () => setPersonalDraft(null)); }}>
+    if (section === 3) {
+      const dobMax = (() => {
+        const d = new Date();
+        d.setFullYear(d.getFullYear() - 18);
+        return d.toISOString().slice(0, 10);
+      })();
+      return <Panel title="Personal information and profile photo"><p className="onboarding-required-hint">Fields marked with <span className="required-star">*</span> are required.</p><form className="onboarding-form" onSubmit={(event: FormEvent) => { event.preventDefault(); void perform('Personal details saved.', () => saveJson('/api/v1/onboarding/personal-information', 'PATCH', personal), true, () => setPersonalDraft(null)); }}>
       <Field label="Full name" value={personal.full_name ?? ''} onChange={updateField.bind(null, 'full_name')} required maxLength={160} />
       <Field label="Father / guardian name" value={personal.father_name ?? ''} onChange={updateField.bind(null, 'father_name')} required />
       <Field label="Mother / guardian name" value={personal.mother_name ?? ''} onChange={updateField.bind(null, 'mother_name')} required />
-      <Field label="Date of birth" type="date" value={personal.date_of_birth ?? ''} onChange={updateField.bind(null, 'date_of_birth')} required />
+      <Field label="Date of birth" type="date" min="1940-01-01" max={dobMax} value={personal.date_of_birth ?? ''} onChange={updateField.bind(null, 'date_of_birth')} required />
       <SelectField label="Gender" value={personal.gender ?? ''} onChange={updateField.bind(null, 'gender')} required options={[
         ['male', 'Male'], ['female', 'Female'], ['other', 'Other'], ['prefer_not_to_say', 'Prefer not to say'],
       ]} />
       <Field label="Personal email" type="email" value={personal.personal_email ?? ''} onChange={updateField.bind(null, 'personal_email')} required />
-      <Field label="Mobile number" value={personal.mobile_number ?? ''} onChange={updateField.bind(null, 'mobile_number')} required />
-      <Field label="Alternate number" value={personal.alternate_number ?? ''} onChange={updateField.bind(null, 'alternate_number')} />
+      <Field label="Mobile number" type="tel" maxLength={15} pattern="^\+?[0-9][0-9 ()-]{9,14}$" placeholder="e.g. 9876543210 or +91 9876543210" value={personal.mobile_number ?? ''} onChange={updateField.bind(null, 'mobile_number')} required />
+      <Field label="Alternate number" type="tel" maxLength={15} pattern="^\+?[0-9][0-9 ()-]{9,14}$" placeholder="Optional backup phone" value={personal.alternate_number ?? ''} onChange={updateField.bind(null, 'alternate_number')} />
       <button className="primary-button" disabled={busy || submitted}>{busy ? 'Saving…' : 'Save personal details'}</button>
-    </form><div className="onboarding-divider"><strong>Profile photograph</strong><p>Upload a JPEG or PNG image up to 5 MB. No minimum image dimensions are required.</p>
+    </form><div className="onboarding-divider"><strong>Profile photograph <span className="required-star" aria-hidden="true">*</span></strong><p>Upload a JPEG or PNG image up to 5 MB. No minimum image dimensions are required.</p>
       <input aria-label="Upload profile photograph" className="onboarding-file-input" type="file" accept="image/jpeg,image/png" disabled={busy || submitted}
         onChange={(event) => { const file = event.target.files?.[0]; event.currentTarget.value = ''; void upload('passport_photo', file); }} />
-      {personal.photo_document_id && <p className="status">Profile photo uploaded (ID {String(personal.photo_document_id)}).</p>}
+      {personal.photo_document_id && <div className="document-row" style={{ marginTop: 10 }}>
+        <span>Profile photograph uploaded</span>
+        <button type="button" className="text-button" disabled={busy} onClick={() => void perform('Profile photograph opened.', async () => {
+          const blob = await openDocument(employeeId, Number(personal.photo_document_id));
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement('a');
+          link.href = url; link.target = '_blank'; link.rel = 'noopener'; link.click();
+          window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+        }, false)}>View uploaded photo</button>
+      </div>}
     </div></Panel>;
+    }
 
     if (section === 4) return <><Panel title="Current and permanent address"><p className="onboarding-required-hint">Fields marked with <span className="required-star">*</span> are required. Use the official country code (e.g. IN).</p>
       <form className="onboarding-address-form" onSubmit={(event) => { event.preventDefault(); void perform('Addresses saved.', () => saveJson('/api/v1/onboarding/addresses-and-contacts', 'PATCH', addresses), true, () => setAddressesDraft(null)); }}>
