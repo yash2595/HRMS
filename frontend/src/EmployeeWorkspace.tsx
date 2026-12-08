@@ -77,7 +77,7 @@ export function EmployeeWorkspaceDashboard({
   const dashboardQuery = useQuery({
     queryKey: ['workspace-dashboard', 'Employee'],
     queryFn: () => api<DashboardData>('/api/v1/dashboard'),
-    staleTime: 60_000,
+    staleTime: 120_000,
     refetchInterval: 120_000,
     refetchIntervalInBackground: false,
   });

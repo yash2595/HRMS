@@ -550,7 +550,7 @@ export function App() {
     }
     if (onboardingAllowed && location.pathname === '/') {
       const dashKey = role === 'Employee' ? ['workspace-dashboard', 'Employee'] : ['role-dashboard', role];
-      void queryClient.prefetchQuery({ queryKey: dashKey, queryFn: () => api('/api/v1/dashboard'), staleTime: 60_000 });
+      void queryClient.prefetchQuery({ queryKey: dashKey, queryFn: () => api('/api/v1/dashboard'), staleTime: 120_000 });
     }
   }, [user, role, onboardingAllowed, location.pathname, queryClient]);
   const desktopPresenceQuery = useQuery({
