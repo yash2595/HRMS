@@ -368,9 +368,10 @@ export function EmployeeWorkspacePage({ item, user }: { item: PageItem; user: Cu
           : item.path === '/meetings' ? '/api/v1/meetings' : '';
   const requestList = queries.data?.find(({ path }) => path.split('?')[0] === requestListPath)?.payload;
   const notificationList = queries.data?.find(({ path }) => path.startsWith('/api/v1/notifications'))?.payload;
-  const cardPaths = queries.data?.filter(({ path }) => !path.includes('/salary-documents') && !path.includes('/tcr/daily/') && !path.endsWith('/me/mfa')) ?? [];
+  const cardPaths = queries.data?.filter(({ path }) => !path.includes('/salary-documents') && !path.includes('/tcr/daily/') && !path.endsWith('/me/mfa') && !(item.path === '/leave-calendar' && path.split('?')[0] === '/api/v1/calendar')) ?? [];
   return <main className="employee-module"><header className="hero compact"><div><div className="hero-kicker">Employee workspace</div><h1>{item.label}</h1></div><label className="employee-filter">Filter rows<input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Search visible results" /></label></header>
     {queries.isPending && <p role="status">Loading current records…</p>}{queries.isError && <div role="alert" className="inline-error">{queries.error instanceof ApiError && queries.error.status === 403 ? 'This account cannot access these records in the active workspace.' : 'The service is unavailable. Your current page data was not changed.'}<button onClick={() => void queries.refetch()}>Retry</button></div>}
+    {item.path === '/leave-calendar' && <MonthlyCalendarCard filter={filter} />}
     {cardPaths.map(({ path, payload }) => <DataCard key={path} path={path} value={payload} filter={filter} />)}
     {item.path === '/policies' && <EmployeePolicyLibrary />}
     {item.path === '/notifications' && <NotificationActions notifications={notificationList} onChanged={() => void queries.refetch()} />}
@@ -898,4 +899,85 @@ function SessionSummaryEditor(){
     <button type="button" disabled={!session||load.isPending||history.isPending||history.isError} onClick={()=>load.mutate()}>Load existing draft</button>
     <form onSubmit={(e)=>{e.preventDefault();save.mutate(false)}}>{keys.map(([key,label])=><label key={key}>{label}{key.endsWith('minutes')?<input type="number" min={0} max={1440} value={fields[key]} onChange={(e)=>setFields({...fields,[key]:e.target.value})}/>:<textarea value={fields[key]} onChange={(e)=>setFields({...fields,[key]:e.target.value})}/>}</label>)}<button disabled={!session||save.isPending||history.isError}>Save draft</button><button type="button" disabled={!session||save.isPending||history.isError||fields.completed_work.trim().length<3} onClick={()=>save.mutate(true)}>Submit summary</button></form>
     {(notice||load.isError||save.isError)&&<p role={load.isError||save.isError?'alert':'status'}>{notice}</p>}</section>
+}
+
+
+function MonthlyCalendarCard({ filter }: { filter: string }) {
+  const [monthOffset, setMonthOffset] = useState(0);
+  const [selectedDate, setSelectedDate] = useState(date());
+  const base = new Date();
+  const viewDate = new Date(base.getFullYear(), base.getMonth() + monthOffset, 1);
+  const year = viewDate.getFullYear();
+  const month = viewDate.getMonth();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const from = `${year}-${pad(month + 1)}-01`;
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+  const to = `${year}-${pad(month + 1)}-${pad(daysInMonth)}`;
+  const startWeekday = new Date(year, month, 1).getDay();
+  const monthLabel = viewDate.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+  const todayStr = date();
+
+  const calQuery = useQuery({
+    queryKey: ['employee-monthly-calendar', from, to],
+    queryFn: () => api<PageData>(`/api/v1/calendar?from=${from}&to=${to}&timezone=Asia%2FKolkata&visibility=personal`),
+  });
+
+  const queryText = filter.trim().toLowerCase();
+  const rawEvents = records(calQuery.data?.data) as Array<Record<string, unknown>>;
+  const eventsByDay = new Map<string, Array<{ id: string; title: string; source: string; status: string }>>();
+  for (const ev of rawEvents) {
+    const title = String(ev.title ?? 'Event');
+    const source = String(ev.source ?? 'event');
+    const status = String(ev.status ?? '');
+    if (queryText && !title.toLowerCase().includes(queryText) && !source.toLowerCase().includes(queryText)) continue;
+    const rawStart = String(ev.starts_at_local ?? ev.starts_at ?? ev.starts_on ?? ev.date ?? '').slice(0, 10);
+    const rawEnd = String(ev.ends_at_local ?? ev.ends_at ?? ev.ends_on ?? rawStart).slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(rawStart)) continue;
+    for (let d = 1; d <= daysInMonth; d++) {
+      const dayIso = `${year}-${pad(month + 1)}-${pad(d)}`;
+      if (dayIso >= rawStart && dayIso <= (rawEnd || rawStart)) {
+        const list = eventsByDay.get(dayIso) ?? [];
+        list.push({ id: String(ev.id ?? `${dayIso}-${list.length}`), title, source, status });
+        eventsByDay.set(dayIso, list);
+      }
+    }
+  }
+
+  const selectedEvents = eventsByDay.get(selectedDate) ?? [];
+  const selectedIsSunday = new Date(`${selectedDate}T00:00:00`).getDay() === 0;
+
+  return <section className="glass-card employee-calendar-card">
+    <div className="employee-cal-header">
+      <div><h2>{monthLabel}</h2><p className="status">Office hours: 9:00 AM – 6:00 PM (Mon–Sat)</p></div>
+      <div className="employee-cal-nav">
+        <button type="button" className="secondary-button" onClick={() => setMonthOffset((m) => m - 1)}>Previous</button>
+        <button type="button" className="secondary-button" onClick={() => { setMonthOffset(0); setSelectedDate(todayStr); }}>Today</button>
+        <button type="button" className="secondary-button" onClick={() => setMonthOffset((m) => m + 1)}>Next</button>
+      </div>
+    </div>
+    {calQuery.isPending && <p role="status">Loading calendar…</p>}
+    <div className="employee-cal-grid" role="grid" aria-label={monthLabel}>
+      {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((w) => <div key={w} className="employee-cal-weekday">{w}</div>)}
+      {Array.from({ length: startWeekday }).map((_, i) => <div key={`empty-${i}`} className="employee-cal-cell empty" />)}
+      {Array.from({ length: daysInMonth }).map((_, idx) => {
+        const dayNum = idx + 1;
+        const iso = `${year}-${pad(month + 1)}-${pad(dayNum)}`;
+        const isSunday = (startWeekday + idx) % 7 === 0;
+        const dayEvents = eventsByDay.get(iso) ?? [];
+        return <button key={iso} type="button" onClick={() => setSelectedDate(iso)}
+          className={`employee-cal-cell${iso === todayStr ? ' today' : ''}${iso === selectedDate ? ' selected' : ''}${isSunday ? ' sunday' : ''}`}>
+          <span className="employee-cal-num">{dayNum}</span>
+          {isSunday && dayEvents.length === 0 && <span className="employee-cal-chip off">Weekly off</span>}
+          {dayEvents.slice(0, 2).map((ev) => <span key={ev.id} className={`employee-cal-chip src-${ev.source}`}>{ev.title}</span>)}
+          {dayEvents.length > 2 && <span className="employee-cal-more">+{dayEvents.length - 2} more</span>}
+        </button>;
+      })}
+    </div>
+    <div className="employee-cal-detail">
+      <strong>{formatDateOnly(selectedDate)}</strong>
+      {selectedEvents.length === 0
+        ? <p className="status">{selectedIsSunday ? 'Sunday weekly off.' : 'No scheduled events or leaves on this date.'}</p>
+        : <ul className="employee-cal-list">{selectedEvents.map((ev) => <li key={ev.id}><strong>{ev.title}</strong> <span>· {formatEnumText(ev.source)}{ev.status ? ` (${formatEnumText(ev.status)})` : ''}</span></li>)}</ul>}
+    </div>
+  </section>;
 }

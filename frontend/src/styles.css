@@ -4442,3 +4442,112 @@ small,
   .topbar-actions .signout-button { min-height: 36px; padding: 0 9px; }
   .content-panel.pn { padding: 14px; }
 }
+
+
+.employee-cal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.employee-cal-header h2 {
+  margin: 0;
+}
+
+.employee-cal-nav {
+  display: flex;
+  gap: 8px;
+}
+
+.employee-cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.employee-cal-weekday {
+  padding: 6px 4px;
+  text-align: center;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--mu);
+  text-transform: uppercase;
+}
+
+.employee-cal-cell {
+  min-height: 76px;
+  padding: 7px;
+  border: 1px solid var(--ln);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, .04);
+  color: var(--ink);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.employee-cal-cell.empty {
+  border-color: transparent;
+  background: transparent;
+  cursor: default;
+}
+
+.employee-cal-cell.sunday {
+  background: rgba(255, 255, 255, .02);
+}
+
+.employee-cal-cell.today {
+  border-color: var(--a);
+  box-shadow: inset 0 0 0 1px var(--a);
+}
+
+.employee-cal-cell.selected {
+  background: rgba(15, 118, 110, .24);
+}
+
+.employee-cal-num {
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.employee-cal-chip {
+  max-width: 100%;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: rgba(45, 212, 191, .18);
+  color: var(--ink);
+  font-size: 10px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.employee-cal-chip.off {
+  background: rgba(148, 163, 184, .16);
+  color: var(--mu);
+}
+
+.employee-cal-more {
+  font-size: 10px;
+  color: var(--mu);
+}
+
+.employee-cal-detail {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--ln);
+}
+
+.employee-cal-list {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+}
