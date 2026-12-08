@@ -179,7 +179,13 @@ function Empty({ label }: { label: string }) {
 }
 
 function Dashboard({ user, role, unread }: { user: CurrentUser; role: Role; unread?: number }) {
-  if (role === 'Employee') return <EmployeeWorkspaceDashboard name={user.name} unread={unread} officeId={user.employee?.office_id ?? null} />;
+  if (role === 'Employee') return <EmployeeWorkspaceDashboard
+    name={user.name}
+    unread={unread}
+    officeId={user.employee?.office_id ?? null}
+    userId={user.id}
+    workspaceId={user.active_workspace?.id ?? null}
+  />;
   return <RoleWorkspaceDashboard role={role} name={user.name.split(' ')[0]} unread={unread} />;
 }
 
@@ -537,15 +543,16 @@ export function App() {
     } else {
       void import('./RoleWorkspacePages');
     }
-    if (onboardingAllowed) {
+    if (onboardingAllowed && location.pathname === '/') {
       const dashKey = role === 'Employee' ? ['workspace-dashboard', 'Employee'] : ['role-dashboard', role];
       void queryClient.prefetchQuery({ queryKey: dashKey, queryFn: () => api('/api/v1/dashboard'), staleTime: 60_000 });
     }
-  }, [user, role, onboardingAllowed, queryClient]);
+  }, [user, role, onboardingAllowed, location.pathname, queryClient]);
   const desktopPresenceQuery = useQuery({
-    queryKey: ['topbar-desktop-presence', user?.id, workspace?.id],
+    queryKey: ['employee-dashboard-desktop-presence', user?.id, workspace?.id],
     queryFn: () => api<{ data?: { connection_state?: string; work_state?: string; last_heartbeat_at_utc?: string | null; today_productivity_percent?: number | null }[] }>('/api/v1/desktop/presence?per_page=5'),
     enabled: Boolean(user && !user.initial_setup_required && role === 'Employee' && onboardingAllowed),
+    staleTime: 60_000,
     refetchInterval: (q) => (q.state.error instanceof ApiError && q.state.error.status === 426 ? false : 60_000),
     refetchIntervalInBackground: false,
     retry: false,

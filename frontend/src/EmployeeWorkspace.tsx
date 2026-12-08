@@ -58,7 +58,9 @@ function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
 
-export function EmployeeWorkspaceDashboard({ name = 'Employee', unread = 0, officeId = null }: { name?: string; unread?: number; officeId?: number | null }) {
+export function EmployeeWorkspaceDashboard({
+  name = 'Employee', unread = 0, officeId = null, userId, workspaceId = null,
+}: { name?: string; unread?: number; officeId?: number | null; userId: number; workspaceId?: number | null }) {
   const queryClient = useQueryClient();
   const todayStr = istDate(0);
   const weekFrom = istDate(-6);
@@ -115,7 +117,7 @@ export function EmployeeWorkspaceDashboard({ name = 'Employee', unread = 0, offi
   });
 
   const presenceQuery = useQuery({
-    queryKey: ['employee-dashboard-desktop-presence'],
+    queryKey: ['employee-dashboard-desktop-presence', userId, workspaceId],
     queryFn: () => api<{ data?: { device_name?: string; connection_state?: string; work_state?: string; today_active_seconds?: number; today_idle_seconds?: number; today_productivity_percent?: number | null; last_heartbeat_at_utc?: string | null }[] }>('/api/v1/desktop/presence?per_page=5'),
     staleTime: 60_000,
     retry: false,
