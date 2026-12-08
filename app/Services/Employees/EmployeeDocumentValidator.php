@@ -8,7 +8,7 @@ use Illuminate\Validation\ValidationException;
 class EmployeeDocumentValidator
 {
     /** @return array{extension: string, mime: string, bytes: int, hash: string} */
-    public function inspect(UploadedFile $file): array
+    public function inspect(UploadedFile $file, ?array $allowedExtensions = null): array
     {
         $name = $file->getClientOriginalName();
         $bytes = $file->getSize();
@@ -18,7 +18,8 @@ class EmployeeDocumentValidator
         if (! $file->isValid() || ! is_int($bytes) || $bytes < 1
             || $bytes > config('employee-documents.max_bytes')
             || preg_match('/^[a-zA-Z0-9][a-zA-Z0-9 _-]{0,160}\.(pdf|png|jpe?g)$/iD', $name) !== 1
-            || ! isset($allowed[$extension]) || $mime !== $allowed[$extension]) {
+            || ! isset($allowed[$extension]) || $mime !== $allowed[$extension]
+            || ($allowedExtensions !== null && ! in_array($extension, $allowedExtensions, true))) {
             $this->reject();
         }
 
