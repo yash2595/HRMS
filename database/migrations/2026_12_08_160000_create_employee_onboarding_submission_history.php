@@ -8,6 +8,13 @@ return new class extends Migration
 {
     public function up(): void
     {
+        // MySQL commits CREATE TABLE before Laravel records the migration row.
+        // A prior interrupted startup can therefore leave the table in place
+        // while this migration is still pending. Treat that state as complete.
+        if (Schema::hasTable('employee_onboarding_submission_history')) {
+            return;
+        }
+
         Schema::create('employee_onboarding_submission_history', function (Blueprint $table): void {
             $table->id();
             $table->foreignId('employee_id')->constrained('employees')->restrictOnDelete();
