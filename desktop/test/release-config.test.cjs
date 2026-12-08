@@ -12,6 +12,7 @@ const validEnvironment = {
 test('release configuration embeds only a trusted API origin and branded per-user NSIS setup', () => {
   const config = createWindowsBuildConfiguration(validEnvironment);
   assert.equal(config.productName, 'EEV Workforce');
+  assert.equal(config.appId, 'com.eev.workforce.companion');
   assert.equal(config.artifactName, 'EEV-Workforce-Setup.${ext}');
   assert.equal(config.extraMetadata.eevApiBaseUrl, 'https://hrms.example.com');
   assert.equal(config.nsis.oneClick, false);
@@ -22,9 +23,19 @@ test('release configuration embeds only a trusted API origin and branded per-use
   assert.equal(config.publish[0].url, `${validEnvironment.EEV_DESKTOP_UPDATE_URL}/`);
 });
 
+test('production build defaults to the live Render API and signed GitHub release feed', () => {
+  const config = createWindowsBuildConfiguration({
+    EEV_DESKTOP_PUBLISHER_NAME: validEnvironment.EEV_DESKTOP_PUBLISHER_NAME,
+    CSC_NAME: validEnvironment.CSC_NAME,
+  });
+  assert.equal(config.extraMetadata.eevApiBaseUrl, 'https://eev-workforce-api.onrender.com');
+  assert.equal(config.publish[0].url, 'https://github.com/yash2595/HRMS/releases/latest/download/');
+});
+
 test('local review build is visibly unsigned, loopback-only, per-user and has no update channel', () => {
   const config = createWindowsBuildConfiguration({ EEV_DESKTOP_BUILD_MODE: 'review', EEV_API_BASE_URL: 'http://127.0.0.1:8001' });
   assert.equal(config.productName, 'EEV Workforce Local Review');
+  assert.equal(config.appId, 'com.eev.workforce.companion.review');
   assert.equal(config.artifactName, 'EEV-Workforce-Setup-LOCAL-REVIEW-UNSIGNED.${ext}');
   assert.deepEqual(config.extraMetadata, { eevApiBaseUrl: 'http://127.0.0.1:8001', eevBuildMode: 'review' });
   assert.equal(config.nsis.oneClick, false);
@@ -34,9 +45,8 @@ test('local review build is visibly unsigned, loopback-only, per-user and has no
   assert.equal(config.publish, undefined);
 });
 
-test('release configuration fails closed for missing origin, signing certificate or update host', () => {
+test('release configuration fails closed for untrusted origins, missing signing certificate or update host', () => {
   for (const environment of [
-    { ...validEnvironment, EEV_API_BASE_URL: '' },
     { ...validEnvironment, EEV_API_BASE_URL: 'http://hrms.example.com' },
     { ...validEnvironment, EEV_API_BASE_URL: 'https://user:password@hrms.example.com' },
     { ...validEnvironment, EEV_DESKTOP_UPDATE_URL: 'http://downloads.example.com' },

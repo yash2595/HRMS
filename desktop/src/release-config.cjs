@@ -1,6 +1,8 @@
 const path = require('node:path');
 
 const packageJson = require('../package.json');
+const PRODUCTION_API_ORIGIN = 'https://eev-workforce-api.onrender.com';
+const DEFAULT_DESKTOP_UPDATE_URL = 'https://github.com/yash2595/HRMS/releases/latest/download';
 
 function httpsUrl(value, label, originOnly = false) {
   if (typeof value !== 'string' || value.trim() === '') throw new Error(`${label} is required for a Windows release build.`);
@@ -17,14 +19,15 @@ function httpsUrl(value, label, originOnly = false) {
 function createWindowsBuildConfiguration(env = process.env) {
   const mode = env.EEV_DESKTOP_BUILD_MODE || 'production';
   if (!['production', 'review'].includes(mode)) throw new Error('EEV_DESKTOP_BUILD_MODE must be production or review.');
-  const apiOrigin = trustedApiOrigin(env.EEV_API_BASE_URL, mode === 'review');
+  const configuredApiOrigin = env.EEV_API_BASE_URL || (mode === 'production' ? PRODUCTION_API_ORIGIN : undefined);
+  const apiOrigin = trustedApiOrigin(configuredApiOrigin, mode === 'review');
   const productName = mode === 'review' ? 'EEV Workforce Local Review' : 'EEV Workforce';
   const artifactName = mode === 'review'
     ? 'EEV-Workforce-Setup-LOCAL-REVIEW-UNSIGNED.${ext}'
     : 'EEV-Workforce-Setup.${ext}';
   const base = {
     ...packageJson.build,
-    appId: 'com.eev.workforce.companion',
+    appId: mode === 'review' ? 'com.eev.workforce.companion.review' : 'com.eev.workforce.companion',
     productName,
     artifactName,
     extraMetadata: { eevApiBaseUrl: apiOrigin, eevBuildMode: mode },
@@ -42,7 +45,7 @@ function createWindowsBuildConfiguration(env = process.env) {
 
   if (mode === 'review') return base;
 
-  const updateUrl = httpsUrl(env.EEV_DESKTOP_UPDATE_URL, 'EEV_DESKTOP_UPDATE_URL');
+  const updateUrl = httpsUrl(env.EEV_DESKTOP_UPDATE_URL || DEFAULT_DESKTOP_UPDATE_URL, 'EEV_DESKTOP_UPDATE_URL');
   const publisherName = typeof env.EEV_DESKTOP_PUBLISHER_NAME === 'string' ? env.EEV_DESKTOP_PUBLISHER_NAME.trim() : '';
   if (!publisherName || publisherName.length > 256) throw new Error('EEV_DESKTOP_PUBLISHER_NAME must match the Windows code-signing certificate subject.');
   if (!(env.CSC_LINK || env.CSC_NAME)) throw new Error('A trusted Windows signing certificate is required; unsigned release installers are blocked.');

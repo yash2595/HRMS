@@ -16,6 +16,12 @@ const { DesktopSessionLifecycle } = require('./session-lifecycle.cjs');
 const { shouldContinueForNewSession } = require('./session-shutdown.cjs');
 const { updateInstallBlockReason } = require('./update-install-gate.cjs');
 const { enableSignInStartup } = require('./windows-startup.cjs');
+const { configureUserDataPath } = require('./user-data-path.cjs');
+
+const packagedMetadata = app.isPackaged
+  ? JSON.parse(fs.readFileSync(path.join(app.getAppPath(), 'package.json'), 'utf8'))
+  : null;
+if (packagedMetadata) configureUserDataPath(app, packagedMetadata.eevBuildMode);
 
 const OFFLINE_WINDOW_MS = 5 * 60 * 1000;
 const INITIAL_HEARTBEAT_RETRY_MS = 5000;
@@ -95,10 +101,7 @@ function utcMicros(value) {
 function resolveApiBaseUrl() {
   let baseUrl = process.env.EEV_API_BASE_URL;
   if (app.isPackaged) {
-    try {
-      const packageMetadata = JSON.parse(fs.readFileSync(path.join(app.getAppPath(), 'package.json'), 'utf8'));
-      baseUrl = baseUrl || packageMetadata.eevApiBaseUrl;
-    } catch { baseUrl = undefined; }
+    baseUrl = packagedMetadata?.eevApiBaseUrl;
   } else {
     baseUrl = baseUrl || configuredApiBaseUrl || 'http://127.0.0.1:8000';
   }
@@ -110,11 +113,8 @@ function api() {
     let baseUrl = resolveApiBaseUrl();
     let allowLoopbackHttp = !app.isPackaged || process.env.EEV_ALLOW_LOOPBACK_HTTP === '1' || process.env.EEV_DESKTOP_ALLOW_LOOPBACK_HTTP === 'true';
     if (app.isPackaged) {
-      try {
-        const packageMetadata = JSON.parse(fs.readFileSync(path.join(app.getAppPath(), 'package.json'), 'utf8'));
-        baseUrl = packageMetadata.eevApiBaseUrl;
-        allowLoopbackHttp = packageMetadata.eevBuildMode === 'review';
-      } catch { baseUrl = undefined; }
+      baseUrl = packagedMetadata?.eevApiBaseUrl;
+      allowLoopbackHttp = packagedMetadata?.eevBuildMode === 'review';
     }
     apiClient = new DesktopApiClient(baseUrl, { allowLoopbackHttp });
   }
@@ -745,11 +745,8 @@ function registerIpc() {
 if (protocolRegistration.primary) {
   app.whenReady().then(() => {
     if (app.isPackaged) {
-      try {
-        const packageMetadata = JSON.parse(fs.readFileSync(path.join(app.getAppPath(), 'package.json'), 'utf8'));
-        reviewBuild = packageMetadata.eevBuildMode === 'review';
-        if (reviewBuild) updateState = { status: 'review', version: null, percent: null };
-      } catch {}
+      reviewBuild = packagedMetadata?.eevBuildMode === 'review';
+      if (reviewBuild) updateState = { status: 'review', version: null, percent: null };
     }
     enableSignInStartup(app);
     const userData = app.getPath('userData');

@@ -1,0 +1,91 @@
+name: Signed Windows desktop release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Must match desktop-v<version> in desktop/package.json
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    env:
+      EEV_DESKTOP_BUILD_MODE: production
+      EEV_API_BASE_URL: https://eev-workforce-api.onrender.com
+      EEV_DESKTOP_UPDATE_URL: https://github.com/yash2595/HRMS/releases/latest/download
+      EEV_DESKTOP_PUBLISHER_NAME: ${{ vars.EEV_DESKTOP_PUBLISHER_NAME }}
+      CSC_LINK: ${{ secrets.WINDOWS_CSC_LINK }}
+      CSC_KEY_PASSWORD: ${{ secrets.WINDOWS_CSC_KEY_PASSWORD }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
+
+    steps:
+      - name: Require the main branch
+        if: github.ref != 'refs/heads/main'
+        shell: pwsh
+        run: throw 'Run this release workflow from main.'
+
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Check release tag and signing configuration
+        shell: pwsh
+        run: |
+          $package = Get-Content -LiteralPath 'desktop/package.json' -Raw | ConvertFrom-Json
+          $expectedTag = "desktop-v$($package.version)"
+          if ($env:RELEASE_TAG -ne $expectedTag) {
+            throw "Release tag must be $expectedTag for desktop version $($package.version)."
+          }
+          if ([string]::IsNullOrWhiteSpace($env:CSC_LINK) -or [string]::IsNullOrWhiteSpace($env:CSC_KEY_PASSWORD)) {
+            throw 'Configure the organization signing certificate and password in GitHub Actions secrets.'
+          }
+          if ([string]::IsNullOrWhiteSpace($env:EEV_DESKTOP_PUBLISHER_NAME)) {
+            throw 'Configure the verified signing publisher name in GitHub Actions variables.'
+          }
+
+      - name: Install dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: Build the signed production installer
+        working-directory: desktop
+        run: npm run dist:win
+
+      - name: Verify installer signature
+        shell: pwsh
+        run: |
+          $installer = 'desktop/dist/EEV-Workforce-Setup.exe'
+          if (-not (Test-Path -LiteralPath $installer)) { throw 'Production installer was not created.' }
+          $signature = Get-AuthenticodeSignature -LiteralPath $installer
+          if ($signature.Status -ne 'Valid') { throw "Installer signature is $($signature.Status), expected Valid." }
+          if ($signature.SignerCertificate.Subject -ne $env:EEV_DESKTOP_PUBLISHER_NAME) {
+            throw 'Installer signer does not match EEV_DESKTOP_PUBLISHER_NAME.'
+          }
+          foreach ($required in @('desktop/dist/latest.yml')) {
+            if (-not (Test-Path -LiteralPath $required)) { throw "Missing update metadata: $required" }
+          }
+
+      - name: Publish verified release assets
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create $env:RELEASE_TAG `
+            'desktop/dist/EEV-Workforce-Setup.exe' `
+            'desktop/dist/EEV-Workforce-Setup.exe.blockmap' `
+            'desktop/dist/latest.yml' `
+            --repo $env:GITHUB_REPOSITORY `
+            --target $env:GITHUB_SHA `
+            --title "EEV Workforce $env:RELEASE_TAG" `
+            --generate-notes
