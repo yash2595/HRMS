@@ -560,11 +560,11 @@ textarea:focus-visible {
 }
 
 .glass-card {
-  padding: 20px;
+  padding: 22px 24px;
 }
 
 .glass-card h2 {
-  margin: 0 0 15px;
+  margin: 0 0 12px;
   font-size: 16px;
 }
 
@@ -661,8 +661,15 @@ textarea:focus-visible {
   background: #fff;
 }
 
-.resource-page {
-  max-width: 1100px;
+.resource-page,
+.role-workspace-page {
+  display: grid;
+  gap: 16px;
+  max-width: 1160px;
+}
+
+.role-workspace-page>.hero {
+  margin-bottom: 0;
 }
 
 .modal-backdrop {
@@ -1512,8 +1519,26 @@ textarea:focus-visible {
   gap: 14px;
 }
 
-.employee-data-card h2 {
+.employee-data-card>h2 {
+  margin: 0 0 8px;
   text-transform: capitalize;
+}
+
+.employee-data-card>h3 {
+  margin: 18px 0 10px;
+  font-size: 14px;
+}
+
+.employee-data-card>p {
+  margin: 0 0 14px;
+  color: var(--mu);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.employee-data-card>p:last-child,
+.employee-data-card>.status:last-child {
+  margin: 14px 0 0;
 }
 
 .employee-table-wrap {
@@ -1648,8 +1673,12 @@ textarea:focus-visible {
 .role-panel-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
-  margin-top: 14px;
+  gap: 16px;
+  margin-top: 0;
+}
+
+.role-panel-grid:empty {
+  display: none;
 }
 
 .role-dashboard-card {
@@ -1748,12 +1777,14 @@ textarea:focus-visible {
 .organization-staff-forms {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
   gap: 18px;
+  margin: 14px 0;
 }
 
 .organization-staff-forms form {
   align-content: start;
-  padding: 16px;
+  padding: 18px;
   border: 1px solid var(--ln);
   border-radius: 16px;
   background: color-mix(in srgb, var(--cd) 70%, transparent);
@@ -2145,16 +2176,26 @@ textarea:focus-visible {
 .role-action-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 9px;
+  gap: 10px;
+}
+
+.role-inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 4px;
 }
 
 .role-action-row button,
+.role-inline button,
 .role-form button {
   padding: 9px 14px;
   cursor: pointer;
 }
 
 .role-action-row button:disabled,
+.role-inline button:disabled,
 .role-form button:disabled {
   opacity: .55;
   cursor: not-allowed;
@@ -2166,11 +2207,28 @@ textarea:focus-visible {
   max-width: 680px;
 }
 
+.role-form+.role-lifecycle-row,
+.role-form+.employee-table-wrap,
+.role-form+.status,
+.role-lifecycle-row+.employee-table-wrap {
+  margin-top: 14px;
+}
+
 .role-preview {
   margin-top: 12px;
 }
 
+@media(max-width:820px) {
+  .organization-staff-forms {
+    grid-template-columns: 1fr;
+  }
+}
+
 @media(max-width:760px) {
+  .glass-card {
+    padding: 18px;
+  }
+
   .role-panel-grid {
     grid-template-columns: 1fr
   }
