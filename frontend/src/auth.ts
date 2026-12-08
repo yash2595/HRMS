@@ -4,7 +4,7 @@ type SignInRequest = (identity: string, password: string, location?: LoginLocati
 
 export type LocationFailure = 'unsupported' | 'denied' | 'unavailable' | 'timeout' | 'invalid' | 'inaccurate';
 // Keep capture patient; the server independently enforces these location rules.
-const LOGIN_LOCATION_ACCURACY_TARGET_METERS = 100;
+const LOGIN_LOCATION_ACCURACY_TARGET_METERS = 500;
 export const LOGIN_LOCATION_CAPTURE_TIMEOUT_MS = 45_000;
 
 export class LocationCaptureError extends Error {

@@ -1256,10 +1256,10 @@ function OfficeGeofenceManager({ initialSetupEmployee, onSetupComplete }: {
     if (target === 'assignment') setAssignmentLocation(null);
     setCapturingLocation(true);
     navigator.geolocation.getCurrentPosition((position) => {
-      if (target === 'assignment' && position.coords.accuracy > 100) {
+      if (target === 'assignment' && position.coords.accuracy > 500) {
         setAssignmentLocation(null);
         setCapturingLocation(false);
-        setNotice(`This reading is accurate only to ±${Math.round(position.coords.accuracy)} m. Setup needs 100 m accuracy or better. Enable Windows Location services or retry from a GPS-capable device; no assignment was submitted.`);
+        setNotice(`This reading is accurate only to ±${Math.round(position.coords.accuracy)} m. Setup needs 500 m accuracy or better. Enable Windows Location services or retry from a GPS-capable device; no assignment was submitted.`);
         return;
       }
       const coordinates = { latitude: position.coords.latitude.toFixed(7), longitude: position.coords.longitude.toFixed(7) };

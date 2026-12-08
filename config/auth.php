@@ -9,7 +9,7 @@ return [
     ],
 
     'location' => [
-        'max_accuracy_meters' => (float) env('LOGIN_LOCATION_MAX_ACCURACY_METERS', 100),
+        'max_accuracy_meters' => (float) env('LOGIN_LOCATION_MAX_ACCURACY_METERS', 500),
         'max_age_seconds' => (int) env('LOGIN_LOCATION_MAX_AGE_SECONDS', 120),
         'future_skew_seconds' => (int) env('LOGIN_LOCATION_FUTURE_SKEW_SECONDS', 10),
         'max_office_radius_meters' => (int) env('OFFICE_GEOFENCE_MAX_RADIUS_METERS', 5000),
