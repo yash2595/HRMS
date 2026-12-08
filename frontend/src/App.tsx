@@ -918,7 +918,9 @@ export function App() {
       <main className="content-panel">
         <DesktopHandoffNotice handoff={desktopHandoff ?? restoredDesktopHandoff} refreshing={refreshDesktop.isPending || desktopDevicesQuery.isFetching} onRefresh={(id) => refreshDesktop.mutate(id)} onHandoffReady={setDesktopHandoff} canPair={workspace!.permissions.includes('desktop.devices.manage-own')} desktopHeartbeatFresh={desktopHeartbeatFresh} />
         <Suspense fallback={<p role="status" className="status">Loading workspace page…</p>}>
-          <Routes><Route path="/onboarding" element={<OnboardingWorkflow role={role} employeeId={user.employee?.id ?? null} />} />
+          <Routes><Route path="/onboarding" element={role === 'HR' || role === 'Admin'
+            ? <RoleWorkspacePage role={role} item={{ label: 'Onboarding review', path: '/onboarding' }} />
+            : <OnboardingWorkflow role={role} employeeId={user.employee?.id ?? null} />} />
             <Route path="/" element={<Dashboard user={user} role={role} unread={accessQuery.data?.data.unread} />} />
             {items.filter((item) => item.path !== '/' && item.path !== '/onboarding').map((item) => <Route key={item.path} path={item.path} element={<ResourcePage item={item} role={role} user={user} />} />)}
             <Route path="*" element={<Card title="Page unavailable"><Empty label="This page is not part of the active workspace." /></Card>} /></Routes>

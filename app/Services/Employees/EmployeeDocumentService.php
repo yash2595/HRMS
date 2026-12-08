@@ -636,7 +636,7 @@ class EmployeeDocumentService
         $salaryEmployees = $authorization->employees($actor, 'employees.documents.salary.manage', ['organization'])->select('employees.id');
         $salaryTypes = config('employee-documents.salary_evidence_types', []);
         $actorEmployeeId = $authorization->activeEmployeeId($actor);
-        $query = EmployeeDocument::query()->with('employee:id,employee_number')
+        $query = EmployeeDocument::query()->with(['employee:id,user_id,employee_number', 'employee.user:id,name'])
             ->whereIn('employee_id', $employees)->where('verification_status', 'pending')
             ->where(function ($scope) use ($salaryTypes, $salaryEmployees): void {
                 $scope->whereNotIn('document_type', $salaryTypes)
@@ -651,6 +651,7 @@ class EmployeeDocumentService
             ->through(static fn (EmployeeDocument $document): array => [
                 'id' => (int) $document->id, 'employee_id' => (int) $document->employee_id,
                 'employee_number' => $document->employee?->employee_number,
+                'employee_name' => $document->employee?->user?->name,
                 'document_type' => $document->document_type,
                 'employment_history_id' => $document->employment_history_id,
                 'employment_evidence_period' => $document->employment_evidence_period?->toDateString(),

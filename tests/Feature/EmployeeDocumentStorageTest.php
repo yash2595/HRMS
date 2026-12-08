@@ -2389,6 +2389,7 @@ class EmployeeDocumentStorageTest extends TestCase
         $this->authenticate($admin, 'Admin');
         $this->getJson('/api/v1/onboarding/review-queue')->assertOk()
             ->assertJsonPath('data.0.employee_id', $adminCandidate->id);
+        $this->getJson('/api/v1/onboarding/document-review-queue')->assertOk();
         $this->getJson('/api/v1/employees/'.$adminCandidate->id.'/onboarding/review-details')->assertOk()
             ->assertJsonPath('data.employee.id', $adminCandidate->id);
         $this->postJson('/api/v1/employees/'.$adminCandidate->id.'/onboarding/review', [
@@ -2467,7 +2468,7 @@ class EmployeeDocumentStorageTest extends TestCase
         $this->assertNotNull($adminReviewNotification);
         $this->assertSame('onboarding.submitted', json_decode($adminReviewNotification->data, true, flags: JSON_THROW_ON_ERROR)['event_key']);
 
-        // Old releases sent submission alerts to Admin. They must not remain as dead-end notices.
+        // Existing submission notices remain visible now that Admin has the review workspace.
         $legacyId = (string) Str::uuid();
         DB::table('notifications')->insert([
             'id' => $legacyId, 'type' => 'workflow', 'notifiable_type' => User::class,

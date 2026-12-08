@@ -1678,7 +1678,7 @@ export function RoleWorkspacePage({ role, item }: { role: Role; item: Item }) {
   const visiblePanels = ((role === 'Admin' && ['/automations', '/settings', '/offices', '/shifts'].includes(item.path)) || ['/meetings', '/performance', '/permissions'].includes(item.path) || (role === 'HR' && (item.path === '/leave' || item.path === '/notices'))
     ? []
     : panels).filter((panel) => !(role === 'Admin' && item.path === '/employees' && panel.title === 'Archived employees')
-    && !(role === 'HR' && item.path === '/onboarding')
+    && !(['HR', 'Admin'].includes(role) && item.path === '/onboarding')
     && !(['Admin', 'HR'].includes(role) && item.path === '/policies' && panel.title === 'Notices')
     && !(item.path === '/notifications' && panel.title === 'Counts'));
   const panelInterval = item.path === '/notifications' ? 60_000 : ['/approvals', '/tcr', '/leave', '/wfh', '/overtime', '/on-duty', '/automations'].includes(item.path) ? 60_000 : false;
@@ -1688,8 +1688,8 @@ export function RoleWorkspacePage({ role, item }: { role: Role; item: Item }) {
     {(role === 'HR' || role === 'Admin') && item.path === '/employees' && <EmployeeProvisioning workspace={role} />}
     {(role === 'HR' || role === 'Admin') && item.path === '/policies' && <PolicyManagement />}
     {role === 'HR' && item.path === '/notices' && <NoticeManagement />}
-    {role === 'HR' && item.path === '/onboarding' && <OnboardingReviewQueue />}
-    {role === 'HR' && item.path === '/onboarding' && <OnboardingDocumentReviewQueue />}
+    {(role === 'HR' || role === 'Admin') && item.path === '/onboarding' && <OnboardingReviewQueue />}
+    {(role === 'HR' || role === 'Admin') && item.path === '/onboarding' && <OnboardingDocumentReviewQueue />}
     {(role === 'HR' || role === 'Admin') && item.path === '/assets' && <AssetAssignments />}
     {role === 'HR' && item.path === '/exit' && <EmployeeExitManagement />}
     {(role === 'HR' || role === 'Admin') && item.path === '/attendance' && <AttendanceExportPanel />}
@@ -1973,12 +1973,31 @@ export function OnboardingReviewQueue() {
   const client = useQueryClient(); const query = useQuery({ queryKey: ['hr-onboarding-review'], queryFn: () => api<PagePayload>('/api/v1/onboarding/review-queue?per_page=50') });
   const [decision, setDecision] = useState<Record<string, string>>({}); const [notes, setNotes] = useState<Record<string, string>>({});
   const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [documentNotice, setDocumentNotice] = useState('');
   const details = useQuery({ queryKey: ['onboarding-review-details', selectedId], queryFn: () => loadReviewDetails(selectedId!), enabled: selectedId !== null, staleTime: 0 });
   const review = useMutation({ mutationFn: ({ id, value }: { id: string; value: string }) => api(`/api/v1/employees/${encodeURIComponent(id)}/onboarding/review`, { method: 'POST', body: JSON.stringify({ decision: value, notes: notes[id]?.trim() || undefined }) }), onSuccess: () => { void client.invalidateQueries({ queryKey: ['hr-onboarding-review'] }); void client.invalidateQueries({ queryKey: ['onboarding-review-details'] }); } });
   return <section className="glass-card employee-data-card"><h2>Candidate onboarding reviews</h2>{query.isPending && <p role="status">Loading review queue…</p>}{query.isError && <p role="alert" className="status error">Onboarding queue is unavailable for this workspace.</p>}
     {!query.isPending && !query.isError && rows(query.data?.data).length === 0 && <p className="role-empty">No pending candidate onboarding reviews.</p>}
     {rows(query.data?.data).map((row, index) => { const id = String(row.employee_id ?? row.id ?? ''); if (!id) return null; const selected = decision[id] ?? 'approved'; return <form key={id || index} className="role-approval-row" onSubmit={(event) => { event.preventDefault(); review.mutate({ id, value: selected }); }}><p>{cleanSummaryText(row)}</p><label>Review decision<select value={selected} onChange={(e) => setDecision((s) => ({ ...s, [id]: e.target.value }))}><option value="approved">Approve</option><option value="correction_required">Request corrections</option><option value="rejected">Reject</option></select></label>{selected !== 'approved' && <label>Required review notes<textarea required minLength={1} maxLength={2000} value={notes[id] ?? ''} onChange={(e) => setNotes((s) => ({ ...s, [id]: e.target.value }))} /></label>}<div className="role-action-row"><button className="secondary-button" type="button" onClick={() => setSelectedId((current) => current === Number(id) ? null : Number(id))}>{selectedId === Number(id) ? 'Hide details' : 'Review details'}</button><button className="primary-button" disabled={review.isPending || (selected !== 'approved' && !notes[id]?.trim())}>Save review</button></div></form>; })}
-    {selectedId !== null && <div className="role-lifecycle-row"><h3>Candidate review details</h3>{details.isPending ? <p role="status">Loading scoped candidate record…</p> : details.isError ? <p role="alert" className="status error">Details are unavailable or outside your review scope.</p> : details.data ? <CandidateReviewSummary details={details.data} /> : null}</div>}
+    {selectedId !== null && <div className="role-lifecycle-row"><h3>Candidate review details</h3>{details.isPending ? <p role="status">Loading scoped candidate record…</p> : details.isError ? <p role="alert" className="status error">Details are unavailable or outside your review scope.</p> : details.data ? <>
+      <CandidateReviewSummary details={details.data} />
+      <h4>Uploaded private documents</h4>
+      {rows(details.data.documents).length === 0 ? <p className="status">No reviewable documents are attached to this submission.</p> : <div className="document-row-list">{rows(details.data.documents).map((documentRecord) => {
+        const documentId = String(documentRecord.id ?? '');
+        return <div className="document-row" key={documentId}>
+          <span>{formatEnumText(String(documentRecord.document_type ?? 'Document'))} · {formatEnumText(String(documentRecord.verification_status ?? 'pending'))}{documentRecord.uploaded_at_utc ? ` · ${formatTimestamp(String(documentRecord.uploaded_at_utc))}` : ''}</span>
+          <button type="button" className="secondary-button" disabled={!documentId} onClick={() => {
+            void apiBlob(`/api/v1/employees/${selectedId}/documents/${encodeURIComponent(documentId)}/download`).then((blob) => {
+              const url = URL.createObjectURL(blob); const link = document.createElement('a');
+              link.href = url; link.rel = 'noopener'; link.click();
+              window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+              setDocumentNotice(`Private ${formatEnumText(String(documentRecord.document_type ?? 'document'))} download started.`);
+            }).catch((error: unknown) => setDocumentNotice(error instanceof ApiError ? error.message : 'Private document could not be downloaded.'));
+          }}>Download private document</button>
+        </div>;
+      })}</div>}
+    </> : null}</div>}
+    {documentNotice && <p role="status">{documentNotice}</p>}
     {review.isError && <p role="alert" className="status error">{review.error instanceof ApiError ? review.error.message : 'Review was not saved.'}</p>}{review.isSuccess && <p role="status">Review saved through the onboarding API.</p>}</section>;
 }
 
@@ -1988,7 +2007,7 @@ export function OnboardingDocumentReviewQueue() {
   const review = useMutation({ mutationFn: ({ employeeId, documentId, choice }: { employeeId: string; documentId: string; choice: { status: string; reason: string } }) => api(`/api/v1/employees/${encodeURIComponent(employeeId)}/documents/${encodeURIComponent(documentId)}/review`, { method: 'PUT', body: JSON.stringify({ verification_status: choice.status, decision_reason_code: choice.reason }) }), onSuccess: () => { void client.invalidateQueries({ queryKey: ['hr-document-review'] }); } });
   return <section className="glass-card employee-data-card"><h2>Candidate document review</h2>{query.isPending && <p role="status">Loading document review queue…</p>}{query.isError && <p role="alert" className="status error">Private document review queue is unavailable.</p>}
     {!query.isPending && !query.isError && rows(query.data?.data).length === 0 && <p className="role-empty">No pending candidate document reviews.</p>}
-    {rows(query.data?.data).map((row, index) => { const employeeId = String(row.employee_id ?? ''); const documentId = String(row.id ?? row.document_id ?? ''); if (!employeeId || !documentId) return null; const key = `${employeeId}:${documentId}`; const choice = choices[key] ?? { status: 'verified', reason: 'hr_approved' }; return <form className="role-approval-row" key={key || index} onSubmit={(event) => { event.preventDefault(); review.mutate({ employeeId, documentId, choice }); }}><p>{cleanSummaryText(row, ['employee_id', 'document_id', 'id'])}</p><label>Verification<select value={choice.status} onChange={(event) => setChoices((old) => ({ ...old, [key]: { ...choice, status: event.target.value, reason: event.target.value === 'verified' ? 'hr_approved' : 'illegible' } }))}><option value="verified">Verified</option><option value="rejected">Rejected</option></select></label>{choice.status === 'rejected' && <label>Rejection reason<select value={choice.reason} onChange={(event) => setChoices((old) => ({ ...old, [key]: { ...choice, reason: event.target.value } }))}><option value="incorrect_employer">Incorrect employer</option><option value="missing_pages">Missing pages</option><option value="illegible">Illegible</option><option value="document_unavailable">Document unavailable</option></select></label>}<button className="primary-button" disabled={review.isPending}>Save document review</button></form>; })}
+    {rows(query.data?.data).map((row, index) => { const employeeId = String(row.employee_id ?? ''); const documentId = String(row.id ?? row.document_id ?? ''); if (!employeeId || !documentId) return null; const key = `${employeeId}:${documentId}`; const choice = choices[key] ?? { status: 'verified', reason: 'hr_approved' }; return <form className="role-approval-row" key={key || index} onSubmit={(event) => { event.preventDefault(); review.mutate({ employeeId, documentId, choice }); }}><p><strong>{String(row.employee_name ?? 'Employee')} · {String(row.employee_number ?? 'ID unavailable')}</strong><br />{cleanSummaryText(row, ['employee_id', 'employee_name', 'employee_number', 'document_id', 'id'])}</p><label>Verification<select value={choice.status} onChange={(event) => setChoices((old) => ({ ...old, [key]: { ...choice, status: event.target.value, reason: event.target.value === 'verified' ? 'hr_approved' : 'illegible' } }))}><option value="verified">Verified</option><option value="rejected">Rejected</option></select></label>{choice.status === 'rejected' && <label>Rejection reason<select value={choice.reason} onChange={(event) => setChoices((old) => ({ ...old, [key]: { ...choice, reason: event.target.value } }))}><option value="incorrect_employer">Incorrect employer</option><option value="missing_pages">Missing pages</option><option value="illegible">Illegible</option><option value="document_unavailable">Document unavailable</option></select></label>}<button className="primary-button" disabled={review.isPending}>Save document review</button></form>; })}
     {review.isError && <p role="alert" className="status error">{review.error instanceof ApiError ? review.error.message : 'Document review was not saved.'}</p>}{review.isSuccess && <p role="status">Document review saved.</p>}</section>;
 }
 
