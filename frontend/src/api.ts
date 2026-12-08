@@ -126,7 +126,23 @@ export async function apiBlob(path: string): Promise<Blob> {
   return response.blob();
 }
 
+let preparedCsrf: { promise: Promise<void>; createdAt: number } | null = null;
+
+// Start the database-backed CSRF round trip while the sign-in form is displayed.
+// A prepared result is consumed only once, so later auth actions still refresh it.
+export function prepareSignInCsrf(): void {
+  if (preparedCsrf) return;
+  const promise = api('/sanctum/csrf-cookie').then(() => undefined);
+  preparedCsrf = { promise, createdAt: Date.now() };
+  void promise.catch(() => { if (preparedCsrf?.promise === promise) preparedCsrf = null; });
+}
+
 export async function csrfCookie(): Promise<void> {
+  const prepared = preparedCsrf;
+  preparedCsrf = null;
+  if (prepared && Date.now() - prepared.createdAt < 120_000) {
+    try { await prepared.promise; return; } catch { /* Retry the request on submit. */ }
+  }
   await api('/sanctum/csrf-cookie');
 }
 

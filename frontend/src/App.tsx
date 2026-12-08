@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, NavLink, Route, Routes, useNavigate } from 'react-router-dom';
 import {
   activateInvitation, ApiError, api, createDesktopEnrollment, currentUser, issueDesktopHandoff, logout, onboardingStatus,
-  ownDesktopDevices, requestPasswordReset, resetPassword, safeDesktopDownloadUrl, safeDesktopLaunchUrl, safeDesktopPairUrl, safeDesktopShutdownUrl, signIn,
+  ownDesktopDevices, prepareSignInCsrf, requestPasswordReset, resetPassword, safeDesktopDownloadUrl, safeDesktopLaunchUrl, safeDesktopPairUrl, safeDesktopShutdownUrl, signIn,
   switchWorkspace, verifyMfa, type AuthenticationResponse, type CurrentUser, type DesktopHandoff,
 } from './api';
 import { captureLoginLocation, LocationCaptureError, signInWithLocationFallback } from './auth';
@@ -182,6 +182,7 @@ function removeCredentialQuery(): void {
 }
 
 function Login({ onSuccess, expiredMessage, shutdownUrl }: { onSuccess: (response: AuthenticationResponse) => Promise<void>; expiredMessage?: string; shutdownUrl?: string }) {
+  useEffect(() => { prepareSignInCsrf(); }, []);
   const [identity, setIdentity] = useState(''); const [password, setPassword] = useState('');
   const [code, setCode] = useState(''); const [recoveryCode, setRecoveryCode] = useState('');
   const [proofType, setProofType] = useState<'code' | 'recovery_code'>('code');
