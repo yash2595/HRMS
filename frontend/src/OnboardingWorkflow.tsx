@@ -12,7 +12,7 @@ import {
   type DocumentItem, type Orientation,
 } from './onboarding';
 
-type Props = { role: string; employeeId: number | null };
+type Props = { role: string; employeeId: number | null; mode?: 'candidate' | 'manage' };
 type RecordValue = Record<string, string>;
 
 const emptyAddress = () => ({ line_1: '', line_2: '', locality: '', city: '', district: '', state: '', postal_code: '', country_code: 'IN', proof_document_id: '' });
@@ -773,7 +773,7 @@ function HrOnboarding({ role }: { role: string }) {
       <button className="primary-button" disabled={busy}>{busy ? 'Submitting…' : 'Create candidate and send invitation'}</button>
       <p className="status">Invitation delivery is completed only by the backend mail service. If mail configuration or delivery is unavailable, the API will return an error and the account will remain pending.</p>
     </form>}</Panel>
-    <Panel title="Submitted onboarding review queue">{queue.isPending ? <p role="status">Loading scoped review queue…</p> : queue.isError ? <div><p role="alert">Review queue is unavailable or not authorized.</p><button onClick={() => void queue.refetch()}>Retry</button></div>
+    <Panel title="Submitted onboarding review queue">{queue.isPending ? <p role="status">Loading scoped review queue…</p> : queue.isError ? <div><p role="alert">Review queue is unavailable or not authorized.</p><button className="secondary-button" type="button" onClick={() => void queue.refetch()}>Retry</button></div>
       : queue.data?.data.length ? queue.data.data.map((candidate) => <div className="onboarding-record" key={String(candidate.employee_id)}><strong>{String(candidate.employee_name)} · {String(candidate.employee_number)}</strong>
         <span>Submission {String(candidate.submission_version)} · {candidate.submitted_at_utc ? formatTimestamp(String(candidate.submitted_at_utc)) : 'Recently submitted'}</span>
         <button className="secondary-button" type="button" onClick={() => setSelected(Number(candidate.employee_id))}>Review details</button>
@@ -845,8 +845,8 @@ export function CandidateReviewSummary({ details }: { details: Record<string, un
   </div>;
 }
 
-export function OnboardingWorkflow({ role, employeeId }: Props) {
-  if (role === 'HR' || role === 'Admin') return <HrOnboarding role={role} />;
+export function OnboardingWorkflow({ role, employeeId, mode }: Props) {
+  if (mode !== 'candidate' && (role === 'HR' || role === 'Admin')) return <HrOnboarding role={role} />;
   if (employeeId === null) return <Panel title="Onboarding unavailable"><p role="alert">No employee identity is linked to this authenticated account.</p></Panel>;
   return <CandidateOnboarding employeeId={employeeId} />;
 }

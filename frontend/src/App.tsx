@@ -707,7 +707,7 @@ export function App() {
       <span className="onboarding-topbar-brand">EEV Workforce Portal</span>
       <button className="secondary-button signout-button" type="button" onClick={() => void signOut()}>Sign out</button>
     </header>
-    <OnboardingWorkflow role={role} employeeId={user.employee?.id ?? null} />
+    <OnboardingWorkflow role={role} employeeId={user.employee?.id ?? null} mode="candidate" />
   </div>;
 
   if (accessQuery.isError && (!accessQuery.data || (accessQuery.error instanceof ApiError && (accessQuery.error.status === 401 || accessQuery.error.status === 403)))) {
@@ -717,7 +717,7 @@ export function App() {
       </AuthPanel></div>;
     }
     if (accessQuery.error instanceof ApiError && accessQuery.error.code === 'onboarding_required') {
-      return <div className="auth-app" style={style}><OnboardingWorkflow role={role} employeeId={user.employee?.id ?? null} /><button className="text-button" onClick={() => void signOut()}>Sign out</button></div>;
+      return <div className="auth-app" style={style}><OnboardingWorkflow role={role} employeeId={user.employee?.id ?? null} mode="candidate" /><button className="text-button" onClick={() => void signOut()}>Sign out</button></div>;
     }
     return <div className="auth-app" style={style}><AuthPanel title="Access is restricted" description="The server could not verify this workspace. Dashboard data remains closed.">
       <p className="form-error" role="alert">{accessQuery.error instanceof ApiError && accessQuery.error.status === 403 ? 'This account or workspace is not eligible.' : 'The secure access check failed.'}</p>
