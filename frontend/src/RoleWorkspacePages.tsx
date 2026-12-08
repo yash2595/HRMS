@@ -2234,7 +2234,7 @@ function LiveDesktopPresencePanel() {
       ? 'Desktop telemetry presence requires a verified HTTPS connection.'
       : 'Live desktop presence could not be loaded.'}</p>}
     {!query.isPending && !query.isError && items.length === 0 && <p className="status">No active paired desktop companions are reporting right now.</p>}
-    {items.length > 0 && <div className="employee-table-wrap"><table><thead><tr><th>Employee</th><th>Device</th><th>Connection</th><th>Work state</th><th>Active / Idle Today</th><th>Productivity</th><th>Last heartbeat</th></tr></thead><tbody>
+    {items.length > 0 && <div className="employee-table-wrap"><table><thead><tr><th>Employee</th><th>Device</th><th>Connection</th><th>Work state</th><th>Active / Idle Today</th><th>Active Input Ratio</th><th>Last heartbeat</th></tr></thead><tbody>
       {items.map((row, idx) => {
         const activeSec = Number(row.today_active_seconds ?? 0);
         const idleSec = Number(row.today_idle_seconds ?? 0);

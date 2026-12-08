@@ -644,7 +644,7 @@ export function App() {
   const desktopOnline = livePresenceDevice?.connection_state === 'online';
   const desktopStatusLabel = desktopOnline
     ? (livePresenceDevice?.work_state === 'system_active'
-      ? `Online · Active${livePresenceDevice.today_productivity_percent != null ? ` (${livePresenceDevice.today_productivity_percent}%)` : ''}`
+      ? `Online · Active${livePresenceDevice.today_productivity_percent != null ? ` (${livePresenceDevice.today_productivity_percent}% input)` : ''}`
       : livePresenceDevice?.work_state === 'system_idle'
         ? 'Online · Idle'
         : `Online · ${String(livePresenceDevice?.work_state ?? 'Ready').replaceAll('_', ' ')}`)

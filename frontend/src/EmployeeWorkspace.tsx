@@ -645,7 +645,7 @@ export function EmployeeWorkspaceDashboard({ name = 'Employee', unread = 0, offi
             {presenceDevice ? (
               <div>
                 <b>Desktop ({presenceDevice.device_name ?? 'Companion'})</b>: {formatEnumText(String(presenceDevice.connection_state ?? 'unknown'))} · {formatEnumText(String(presenceDevice.work_state ?? 'unknown'))}
-                {liveProductivityPct !== null ? <span style={{ color: '#5ee0a0', fontWeight: 700 }}> · {liveProductivityPct}% productive</span> : null}
+                {liveProductivityPct !== null ? <span style={{ color: '#5ee0a0', fontWeight: 700 }}> · {liveProductivityPct}% active input</span> : null}
               </div>
             ) : activityMode === 'SYSTEM_WORK'
               ? 'System Work captures desktop companion keyboard/mouse activity during your active portal session.'
@@ -737,7 +737,7 @@ export function EmployeeWorkspaceDashboard({ name = 'Employee', unread = 0, offi
             </div>
             {liveProductivityPct !== null && (
               <span className="pill" style={{ '--c': liveProductivityPct >= 75 ? '#1f9d63' : '#d98a1f' } as CSSProperties}>
-                <i />{liveProductivityPct}% Productive
+                <i />{liveProductivityPct}% Active Input
               </span>
             )}
           </div>
