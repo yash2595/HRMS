@@ -435,7 +435,12 @@ function DesktopHandoffNotice({ handoff, onRefresh, onHandoffReady, refreshing, 
           setDesktopPairedHere(true);
           setEnrollment(null);
           setPairingMessage('Desktop paired. Preparing a one-time session handoff…');
-          try { onHandoffReady(await issueDesktopHandoff(pairedDevice.id)); }
+          try {
+            const nextHandoff = await issueDesktopHandoff(pairedDevice.id);
+            setPairingMessage('');
+            setCopiedUrl('');
+            onHandoffReady(nextHandoff);
+          }
           catch { setPairingMessage('Desktop is paired. Use Check desktop availability to request a session handoff.'); }
           return;
         }
@@ -452,7 +457,7 @@ function DesktopHandoffNotice({ handoff, onRefresh, onHandoffReady, refreshing, 
     return () => { active = false; window.clearTimeout(timer); };
   }, [enrollment, onHandoffReady]);
 
-  if (!handoff) return null;
+  if (!handoff || desktopHeartbeatFresh) return null;
   const handoffExpiry = Date.parse(handoff.expires_at_utc ?? '');
   const handoffExpired = handoff.status === 'launch_ready' && (!Number.isFinite(handoffExpiry) || handoffExpiry <= handoffClock);
   const launchUrl = handoffExpired ? null : safeDesktopLaunchUrl(handoff.launch_url);
