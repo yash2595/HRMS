@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { activateInvitation, ApiError, api, createDesktopEnrollment, currentUser, resetPassword, safeDesktopDownloadUrl, safeDesktopLaunchUrl, safeDesktopPairUrl, safeDesktopShutdownUrl, signIn, switchWorkspace, verifyMfa } from './api';
+import { activateInvitation, ApiError, api, createDesktopEnrollment, currentUser, pauseCurrentTaskTimerOnTabExit, resetPassword, safeDesktopDownloadUrl, safeDesktopLaunchUrl, safeDesktopPairUrl, safeDesktopShutdownUrl, signIn, switchWorkspace, verifyMfa } from './api';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -18,6 +18,19 @@ describe('central API client', () => {
       method: 'PUT', credentials: 'same-origin', body: '{"workspace_id":4}',
       headers: expect.objectContaining({ 'X-XSRF-TOKEN': 'encoded-token' }),
     }));
+  });
+
+  it('sends an idempotent keepalive pause when the employee portal tab exits', () => {
+    vi.stubGlobal('document', { cookie: 'XSRF-TOKEN=csrf-value' });
+    vi.stubGlobal('crypto', { randomUUID: () => 'f31331eb-b251-452b-b51a-4c91a691b201' });
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ data: null }) });
+    vi.stubGlobal('fetch', fetchMock);
+    pauseCurrentTaskTimerOnTabExit();
+    expect(fetchMock).toHaveBeenCalledWith('/api/v1/attendance/me/task-time/pause-on-tab-close', expect.objectContaining({
+      method: 'POST', keepalive: true, credentials: 'same-origin',
+      headers: expect.objectContaining({ 'X-XSRF-TOKEN': 'csrf-value' }),
+    }));
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({ event_id: expect.stringMatching(/^[0-9a-f-]{36}$/i) });
   });
 
   it('does not convert authorization failure into user data', async () => {

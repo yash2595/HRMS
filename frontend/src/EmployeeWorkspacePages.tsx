@@ -260,6 +260,17 @@ function normalizeDisplayRows(path: string, value: unknown): Array<{ id: string;
       return { id: String(i), title: `Item ${i + 1}`, fields: [['Value', formatReadableValue('value', row)]] };
     }
     const record = row as Record<string, unknown>;
+    if (cleanPath.endsWith('/me/workspaces')) {
+      const perms = Array.isArray(record.permissions) ? record.permissions.length : 0;
+      return {
+        id: String(record.id ?? record.name ?? i),
+        title: String(record.name ?? `Workspace ${i + 1}`),
+        fields: [
+          ['Status', record.active ? 'Active' : 'Available'],
+          ['Access scopes', `${perms} capabilities`],
+        ],
+      };
+    }
     return {
       id: String(record.id ?? i),
       title: extractRowTitle(record, i),
@@ -336,7 +347,11 @@ export function EmployeeWorkspacePage({ item, user }: { item: PageItem; user: Cu
     try {
       return { path, payload: await api<PageData>(path) };
     } catch (error) {
-      if (item.path === '/work-summary' && path.endsWith('/work-summary') && error instanceof ApiError && error.status === 404) {
+      if (error instanceof ApiError && error.status === 404 && (
+        (item.path === '/work-summary' && path.endsWith('/work-summary'))
+        || path.includes('/tcr/daily/')
+        || path.includes('/salary-documents')
+      )) {
         return { path, payload: { data: [] } };
       }
       throw error;
@@ -353,7 +368,7 @@ export function EmployeeWorkspacePage({ item, user }: { item: PageItem; user: Cu
   const requestList = queries.data?.find(({ path }) => path.split('?')[0] === requestListPath)?.payload;
   const notificationList = queries.data?.find(({ path }) => path.startsWith('/api/v1/notifications'))?.payload;
   const cardPaths = queries.data?.filter(({ path }) => !path.includes('/salary-documents') && !path.includes('/tcr/daily/') && !path.endsWith('/me/mfa')) ?? [];
-  return <main className="employee-module"><header className="hero compact"><div><div className="hero-kicker">Employee workspace</div><h1>{item.label}</h1><p>Live records are loaded from permission-scoped APIs.</p></div><label className="employee-filter">Filter rows<input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Search visible results" /></label></header>
+  return <main className="employee-module"><header className="hero compact"><div><div className="hero-kicker">Employee workspace</div><h1>{item.label}</h1></div><label className="employee-filter">Filter rows<input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Search visible results" /></label></header>
     {queries.isPending && <p role="status">Loading current records…</p>}{queries.isError && <div role="alert" className="inline-error">{queries.error instanceof ApiError && queries.error.status === 403 ? 'This account cannot access these records in the active workspace.' : 'The service is unavailable. Your current page data was not changed.'}<button onClick={() => void queries.refetch()}>Retry</button></div>}
     {cardPaths.map(({ path, payload }) => <DataCard key={path} path={path} value={payload} filter={filter} />)}
     {item.path === '/policies' && <EmployeePolicyLibrary />}
@@ -362,7 +377,7 @@ export function EmployeeWorkspacePage({ item, user }: { item: PageItem; user: Cu
     {item.path === '/salary' && user.employee?.id && <SalaryDocumentDownloads employeeId={user.employee.id} documents={queries.data?.find(({ path }) => path.includes('/salary-documents'))?.payload.data} />}
     {item.path === '/security' && <MfaControls />}
     {['/leave','/wfh','/overtime','/on-duty','/meetings'].includes(item.path) && <ExistingRequestActions kind={item.path} requests={requestList} onDone={() => void queries.refetch()} />}
-    {paths.length === 0 && <section className="glass-card"><p>These details are not available through an authorized API contract.</p></section>}
+    {paths.length === 0 && <section className="glass-card"><p>No records are available for this section.</p></section>}
     {kind && <section className="glass-card"><RequestForm kind={kind} onDone={() => { void queries.refetch(); void client.invalidateQueries({ queryKey: ['workspace-dashboard'] }); }} /></section>}
     {item.path === '/tasks' && user.employee?.id && <TaskTimer employeeId={user.employee.id} onChanged={() => void queries.refetch()} />}
     {item.path === '/attendance' && <AttendanceCorrection onDone={() => void queries.refetch()} />}
@@ -400,9 +415,15 @@ function TaskTimer({ employeeId, onChanged }: { employeeId: number; onChanged: (
     refetchInterval: 30_000,
     retry: false,
   });
+  const [presenceNowMs, setPresenceNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const id = window.setInterval(() => setPresenceNowMs(Date.now()), 15_000);
+    return () => window.clearInterval(id);
+  }, []);
+  const desktopReferenceNow = Math.max(presenceNowMs, desktopPresence.dataUpdatedAt || 0);
   const desktopHeartbeatFresh = desktopPresence.data?.data?.some((device) => {
     const heartbeatAt = Date.parse(device.last_heartbeat_at_utc ?? '');
-    return device.connection_state === 'online' && Number.isFinite(heartbeatAt) && Date.now() - heartbeatAt <= 90_000;
+    return device.connection_state === 'online' && Number.isFinite(heartbeatAt) && desktopReferenceNow - heartbeatAt <= 90_000;
   }) ?? false;
   const active = current.data?.data;
   const currentProject = Number(active?.project_id ?? 0);
@@ -436,7 +457,7 @@ function TaskTimer({ employeeId, onChanged }: { employeeId: number; onChanged: (
   const activeTimerSummary = active
     ? `${selectedProjectName ?? (typeof active.project_name === 'string' ? active.project_name : `Project ${currentProject || '—'}`)} · ${activeTaskTitle ?? (currentTask ? `Task ${currentTask}` : 'Active task')} · ${timerStatusText}${rawStarted ? ` · Started ${formatTimestamp(rawStarted)}` : ''}${liveElapsed}`
     : 'No running timer';
-  return <section className="glass-card employee-action-form"><h2>Task timer</h2><p>Projects and currently assigned tasks come from your authorized Laravel API scope. Timer eligibility remains server-enforced.</p>
+  return <section className="glass-card employee-action-form"><h2>Task timer</h2><p>Select an assigned project and task to track your work time.</p><p className="task-timer-tab-close-note">Closing this portal tab automatically pauses the running task timer. Resume it when you return.</p>
     <p>{current.isPending ? 'Loading timer…' : current.isError ? 'Current timer could not be verified.' : activeTimerSummary}</p>
     {current.isError && <p role="alert">Timer state is unavailable; start, resume, pause and stop are disabled until it can be checked. <button onClick={() => void current.refetch()}>Retry</button></p>}
     {desktopPresence.isError
@@ -837,7 +858,7 @@ function TcrEditor({ employeeId, onSaved }: { employeeId: number; onSaved: () =>
   const edit = (index: number, key: keyof TcrEntryDraft, value: string | number) => setEntries((current) => current.map((entry, entryIndex) => entryIndex === index ? { ...entry, [key]: value } : entry));
   const historyRows = records(history.data?.data) as Record<string, unknown>[];
   return <section className="glass-card employee-action-form">
-    <h2>Daily TCR</h2><p>Evidence preparation reads submitted work summaries. Review each entry; project, duration and date eligibility are revalidated by Laravel.</p>
+    <h2>Daily TCR</h2><p>Prepare and review your daily task completion report from submitted work summaries.</p>
     <div className="role-form"><label>Work date<input type="date" max={date()} value={workDate} onChange={(event) => { setWorkDate(event.target.value); setReportId(null); setReportStatus(''); setEntries([]); setNotice(''); }} /></label>
       <div className="employee-actions"><button type="button" disabled={!workDate || load.isPending} onClick={() => load.mutate(workDate)}>{load.isPending ? 'Loading…' : 'Load saved report'}</button><button type="button" disabled={!workDate || prepare.isPending} onClick={() => prepare.mutate()}>{prepare.isPending ? 'Preparing…' : 'Prepare from evidence'}</button></div></div>
     {reportId !== null && <p className="status">Report · {formatEnumText(reportStatus || 'draft')} · {formatDurationMinutes(totalMinutes)} allocated</p>}
@@ -868,7 +889,7 @@ function SessionSummaryEditor(){
   const load=useMutation({mutationFn:()=>api<{data?:Record<string,unknown>}>(`/api/v1/attendance/me/work-sessions/${Number(session)}/work-summary`),onSuccess:(r)=>{const d=r.data??{};setVersion(String(d.version??0));setFields({completed_work:String(d.completed_work??''),pending_work:String(d.pending_work??''),progress_outcome:String(d.progress_outcome??''),challenges:String(d.challenges??''),remarks:String(d.remarks??''),regular_minutes:String(d.regular_minutes??0),after_hours_minutes:String(d.after_hours_minutes??0)});setNotice('Existing server draft loaded.')},onError:(e)=>setNotice(e instanceof ApiError?e.message:'Summary could not be loaded.')});
   const save=useMutation({mutationFn:(submit:boolean)=>api(`/api/v1/attendance/me/work-sessions/${Number(session)}/work-summary${submit?'/submit':''}`,{method:submit?'POST':'PUT',body:JSON.stringify({version:Number(version),...fields,regular_minutes:Number(fields.regular_minutes),after_hours_minutes:Number(fields.after_hours_minutes)})}),onSuccess:(_,submit)=>setNotice(submit?'Summary submitted.':'Draft saved.'),onError:(e)=>setNotice(e instanceof ApiError?e.message:'Summary could not be saved.')});
   const keys=[['completed_work','Completed work'],['pending_work','Pending work'],['progress_outcome','Progress / outcome'],['challenges','Challenges'],['remarks','Remarks'],['regular_minutes','Regular minutes'],['after_hours_minutes','After-hours minutes']] as const;
-  return <section className="glass-card employee-action-form"><h2>Session work summary</h2><p>Session ownership and version checks are verified by the backend. Logout is not blocked by an unfinished summary.</p>
+  return <section className="glass-card employee-action-form"><h2>Session work summary</h2><p>Save a draft or submit your work summary for any recorded attendance session.</p>
     {history.isError&&<p role="alert">Your attendance sessions could not be loaded. Summary actions are unavailable.</p>}
     <label>Attendance session<select required value={session} onChange={(e)=>setSession(e.target.value)} disabled={history.isPending||history.isError}><option value="">Choose a session</option>{sessionOptions.map((item)=><option key={item.id} value={item.id}>{formatDateOnly(item.work_date)} · {item.check_in_at_utc ? formatTimestamp(item.check_in_at_utc) : `Session ${item.id}`}</option>)}</select></label>
     <button type="button" disabled={!session||load.isPending||history.isPending||history.isError} onClick={()=>load.mutate()}>Load existing draft</button>

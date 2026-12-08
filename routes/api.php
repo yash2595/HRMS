@@ -357,6 +357,8 @@ Route::prefix('v1')
             ->middleware('throttle:10,1')->name('api.v1.attendance.me.work-summary.submit');
         Route::get('/attendance/me/task-time/current', [TaskTimeController::class, 'current'])
             ->name('api.v1.attendance.me.task-time.current');
+        Route::post('/attendance/me/task-time/pause-on-tab-close', [TaskTimeController::class, 'pauseOnTabClose'])
+            ->middleware('throttle:20,1')->name('api.v1.attendance.me.task-time.pause-on-tab-close');
         Route::get('/attendance/me/task-time/days/{date}', [TaskTimeController::class, 'day'])
             ->where('date', '\\d{4}-\\d{2}-\\d{2}')->name('api.v1.attendance.me.task-time.day');
         Route::post('/projects/{project}/tasks/{task}/task-time/start', [TaskTimeController::class, 'start'])
