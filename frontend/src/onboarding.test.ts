@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buildEducationRecordPayload, buildEmploymentClassification, buildEmploymentRecordPayload, buildOnboardingAddressPayload,
   calculateEmploymentDuration, certificateTypeOptionsForQualification, educationDraftFromOption, emptyEmployerDraft, formatFriendlyDocumentLabel,
-  matchEducationOptionKey, onboardingAddressAndContactsComplete,
+  isSchoolMarksheetOnlyQualification, matchEducationOptionKey, onboardingAddressAndContactsComplete,
   onboardingDashboardAllowed, onboardingEducationComplete,
   onboardingEmploymentComplete, onboardingPersonalComplete, onboardingPoliciesComplete, onboardingSectionBlocker,
   onboardingSectionUnlocked, onboardingVideoComplete, parseYoutubePlaybackMessage, policyContentPath, unwrapPage, unwrapPolicies, youtubePlayerUrl,
@@ -291,5 +291,26 @@ describe('candidate onboarding contracts', () => {
       'provisional_degree',
     ]);
     expect(certificateTypeOptionsForQualification('other').length).toBe(10);
+
+    expect(isSchoolMarksheetOnlyQualification('10th')).toBe(true);
+    expect(isSchoolMarksheetOnlyQualification('12th')).toBe(true);
+    expect(isSchoolMarksheetOnlyQualification('Undergraduate')).toBe(false);
+    expect(onboardingEducationComplete(
+      {
+        data: [
+          {
+            qualification: '10th', course: 'Class X', institution: 'School', board_or_university: 'CBSE',
+            passing_year: 2019, qualification_status: 'completed', score_type: 'percentage', score_value: 88,
+            marksheet_document_id: 3, certificate_document_id: null,
+          },
+          {
+            qualification: '12th', course: 'Class XII', institution: 'School', board_or_university: 'CBSE',
+            passing_year: 2021, qualification_status: 'completed', score_type: 'percentage', score_value: 90,
+            marksheet_document_id: 3,
+          },
+        ],
+      },
+      [{ id: 3, document_type: 'education_marksheet', verification_status: 'pending' }],
+    )).toBe(true);
   });
 });

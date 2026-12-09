@@ -10,7 +10,7 @@ import {
   apiBlob, buildEducationRecordPayload, buildEmploymentClassification, buildEmploymentRecordPayload, buildOnboardingAddressPayload,
   calculateEmploymentDuration, certificateTypeOptionsForQualification, EDUCATION_QUALIFICATION_OPTIONS,
   educationDraftFromOption, educationDraftFromRecord, employerDraftFromRecord, formatEmploymentDurationSummary,
-  formatFriendlyDocumentLabel, loadCandidate, loadReviewDetails, loadReviewQueue, matchEducationOptionKey,
+  formatFriendlyDocumentLabel, isSchoolMarksheetOnlyQualification, loadCandidate, loadReviewDetails, loadReviewQueue, matchEducationOptionKey,
   onboardingAddressAndContactsComplete, onboardingDocumentsComplete, onboardingEducationComplete, onboardingEmploymentComplete,
   onboardingPersonalComplete, onboardingPoliciesComplete, onboardingSectionBlocker,
   onboardingSections, onboardingSectionUnlocked, onboardingVideoComplete, openDocument, parseYoutubePlaybackMessage, policyContentPath,
@@ -953,8 +953,9 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
                     : undefined;
                   const isCertification = slot.optionKey === 'professional_certification'
                     || draft.qualification.trim().toLowerCase().startsWith('professional certification');
+                  const isSchoolMarksheetOnly = !isCertification && isSchoolMarksheetOnlyQualification(draft.qualification, slot.optionKey);
                   const marksheetRequired = draft.qualification_status === 'completed' && !isCertification;
-                  const certRequired = draft.qualification_status === 'completed';
+                  const certRequired = draft.qualification_status === 'completed' && !isSchoolMarksheetOnly;
                   const scopedCertTypeOptions = certificateTypeOptionsForQualification(slot.optionKey, draft.qualification);
                   const docQualName = draft.qualification.trim() || optionMeta?.badge || 'education';
 
@@ -1007,7 +1008,7 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
                       <Field idPrefix={idPrefix} label="Specialization" value={draft.specialization} onChange={updateEduField('specialization')} maxLength={160} placeholder="Optional specialization or major" />
 
                       <div className="edu-docs-section">
-                        <div className="edu-doc-box">
+                        {!isSchoolMarksheetOnly && <div className="edu-doc-box">
                           <div className="edu-doc-box-head">
                             <strong>Certificate document{certRequired && <span className="required-star" aria-hidden="true"> *</span>}</strong>
                             {renderDocStatus(attachedCert, draft.certificate_document_id, certRequired ? 'Required for completed qualification' : 'Optional while pursuing/discontinued', 'Certificate')}
@@ -1050,7 +1051,7 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
                               />
                             )}
                           </div>
-                        </div>
+                        </div>}
 
                         {!isCertification && <div className="edu-doc-box">
                           <div className="edu-doc-box-head">

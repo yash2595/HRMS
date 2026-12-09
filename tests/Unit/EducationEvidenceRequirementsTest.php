@@ -13,6 +13,10 @@ class EducationEvidenceRequirementsTest extends TestCase
     {
         return [
             ['Bachelor Degree', 'completed', ['marksheet_document_id', 'certificate_document_id']],
+            ['10th', 'completed', ['marksheet_document_id']],
+            ['12th', 'completed', ['marksheet_document_id']],
+            ['Higher Secondary', 'completed', ['marksheet_document_id']],
+            ['10th', 'pursuing', []],
             ['Professional Certification', 'completed', ['certificate_document_id']],
             ['Professional Certification: Vendor Exam', 'completed', ['certificate_document_id']],
             ['Bachelor Degree', 'pursuing', []],

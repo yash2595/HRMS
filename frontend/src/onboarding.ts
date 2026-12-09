@@ -176,13 +176,19 @@ export function matchEducationOptionKey(qualification: string): string {
   }
   if (value.includes('diploma')) return 'diploma';
   if (/\biti\b/.test(value)) return 'iti';
-  if (value.includes('12th') || value.includes('xii') || value.includes('higher secondary') || value.includes('hsc')) {
+  if (value.includes('12th') || value === 'xii' || value.includes('class xii') || value.includes('higher secondary') || value.includes('senior secondary') || value.includes('hsc')) {
     return 'twelfth';
   }
   if (value.includes('10th') || value === 'x' || value.includes('class x') || value.includes('matric') || value.includes('ssc')) {
     return 'tenth';
   }
   return 'other';
+}
+
+export function isSchoolMarksheetOnlyQualification(qualification: string, optionKey = ''): boolean {
+  if (optionKey === 'tenth' || optionKey === 'twelfth') return true;
+  const matched = matchEducationOptionKey(qualification);
+  return matched === 'tenth' || matched === 'twelfth';
 }
 
 export function defaultCertificateTypeForQualification(qualification: string, fallbackKey = 'other'): string {
@@ -577,7 +583,9 @@ function educationRecordComplete(record: Record<string, unknown>, documents: Doc
     || qualification.startsWith('professional certification:')
     ? [['certificate_document_id', 'education_certificate']]
     : status === 'completed'
-      ? [['marksheet_document_id', 'education_marksheet'], ['certificate_document_id', 'education_certificate']]
+      ? (isSchoolMarksheetOnlyQualification(qualification)
+        ? [['marksheet_document_id', 'education_marksheet']]
+        : [['marksheet_document_id', 'education_marksheet'], ['certificate_document_id', 'education_certificate']])
       : [];
   return evidenceTypes.every(([field, type]) => {
     const documentId = Number(record[field]);
