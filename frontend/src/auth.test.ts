@@ -67,6 +67,28 @@ describe('browser login location capture', () => {
     await invalid;
     await expect(captureLoginLocation(undefined)).rejects.toMatchObject({ reason: 'unsupported' });
   });
+
+  it('falls back to standard-accuracy getCurrentPosition when high-accuracy watch is unavailable', async () => {
+    const clearWatch = vi.fn();
+    const getCurrentPosition = vi.fn((success: PositionCallback, _err?: PositionErrorCallback | null, options?: PositionOptions) => {
+      expect(options).toMatchObject({ enableHighAccuracy: false, maximumAge: 60_000, timeout: 20_000 });
+      success(position(120));
+    });
+    const geo: Geolocation = {
+      watchPosition(_success, error) {
+        error?.({
+          code: 2, PERMISSION_DENIED: 1, POSITION_UNAVAILABLE: 2, TIMEOUT: 3, message: 'unavailable',
+        } as GeolocationPositionError);
+        return 1;
+      },
+      getCurrentPosition,
+      clearWatch,
+    };
+
+    await expect(captureLoginLocation(geo)).resolves.toMatchObject({ accuracy_meters: 120 });
+    expect(getCurrentPosition).toHaveBeenCalledOnce();
+    expect(clearWatch).toHaveBeenCalledWith(1);
+  });
 });
 
 describe('location-aware sign-in flow', () => {

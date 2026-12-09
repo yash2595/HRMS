@@ -27,7 +27,7 @@ export function formatLocationCaptureError(error: unknown): string {
   return 'A valid location reading could not be obtained from this browser.';
 }
 
-type GeolocationSource = Pick<Geolocation, 'watchPosition' | 'clearWatch'>;
+type GeolocationSource = Pick<Geolocation, 'watchPosition' | 'clearWatch'> & Partial<Pick<Geolocation, 'getCurrentPosition'>>;
 
 export async function signInWithLocationFallback(
   identity: string,
@@ -54,17 +54,33 @@ export function captureLoginLocation(source?: GeolocationSource): Promise<LoginL
     let completed = false;
     let watchId: number | undefined;
     let clearWhenStarted = false;
+    let fallbackStarted = false;
     let best: LoginLocation | undefined;
     let lastFailure: LocationFailure | undefined;
     const finish = (result?: LoginLocation, failure?: LocationFailure) => {
       if (completed) return;
       completed = true;
       clearTimeout(timeoutId);
+      clearTimeout(fallbackTimerId);
       if (watchId === undefined) clearWhenStarted = true;
       else geolocation.clearWatch(watchId);
 
       if (result) resolve(result);
       else reject(new LocationCaptureError(failure ?? 'unavailable', best?.accuracy_meters));
+    };
+
+    const startFallback = () => {
+      if (completed || fallbackStarted || typeof geolocation.getCurrentPosition !== 'function') return;
+      fallbackStarted = true;
+      try {
+        geolocation.getCurrentPosition(onPosition, onError, {
+          enableHighAccuracy: false,
+          timeout: 20_000,
+          maximumAge: 60_000,
+        });
+      } catch {
+        // Ignore fallback failure; the primary watch or timeout handles final error reporting.
+      }
     };
 
     const onPosition = (position: GeolocationPosition) => {
@@ -87,12 +103,17 @@ export function captureLoginLocation(source?: GeolocationSource): Promise<LoginL
         : error.code === error.POSITION_UNAVAILABLE ? 'unavailable' : 'timeout';
       lastFailure = reason;
       if (reason === 'denied') finish(undefined, reason);
+      else startFallback();
     };
 
     const timeoutId = setTimeout(() => {
       if (best) finish(undefined, 'inaccurate');
       else finish(undefined, lastFailure ?? 'timeout');
     }, LOGIN_LOCATION_CAPTURE_TIMEOUT_MS);
+
+    const fallbackTimerId = setTimeout(() => {
+      if (!best) startFallback();
+    }, 12_000);
 
     try {
       watchId = geolocation.watchPosition(onPosition, onError, {
