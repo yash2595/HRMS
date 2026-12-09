@@ -60,10 +60,17 @@ class ProjectWorkController extends Controller
             'per_page' => ['sometimes', 'integer', 'min:1', 'max:100'],
         ]);
         $query = $this->visibleTasks($this->actor($request), $record, $access);
+        $today = \Carbon\CarbonImmutable::now((string) config('app.business_timezone', 'Asia/Kolkata'))->toDateString();
         if (isset($data['status'])) {
             $data['status'] === 'delayed'
-                ? $query->where('due_on', '<', now()->toDateString())
-                    ->whereNotIn('status', ['completed', 'on_hold', 'cancelled'])
+                ? $query->where(function (Builder $q) use ($today): void {
+                    $q->where('status', 'delayed')
+                        ->orWhere(function (Builder $sub) use ($today): void {
+                            $sub->whereNotNull('due_on')
+                                ->where('due_on', '<', $today)
+                                ->whereNotIn('status', ['completed', 'on_hold', 'cancelled']);
+                        });
+                })
                 : $query->where('status', $data['status']);
         }
         if (isset($data['priority'])) {
@@ -267,8 +274,9 @@ class ProjectWorkController extends Controller
     private function effectiveTask(object|array $task): array
     {
         $data = (array) $task;
+        $today = \Carbon\CarbonImmutable::now((string) config('app.business_timezone', 'Asia/Kolkata'))->toDateString();
         $data['effective_status'] = $data['due_on'] !== null
-            && $data['due_on'] < now()->toDateString()
+            && $data['due_on'] < $today
             && ! in_array($data['status'], ['completed', 'on_hold', 'cancelled'], true)
                 ? 'delayed' : $data['status'];
 

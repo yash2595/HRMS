@@ -401,6 +401,7 @@ export function EmployeeWorkspacePage({ item, user }: { item: PageItem; user: Cu
     {paths.length === 0 && <section className="glass-card"><p>No records are available for this section.</p></section>}
     {kind && <section className="glass-card"><RequestForm kind={kind} onDone={() => { void queries.refetch(); void client.invalidateQueries({ queryKey: ['workspace-dashboard'] }); }} /></section>}
     {item.path === '/tasks' && user.employee?.id && <TaskTimer employeeId={user.employee.id} onChanged={() => void queries.refetch()} />}
+    {(item.path === '/projects' || item.path === '/tasks') && <EmployeeProjectDashboardPanel onChanged={() => { void queries.refetch(); void client.invalidateQueries({ queryKey: ['workspace-dashboard'] }); }} />}
     {item.path === '/attendance' && <AttendanceCorrection onDone={() => void queries.refetch()} />}
     {item.path === '/attendance' && <AttendanceControls assignedOfficeId={user.employee?.office_id ?? null} assignedOfficeName={user.employee?.office ?? null} onChanged={() => void queries.refetch()} />}
     {item.path === '/work-summary' && <SessionSummaryEditor />}
@@ -422,6 +423,225 @@ async function pagedRecords(path: string): Promise<{ rows: unknown[]; truncated:
     items.push(...records(next.data));
   }
   return { rows: items, truncated: total > items.length };
+}
+
+function EmployeeProjectDashboardPanel({ onChanged }: { onChanged: () => void }) {
+  const queryClient = useQueryClient();
+  const [projectStatus, setProjectStatus] = useState<'active' | 'completed' | 'all'>('active');
+  const [taskStatus, setTaskStatus] = useState<string>('');
+  const [taskPriority, setTaskPriority] = useState<string>('');
+  const [taskSearch, setTaskSearch] = useState('');
+  const [sortBy, setSortBy] = useState<'due_on' | 'priority' | 'completion_percent'>('due_on');
+  const [taskPage, setTaskPage] = useState(1);
+  const [holdReasons, setHoldReasons] = useState<Record<number, string>>({});
+  const [progressDrafts, setProgressDrafts] = useState<Record<number, number>>({});
+  const [notice, setNotice] = useState('');
+
+  const queryParams = new URLSearchParams({
+    project_status: projectStatus,
+    task_page: String(taskPage),
+    task_per_page: '20',
+  });
+  if (taskStatus) queryParams.set('task_status', taskStatus);
+  if (taskPriority) queryParams.set('task_priority', taskPriority);
+  if (taskSearch.trim()) queryParams.set('task_search', taskSearch.trim());
+
+  const dash = useQuery({
+    queryKey: ['employee-project-dashboard-8-1', projectStatus, taskStatus, taskPriority, taskSearch.trim(), taskPage],
+    queryFn: () => api<{
+      data?: {
+        reporting_manager?: { id: number; name: string; designation?: string | null; official_email?: string | null } | null;
+        summary?: { total_projects: number; total_tasks: number; pending_count: number; overdue_count: number; completed_count: number };
+        projects?: Array<{
+          project_id: number; project_code?: string; name: string; client_or_partner?: string | null;
+          status: string; starts_on?: string | null; ends_on?: string | null; completion_percent: number;
+          responsibilities?: string | null; project_role?: string | null;
+          project_manager?: { id: number; name: string; designation?: string | null; official_email?: string | null } | null;
+        }>;
+        pending_tasks?: Array<{
+          id: number; project_id: number; title: string; description?: string | null;
+          priority: string; status: string; effective_status: string;
+          due_on?: string | null; deadline_flag?: string | null; completion_percent: number;
+          assigned_at_utc?: string | null;
+        }>;
+        deliverables?: Array<{ id: number; project_id: number; title: string; description?: string | null; due_on?: string | null; status: string }>;
+      };
+      meta?: { tasks_meta?: { current_page: number; per_page: number; total: number } };
+    }>(`/api/v1/project-dashboard/employee?${queryParams.toString()}`),
+    refetchInterval: 45_000,
+    refetchIntervalInBackground: false,
+  });
+
+  const changeStatus = useMutation({
+    mutationFn: ({ projectId, taskId, status, reason }: { projectId: number; taskId: number; status: string; reason?: string }) =>
+      api(`/api/v1/projects/${projectId}/tasks/${taskId}/status`, {
+        method: 'POST',
+        body: JSON.stringify({ status, ...(reason ? { reason } : {}) }),
+      }),
+    onSuccess: () => {
+      setNotice('Task status updated.');
+      void queryClient.invalidateQueries({ queryKey: ['employee-project-dashboard-8-1'] });
+      onChanged();
+    },
+    onError: (err) => setNotice(err instanceof ApiError ? err.message : 'Status update failed.'),
+  });
+
+  const updateProgress = useMutation({
+    mutationFn: ({ projectId, taskId, completion_percent }: { projectId: number; taskId: number; completion_percent: number }) =>
+      api(`/api/v1/projects/${projectId}/tasks/${taskId}/progress`, {
+        method: 'PATCH',
+        body: JSON.stringify({ completion_percent }),
+      }),
+    onSuccess: () => {
+      setNotice('Task completion percentage updated.');
+      void queryClient.invalidateQueries({ queryKey: ['employee-project-dashboard-8-1'] });
+      onChanged();
+    },
+    onError: (err) => setNotice(err instanceof ApiError ? err.message : 'Progress update failed.'),
+  });
+
+  const d = dash.data?.data;
+  const summary = d?.summary;
+  const projects = d?.projects ?? [];
+  const deliverables = d?.deliverables ?? [];
+  const projectMap = new Map(projects.map((p) => [p.project_id, p.name]));
+  const rawTasks = d?.pending_tasks ?? [];
+  const priorityOrder: Record<string, number> = { urgent: 0, high: 1, normal: 2, low: 3 };
+  const tasks = [...rawTasks].sort((a, b) => {
+    if (sortBy === 'priority') return (priorityOrder[a.priority] ?? 9) - (priorityOrder[b.priority] ?? 9);
+    if (sortBy === 'completion_percent') return b.completion_percent - a.completion_percent;
+    return String(a.due_on ?? '9999-12-31').localeCompare(String(b.due_on ?? '9999-12-31'));
+  });
+  const tasksMeta = dash.data?.meta?.tasks_meta;
+  const totalTaskPages = tasksMeta ? Math.max(1, Math.ceil(tasksMeta.total / Math.max(1, tasksMeta.per_page))) : 1;
+
+  return (
+    <section className="glass-card" style={{ display: 'grid', gap: 16 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+        <div>
+          <h2>Employee Project Dashboard</h2>
+          <p className="status">
+            Reporting Manager:{' '}
+            <strong>{d?.reporting_manager ? `${d.reporting_manager.name}${d.reporting_manager.designation ? ` (${d.reporting_manager.designation})` : ''}` : 'Not assigned'}</strong>
+          </p>
+        </div>
+        <button type="button" className="secondary-button" onClick={() => void dash.refetch()}>Refresh</button>
+      </div>
+
+      {dash.isPending && <p role="status">Loading project dashboard…</p>}
+      {dash.isError && <div role="alert" className="status error">Unable to load project dashboard. <button type="button" className="secondary-button" onClick={() => void dash.refetch()}>Retry</button></div>}
+
+      {summary && (
+        <dl className="dashboard-metrics">
+          <div className="dashboard-metric"><dt>Assigned projects</dt><dd>{summary.total_projects}</dd></div>
+          <div className="dashboard-metric"><dt>Total tasks</dt><dd>{summary.total_tasks}</dd></div>
+          <div className="dashboard-metric"><dt>Pending work</dt><dd>{summary.pending_count}</dd></div>
+          <div className="dashboard-metric"><dt>Overdue</dt><dd>{summary.overdue_count}</dd></div>
+          <div className="dashboard-metric"><dt>Completed</dt><dd>{summary.completed_count}</dd></div>
+        </dl>
+      )}
+
+      <div className="role-form">
+        <label>Projects<select value={projectStatus} onChange={(e) => setProjectStatus(e.target.value as 'active' | 'completed' | 'all')}><option value="active">Active</option><option value="completed">Completed</option><option value="all">All</option></select></label>
+        <label>Task status<select value={taskStatus} onChange={(e) => { setTaskStatus(e.target.value); setTaskPage(1); }}><option value="">All pending (excl. Completed)</option><option value="not_started">Not Started</option><option value="in_progress">In Progress</option><option value="pending_review">Pending Review</option><option value="completed">Completed</option><option value="on_hold">On Hold</option><option value="delayed">Delayed</option></select></label>
+        <label>Priority<select value={taskPriority} onChange={(e) => { setTaskPriority(e.target.value); setTaskPage(1); }}><option value="">All priorities</option><option value="urgent">Urgent</option><option value="high">High</option><option value="normal">Normal</option><option value="low">Low</option></select></label>
+        <label>Sort tasks<select value={sortBy} onChange={(e) => setSortBy(e.target.value as 'due_on' | 'priority' | 'completion_percent')}><option value="due_on">Deadline</option><option value="priority">Priority</option><option value="completion_percent">Completion %</option></select></label>
+        <label>Search tasks<input type="search" placeholder="Filter by title…" value={taskSearch} onChange={(e) => { setTaskSearch(e.target.value); setTaskPage(1); }} /></label>
+      </div>
+
+      <h3>Assigned Projects</h3>
+      {projects.length === 0 ? <p className="status">No projects match this filter.</p> : (
+        <div className="role-panel-grid">
+          {projects.map((proj) => (
+            <article key={proj.project_id} className="glass-card" style={{ padding: 14 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center' }}>
+                <strong>{proj.project_code ? `${proj.project_code} · ` : ''}{proj.name}</strong>
+                <span>{formatEnumText(proj.status)}</span>
+              </div>
+              {proj.client_or_partner && <small>Client: {proj.client_or_partner}</small>}
+              <p style={{ margin: '6px 0' }}>
+                <strong>PM:</strong> {proj.project_manager ? `${proj.project_manager.name}${proj.project_manager.official_email ? ` (${proj.project_manager.official_email})` : ''}` : 'Not assigned'}
+              </p>
+              <p style={{ margin: '6px 0' }}><strong>Responsibilities:</strong> {proj.responsibilities || proj.project_role || 'Team Member'}</p>
+              <p style={{ margin: '6px 0' }}><strong>Timeline:</strong> {proj.starts_on ? formatDateOnly(proj.starts_on) : '—'} – {proj.ends_on ? formatDateOnly(proj.ends_on) : '—'}</p>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <progress max={100} value={proj.completion_percent} style={{ flex: 1 }} />
+                <span>{proj.completion_percent}%</span>
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+
+      <h3>Deliverables</h3>
+      {deliverables.length === 0 ? <p className="status">No deliverables configured for your assigned projects.</p> : (
+        <div className="employee-table-wrap"><table><thead><tr><th>Deliverable</th><th>Project</th><th>Due date</th><th>Status</th></tr></thead><tbody>
+          {deliverables.map((del) => (
+            <tr key={del.id}><td>{del.title}</td><td>{projectMap.get(del.project_id) ?? `Project ${del.project_id}`}</td><td>{del.due_on ? formatDateOnly(del.due_on) : '—'}</td><td>{formatEnumText(del.status)}</td></tr>
+          ))}
+        </tbody></table></div>
+      )}
+
+      <h3>Tasks &amp; Pending Work</h3>
+      {tasks.length === 0 ? <p className="status">No tasks match your current filters.</p> : (
+        <div style={{ display: 'grid', gap: 10 }}>
+          {tasks.map((task) => {
+            const draftPct = progressDrafts[task.id] ?? task.completion_percent;
+            const isOverdue = task.deadline_flag === 'overdue' || task.effective_status === 'delayed';
+            return (
+              <article key={task.id} className="glass-card" style={{ padding: 14, borderColor: isOverdue ? '#c0392b' : undefined }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                  <div>
+                    <strong>{task.title}</strong> · <small>{projectMap.get(task.project_id) ?? `Project ${task.project_id}`}</small>
+                    {task.description && <p style={{ margin: '4px 0' }}>{task.description}</p>}
+                  </div>
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                    <span>Priority: <strong>{formatEnumText(task.priority)}</strong></span>
+                    <span>Status: <strong>{formatEnumText(task.effective_status)}</strong></span>
+                    {task.due_on && <span>Due: <strong>{formatDateOnly(task.due_on)}</strong>{task.deadline_flag && task.deadline_flag !== 'on_track' ? ` (${formatEnumText(task.deadline_flag)})` : ''}</span>}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 8, flexWrap: 'wrap' }}>
+                  <progress max={100} value={task.completion_percent} style={{ flex: 1, minWidth: 120 }} />
+                  <span>{task.completion_percent}%</span>
+                  {['not_started', 'in_progress', 'pending_review'].includes(task.status) && (
+                    <>
+                      <input type="number" min={0} max={99} aria-label={`Progress for ${task.title}`} value={draftPct} onChange={(e) => setProgressDrafts((c) => ({ ...c, [task.id]: Number(e.target.value) }))} style={{ width: 72 }} />
+                      <button type="button" className="secondary-button" disabled={updateProgress.isPending} onClick={() => updateProgress.mutate({ projectId: task.project_id, taskId: task.id, completion_percent: Math.max(0, Math.min(99, draftPct)) })}>Update %</button>
+                    </>
+                  )}
+                </div>
+                {task.status !== 'completed' && (
+                  <div className="employee-actions" style={{ marginTop: 8, flexWrap: 'wrap' }}>
+                    {['not_started', 'on_hold', 'delayed'].includes(task.status) && (
+                      <button type="button" className="secondary-button" disabled={changeStatus.isPending} onClick={() => changeStatus.mutate({ projectId: task.project_id, taskId: task.id, status: 'in_progress' })}>Start / Resume</button>
+                    )}
+                    {['in_progress', 'delayed'].includes(task.status) && (
+                      <button type="button" className="primary-button" disabled={changeStatus.isPending} onClick={() => changeStatus.mutate({ projectId: task.project_id, taskId: task.id, status: 'pending_review' })}>Submit for review</button>
+                    )}
+                    {task.status !== 'on_hold' && (
+                      <>
+                        <input placeholder="Hold reason (required)" value={holdReasons[task.id] ?? ''} onChange={(e) => setHoldReasons((c) => ({ ...c, [task.id]: e.target.value }))} />
+                        <button type="button" className="secondary-button" disabled={changeStatus.isPending || !(holdReasons[task.id]?.trim())} onClick={() => changeStatus.mutate({ projectId: task.project_id, taskId: task.id, status: 'on_hold', reason: holdReasons[task.id]?.trim() })}>Put on hold</button>
+                      </>
+                    )}
+                  </div>
+                )}
+              </article>
+            );
+          })}
+          {totalTaskPages > 1 && (
+            <div className="employee-actions">
+              <button type="button" className="secondary-button" disabled={taskPage <= 1} onClick={() => setTaskPage((p) => Math.max(1, p - 1))}>Previous</button>
+              <span>Page {taskPage} of {totalTaskPages}</span>
+              <button type="button" className="secondary-button" disabled={taskPage >= totalTaskPages} onClick={() => setTaskPage((p) => p + 1)}>Next</button>
+            </div>
+          )}
+        </div>
+      )}
+      {notice && <p role={changeStatus.isError || updateProgress.isError ? 'alert' : 'status'} className={changeStatus.isError || updateProgress.isError ? 'status error' : 'status'}>{notice}</p>}
+    </section>
+  );
 }
 
 function TaskTimer({ employeeId, onChanged }: { employeeId: number; onChanged: () => void }) {

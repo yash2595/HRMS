@@ -681,9 +681,9 @@ Route::prefix('v1')
         Route::get('/organization/chart', [OrganizationStructureController::class, 'organizationChart'])
             ->name('api.v1.organization.chart');
 
-        Route::get('/projects', [ProjectCatalogController::class, 'index'])->name('api.v1.projects.index');
+        Route::get('/projects', [ProjectCatalogController::class, 'index'])->middleware('throttle:60,1')->name('api.v1.projects.index');
         Route::post('/projects', [ProjectCatalogController::class, 'store'])->middleware('throttle:20,1')->name('api.v1.projects.store');
-        Route::get('/projects/{project}', [ProjectCatalogController::class, 'show'])->whereNumber('project')->name('api.v1.projects.show');
+        Route::get('/projects/{project}', [ProjectCatalogController::class, 'show'])->whereNumber('project')->middleware('throttle:60,1')->name('api.v1.projects.show');
         Route::patch('/projects/{project}', [ProjectCatalogController::class, 'update'])->whereNumber('project')
             ->middleware('throttle:30,1')->name('api.v1.projects.update');
         Route::post('/projects/{project}/status', [ProjectCatalogController::class, 'transition'])->whereNumber('project')
@@ -709,7 +709,7 @@ Route::prefix('v1')
         Route::post('/projects/{project}/milestones/{milestone}/status', [ProjectWorkController::class, 'milestoneStatus'])
             ->whereNumber(['project', 'milestone'])->middleware('throttle:20,1')->name('api.v1.projects.milestones.status');
         Route::get('/projects/{project}/tasks', [ProjectWorkController::class, 'tasks'])->whereNumber('project')
-            ->name('api.v1.projects.tasks.index');
+            ->middleware('throttle:60,1')->name('api.v1.projects.tasks.index');
         Route::post('/projects/{project}/tasks', [ProjectWorkController::class, 'addTask'])->whereNumber('project')
             ->middleware('throttle:30,1')->name('api.v1.projects.tasks.store');
         Route::patch('/projects/{project}/tasks/{task}', [ProjectWorkController::class, 'updateTask'])
@@ -738,7 +738,7 @@ Route::prefix('v1')
             ->whereNumber(['project', 'task', 'attachment'])->middleware('throttle:30,1')
             ->name('api.v1.projects.tasks.attachments.download');
         Route::get('/project-dashboard/employee', [ProjectDashboardController::class, 'employee'])
-            ->name('api.v1.project-dashboard.employee');
+            ->middleware('throttle:60,1')->name('api.v1.project-dashboard.employee');
         Route::get('/project-dashboard/team', [ProjectDashboardController::class, 'team'])
             ->name('api.v1.project-dashboard.team');
 

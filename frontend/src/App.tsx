@@ -100,6 +100,7 @@ const navigation: Record<Role, NavItem[]> = {
   Employee: [
     { label: 'Dashboard', path: '/', icon: 'home', group: 'Dashboard' },
     { label: 'Attendance', path: '/attendance', icon: 'cal', group: 'Dashboard' },
+    { label: 'Projects', path: '/projects', icon: 'layers', group: 'Dashboard' },
     { label: 'Tasks', path: '/tasks', icon: 'task', group: 'Dashboard' },
     { label: 'Meetings', path: '/meetings', icon: 'vid', group: 'Work & Time' },
     { label: 'Leave', path: '/leave', icon: 'plane', group: 'Work & Time' },
