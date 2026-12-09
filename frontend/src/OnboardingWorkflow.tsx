@@ -179,7 +179,6 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
   const [employerDrafts, setEmployerDrafts] = useState<Record<string, EmployerDraft>>({});
   const [employerSalaryMonth, setEmployerSalaryMonth] = useState<Record<number, string>>({});
   const [employerOtherDocType, setEmployerOtherDocType] = useState<Record<number, string>>({});
-  const [latestEmployerId, setLatestEmployerId] = useState('');
   const [documentType, setDocumentType] = useState('identity'); const [employmentHistoryId, setEmploymentHistoryId] = useState(''); const [evidencePeriod, setEvidencePeriod] = useState(''); const [docUploadError, setDocUploadError] = useState('');
   const [contact, setContact] = useState<RecordValue>({ contact_name: '', relationship: '', phone_number: '', alternate_phone_number: '', is_primary: 'false' });
   const [policyAckState, setPolicyAckState] = useState<{ key: string; checked: boolean }>({ key: '', checked: false });
@@ -304,6 +303,37 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
       setNotice(label);
     } catch (failure) { setError(errorText(failure)); }
     finally { setBusy(false); }
+  }
+
+  async function syncLatestEmployerConfirmation(expectedCount?: number) {
+    const targetCount = expectedCount ?? Number(snapshot.classification.previous_employer_count ?? 0);
+    if (!Number.isInteger(targetCount) || targetCount < 1) return;
+    const employmentPayload = await api<{
+      data?: {
+        records?: Array<Record<string, unknown>>;
+        experience?: {
+          is_complete?: boolean;
+          snapshot_hash?: string;
+          latest_employer_candidates?: number[];
+          confirmation?: { status?: string };
+        };
+      };
+    }>('/api/v1/onboarding/employment-history');
+    const savedRows = Array.isArray(employmentPayload.data?.records) ? employmentPayload.data.records : [];
+    const exp = employmentPayload.data?.experience;
+    const candidatesList = Array.isArray(exp?.latest_employer_candidates) ? exp.latest_employer_candidates : [];
+    if (
+      savedRows.length === targetCount
+      && exp?.is_complete
+      && exp.snapshot_hash
+      && candidatesList.length > 0
+      && exp.confirmation?.status !== 'current'
+    ) {
+      await saveJson('/api/v1/onboarding/employment-history/latest-employer', 'PUT', {
+        record_id: Number(candidatesList[candidatesList.length - 1]),
+        snapshot_hash: exp.snapshot_hash,
+      });
+    }
   }
 
   function field(setter: (value: RecordValue) => void, state: RecordValue, key: string) {
@@ -1171,15 +1201,6 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
         && String(snapshot.classification.declared_experience_years ?? '') === String(classification.declared_experience_years ?? '')
         && String(snapshot.classification.declared_experience_months ?? '') === String(classification.declared_experience_months ?? '')
         && String(snapshot.classification.previous_employer_count ?? '') === String(classification.previous_employer_count ?? '');
-      const candidates = experience && Array.isArray(experience.latest_employer_candidates)
-        ? (experience.latest_employer_candidates as number[])
-        : [];
-      const confirmation = experience && experience.confirmation && typeof experience.confirmation === 'object'
-        ? (experience.confirmation as Record<string, unknown>)
-        : null;
-      const selectedLatestId = latestEmployerId
-        || (confirmation?.latest_employment_history_id ? String(confirmation.latest_employment_history_id) : '')
-        || (candidates.length === 1 ? String(candidates[0]) : '');
       const otherEmploymentDocOptions: Array<[string, string]> = [
         'employment_alternative_proof',
         'employment_combined_letter',
@@ -1201,14 +1222,17 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
       ].map((type) => [type, formatEnumText(type)]);
 
       const saveOrganisationSlot = async (slotKey: string, existingId: number | null, draft: EmployerDraft) => {
+        let targetEmployerCount = Number(snapshot.classification.previous_employer_count ?? 0);
         if (!classificationMatchesSaved || snapshot.classification.employment_category !== 'experienced') {
           const classificationPayload = buildEmploymentClassification(classification);
           await saveJson('/api/v1/onboarding/employment-classification', 'PATCH', classificationPayload);
+          targetEmployerCount = classificationPayload.previous_employer_count ?? targetEmployerCount;
           setClassificationDraft(null);
         }
         const path = existingId ? `/api/v1/onboarding/employment-history/${existingId}` : '/api/v1/onboarding/employment-history';
         const method = existingId ? 'PATCH' : 'POST';
         await saveJson(path, method, buildEmploymentRecordPayload(draft, Boolean(existingId)));
+        await syncLatestEmployerConfirmation(targetEmployerCount);
         setEmployerDrafts((current) => {
           const next = { ...current };
           delete next[slotKey];
@@ -1218,7 +1242,16 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
 
       return <><Panel title="Employment classification">
         <p>Select Fresher or Experienced. Experienced candidates must enter total experience and the number of previous organisations to generate each organisation form.</p>
-        <form className="onboarding-form" onSubmit={(event) => { event.preventDefault(); void perform('Employment classification saved.', () => saveJson('/api/v1/onboarding/employment-classification', 'PATCH', buildEmploymentClassification(classification)), true, () => setClassificationDraft(null)); }}>
+        <form className="onboarding-form" onSubmit={(event) => {
+          event.preventDefault();
+          const payload = buildEmploymentClassification(classification);
+          void perform('Employment classification saved.', async () => {
+            await saveJson('/api/v1/onboarding/employment-classification', 'PATCH', payload);
+            if (payload.employment_category === 'experienced') {
+              await syncLatestEmployerConfirmation(payload.previous_employer_count);
+            }
+          }, true, () => setClassificationDraft(null));
+        }}>
           <SelectField label="Employment category" value={classification.employment_category ?? ''} onChange={(value) => setClassification({ employment_category: value, declared_experience_years: value === 'experienced' ? (classification.declared_experience_years || '0') : '', declared_experience_months: value === 'experienced' ? (classification.declared_experience_months || '0') : '', previous_employer_count: value === 'experienced' ? (classification.previous_employer_count || '1') : '' })} required options={[["fresher", "Fresher"], ["experienced", "Experienced"]]} />
           {classification.employment_category === 'experienced' && <>
             <Field label="Total years of experience" type="number" min="0" max="100" value={classification.declared_experience_years ?? ''} onChange={field(setClassification, classification, 'declared_experience_years')} required />
@@ -1320,6 +1353,7 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
                   <button className="primary-button" disabled={busy || submitted}>{busy && savingSlotKey === `emp:${slotKey}` ? 'Saving…' : existing ? `Update organisation ${index + 1}` : `Save organisation ${index + 1}`}</button>
                   {existingId && <button type="button" className="text-button" disabled={busy || submitted} onClick={() => void perform(`Organisation ${index + 1} removed.`, async () => {
                     await saveJson(`/api/v1/onboarding/employment-history/${existingId}`, 'DELETE');
+                    await syncLatestEmployerConfirmation(declaredCount || Number(snapshot.classification.previous_employer_count ?? 0));
                     setEmployerDrafts((current) => {
                       const next = { ...current };
                       delete next[slotKey];
@@ -1386,17 +1420,6 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
             </article>;
           })}
         </div>
-        {Boolean(experience) && <div className="onboarding-divider"><strong>Validated experience status</strong>
-          <p>{String(experience?.is_complete ? 'Timeline validated' : 'Complete all organisation dates and resolve any overlaps before confirming your latest employer.')}</p>
-          {candidates.length > 0 && <SelectField label="Latest employer, based on last working date" value={selectedLatestId} onChange={setLatestEmployerId}
-            options={candidates.map((id) => {
-              const row = records.find((record) => Number(record.id) === id);
-              return [String(id), `${String(row?.company_name ?? `Employer ${id}`)} · ${String(row?.left_on ?? 'current')}`];
-            })} />}
-          <button type="button" className="primary-button" disabled={busy || submitted || !selectedLatestId || !experience?.snapshot_hash}
-            onClick={() => void perform('Latest employer confirmation saved.', () => saveJson('/api/v1/onboarding/employment-history/latest-employer', 'PUT', {
-              record_id: Number(selectedLatestId), snapshot_hash: experience?.snapshot_hash,
-            }))}>Confirm selected latest employer</button></div>}
       </Panel>}</>;
     }
 
@@ -1462,7 +1485,12 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
       <ul className="onboarding-checklist">{onboardingSections.slice(0, 8).map((label, index) => <li key={label}><button className="text-button" disabled={!onboardingSectionUnlocked(index, passwordConfirmed, snapshot)} onClick={() => { setError(''); setNotice(''); setSection(index); }}>{label}</button></li>)}</ul>
       {snapshot.status.stage === 'profile_pending' && <button className="primary-button" disabled={busy} onClick={() => void perform('Profile stage submitted. Required policy/orientation steps are still server checked.', () => saveJson('/api/v1/onboarding/profile-submit', 'POST', {}))}>Save profile and continue</button>}
       {snapshot.status.stage === 'rejected' && <p className="form-error">This submission was rejected. Contact HR for an authorized next step; this screen cannot reopen it.</p>}
-      {snapshot.status.stage === 'ready_for_review' && <button className="primary-button" disabled={busy} onClick={() => void perform('Onboarding submitted for HR review. Dashboard access remains restricted.', () => saveJson('/api/v1/onboarding/submit', 'POST', {}))}>Submit onboarding to HR</button>}
+      {snapshot.status.stage === 'ready_for_review' && <button className="primary-button" disabled={busy} onClick={() => void perform('Onboarding submitted for HR review. Dashboard access remains restricted.', async () => {
+        if (snapshot.classification.employment_category === 'experienced') {
+          await syncLatestEmployerConfirmation();
+        }
+        await saveJson('/api/v1/onboarding/submit', 'POST', {});
+      })}>Submit onboarding to HR</button>}
       {snapshot.status.stage === 'hr_review' && <p className="status">Your onboarding is under review. Regular employee workspace access remains server-restricted.</p>}
       {snapshot.status.stage === 'approved' && <p className="success-notice">HR approved onboarding. The backend still enforces joining-date and account eligibility before employee workspace access.</p>}
     </Panel><Panel title="Important"><p>Information is saved to the authenticated backend, not browser local storage. Signing out remains available even with incomplete onboarding.</p></Panel></>;

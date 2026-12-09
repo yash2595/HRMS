@@ -642,12 +642,11 @@ export function onboardingEmploymentComplete(
   const employers = Number(classification.previous_employer_count);
   const records = Array.isArray(employment.records) ? employment.records.filter(isRecord) : [];
   const experience = isRecord(employment.experience) ? employment.experience : {};
-  const confirmation = isRecord(experience.confirmation) ? experience.confirmation : {};
   return Number.isInteger(years) && years >= 0 && years <= 100
     && Number.isInteger(months) && months >= 0 && months <= 11 && (years > 0 || months > 0)
     && Number.isInteger(employers) && employers > 0 && records.length === employers
     && records.every((record) => REQUIRED_EMPLOYER_FIELDS.every((field) => hasValue(record[field])))
-    && experience.is_complete === true && confirmation.status === 'current';
+    && experience.is_complete === true;
 }
 
 export function onboardingDocumentsComplete(_personal: Record<string, unknown>, _documents: DocumentItem[]): boolean {

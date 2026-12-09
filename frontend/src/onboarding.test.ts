@@ -186,7 +186,7 @@ describe('candidate onboarding contracts', () => {
     };
     expect(onboardingEmploymentComplete(
       { employment_category: 'experienced', declared_experience_years: 1, declared_experience_months: 0, previous_employer_count: 1 },
-      { records: [completeEmployer], experience: { is_complete: true, confirmation: { status: 'current' } } },
+      { records: [completeEmployer], experience: { is_complete: true, confirmation: { status: 'missing' } } },
     )).toBe(true);
     expect(onboardingEmploymentComplete(
       { employment_category: 'experienced', declared_experience_years: 1, declared_experience_months: 0, previous_employer_count: 1 },
