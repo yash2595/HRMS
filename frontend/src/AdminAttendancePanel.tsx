@@ -175,13 +175,13 @@ export function AdminAttendancePanel() {
   };
 
   return (
-    <section className="glass-card" style={{ marginBottom: 20 }}>
-      <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 12, marginBottom: 14 }}>
+    <section className="glass-card admin-attendance-panel">
+      <div className="admin-attendance-header">
         <div>
           <h2 style={{ margin: 0 }}>Organization Attendance Visibility</h2>
-          <p className="status" style={{ margin: '4px 0 0' }}>Org-wide attendance, 3-source reconciliation, desktop enforcement, exceptions, and employee profiles.</p>
+          <p className="admin-attendance-description">Org-wide attendance, 3-source reconciliation, desktop enforcement, exceptions, and employee profiles.</p>
         </div>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+        <nav className="admin-attendance-tabs" aria-label="Attendance sections">
           {([
             ['records', 'Org Attendance'],
             ['reconciliation', '3-Source Reconciliation'],
@@ -200,11 +200,11 @@ export function AdminAttendancePanel() {
               {label}
             </button>
           ))}
-        </div>
+        </nav>
       </div>
 
       {/* Shared filter bar */}
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'end', marginBottom: 14 }}>
+      <div className="admin-attendance-filters">
         <label>From <input type="date" value={from} onChange={(e) => { setFrom(e.target.value); setPage(1); }} /></label>
         <label>To <input type="date" value={to} onChange={(e) => { setTo(e.target.value); setPage(1); }} /></label>
         {tab === 'records' && (
@@ -234,7 +234,7 @@ export function AdminAttendancePanel() {
             </label>
           </>
         )}
-        <label>Search <input type="search" placeholder="Name or EMP ID" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} /></label>
+        <label className="admin-attendance-search">Search <input type="search" placeholder="Name or EMP ID" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} /></label>
         {tab === 'records' && (
           <button type="button" className="secondary-button" onClick={() => void downloadCsv(`/api/v1/attendance/admin/records?${buildFilterQuery({ format: 'csv' })}`, `attendance-${from}-to-${to}.csv`)}>
             Export CSV
@@ -250,14 +250,14 @@ export function AdminAttendancePanel() {
           {recordsQuery.data && (
             <>
               {recordsQuery.data.summary && (
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, marginBottom: 12 }}>
+                <div className="admin-attendance-summary">
                   {Object.entries(recordsQuery.data.summary).map(([k, v]) => (
                     <span key={k} className="pill">{k.replace('_', ' ')}: <strong>{v}</strong></span>
                   ))}
                 </div>
               )}
-              <div style={{ overflowX: 'auto' }}>
-                <table className="data-table">
+              <div className="admin-attendance-table-wrap">
+                <table className="admin-attendance-table">
                   <thead>
                     <tr>
                       <th>Date</th><th>Employee</th><th>Dept</th><th>Status</th><th>Mode</th><th>In (IST)</th><th>Out (IST)</th><th>Worked</th><th>Break</th><th>Profile</th>
@@ -284,7 +284,7 @@ export function AdminAttendancePanel() {
                 </table>
               </div>
               {recordsQuery.data.meta && (
-                <div style={{ display: 'flex', gap: 10, alignItems: 'center', marginTop: 10 }}>
+                <div className="admin-attendance-pagination">
                   <button type="button" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>Previous</button>
                   <span>Page {recordsQuery.data.meta.current_page} of {recordsQuery.data.meta.last_page} ({recordsQuery.data.meta.total} rows)</span>
                   <button type="button" disabled={page >= recordsQuery.data.meta.last_page} onClick={() => setPage((p) => p + 1)}>Next</button>
@@ -300,8 +300,8 @@ export function AdminAttendancePanel() {
           {reconciliationQuery.isError && <p className="status error">Failed to load reconciliation view. <button type="button" onClick={() => void reconciliationQuery.refetch()}>Retry</button></p>}
           {reconciliationQuery.isPending && <p className="status">Loading 3-source reconciliation...</p>}
           {reconciliationQuery.data && (
-            <div style={{ overflowX: 'auto' }}>
-              <table className="data-table">
+            <div className="admin-attendance-table-wrap">
+              <table className="admin-attendance-table">
                 <thead>
                   <tr><th>Date</th><th>Employee</th><th>Biometric</th><th>System Login</th><th>TCR</th><th>System Status</th><th>HR Final Status</th><th>Alerts (Open / Resolved)</th></tr>
                 </thead>
@@ -330,8 +330,8 @@ export function AdminAttendancePanel() {
           {loginLogoutQuery.isError && <p className="status error">Failed to load login/logout sessions. <button type="button" onClick={() => void loginLogoutQuery.refetch()}>Retry</button></p>}
           {loginLogoutQuery.isPending && <p className="status">Loading sessions...</p>}
           {loginLogoutQuery.data && (
-            <div style={{ overflowX: 'auto' }}>
-              <table className="data-table">
+            <div className="admin-attendance-table-wrap">
+              <table className="admin-attendance-table">
                 <thead>
                   <tr><th>Date</th><th>Employee</th><th>Check-in (IST)</th><th>Check-out (IST)</th><th>Source</th><th>Work Mode</th><th>Activity Mode</th><th>Break</th><th>Workday Timer</th><th>Flags</th></tr>
                 </thead>
@@ -408,29 +408,31 @@ export function AdminAttendancePanel() {
         <div>
           {overridesQuery.isError && <p className="status error">Failed to load override history.</p>}
           {overridesQuery.data && (
-            <table className="data-table">
-              <thead><tr><th>When</th><th>Actor</th><th>Action</th><th>Entity</th><th>Details</th></tr></thead>
-              <tbody>
-                {overridesQuery.data.data.length === 0 ? (
-                  <tr><td colSpan={5}>No override records found.</td></tr>
-                ) : overridesQuery.data.data.map((o) => (
-                  <tr key={String(o.id)}>
-                    <td>{String(o.created_at ?? '-')}</td>
-                    <td>{String(o.actor_name ?? o.actor_user_id ?? '-')}</td>
-                    <td>{String(o.action)}</td>
-                    <td>{String(o.entity_type)} #{String(o.entity_id ?? '')}</td>
-                    <td>{JSON.stringify(o.after_state ?? {})}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <div className="admin-attendance-table-wrap">
+              <table className="admin-attendance-table">
+                <thead><tr><th>When</th><th>Actor</th><th>Action</th><th>Entity</th><th>Details</th></tr></thead>
+                <tbody>
+                  {overridesQuery.data.data.length === 0 ? (
+                    <tr><td colSpan={5}>No override records found.</td></tr>
+                  ) : overridesQuery.data.data.map((o) => (
+                    <tr key={String(o.id)}>
+                      <td>{String(o.created_at ?? '-')}</td>
+                      <td>{String(o.actor_name ?? o.actor_user_id ?? '-')}</td>
+                      <td>{String(o.action)}</td>
+                      <td>{String(o.entity_type)} #{String(o.entity_id ?? '')}</td>
+                      <td>{JSON.stringify(o.after_state ?? {})}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
         </div>
       )}
 
       {tab === 'profile' && (
         <div>
-          <div style={{ display: 'flex', gap: 10, marginBottom: 12 }}>
+          <div className="admin-attendance-profile-filters">
             <label>Employee ID <input type="number" min={1} value={selectedEmployeeId || ''} onChange={(e) => setSelectedEmployeeId(Number(e.target.value))} /></label>
             <label>Month <input type="number" min={1} max={12} value={profileMonth} onChange={(e) => setProfileMonth(Number(e.target.value))} /></label>
             <label>Year <input type="number" min={2020} max={2100} value={profileYear} onChange={(e) => setProfileYear(Number(e.target.value))} /></label>
@@ -438,7 +440,7 @@ export function AdminAttendancePanel() {
           {selectedEmployeeId <= 0 ? <p className="status">Select an employee from Org Attendance or enter an Employee ID.</p> : profileQuery.data && (
             <div>
               <h3>{profileQuery.data.data.employee.full_name} ({profileQuery.data.data.employee.employee_number})</h3>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, marginBottom: 12 }}>
+              <div className="admin-attendance-summary">
                 {Object.entries(profileQuery.data.data.totals).map(([k, v]) => (
                   <span key={k} className="pill">{k.replace('_', ' ')}: <strong>{v}</strong></span>
                 ))}
