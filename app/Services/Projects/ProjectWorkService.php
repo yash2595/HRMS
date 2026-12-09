@@ -140,6 +140,7 @@ class ProjectWorkService
             $this->audit->record($actor, 'projects.task.created', 'project_task', $id, null,
                 ['project_id' => $projectId, 'assigned_employee_id' => $employeeId]);
             $this->notifyAssignee($id, $employeeId, $now);
+            $this->recalculateProjectCompletion($projectId);
 
             return (array) DB::table('project_tasks')->where('id', $id)->first();
         }, 3);
@@ -187,12 +188,18 @@ class ProjectWorkService
     /** @return array<string, mixed> */
     public function changeStatus(User $actor, int $projectId, int $taskId, string $status, ?string $reason = null): array
     {
-        $transitions = [
+        if ($status === 'on_hold' && trim((string) $reason) === '') {
+            throw ValidationException::withMessages(['reason' => 'A reason is required when placing a task on hold.']);
+        }
+
+        $transitions = config('projects.task_transitions', [
             'not_started' => ['in_progress', 'on_hold'],
             'in_progress' => ['pending_review', 'on_hold'],
-            'pending_review' => ['completed', 'in_progress'],
+            'pending_review' => ['completed', 'in_progress', 'on_hold'],
             'on_hold' => ['in_progress'],
-        ];
+            'delayed' => ['in_progress', 'pending_review', 'on_hold'],
+            'completed' => [],
+        ]);
 
         return DB::transaction(function () use ($actor, $projectId, $taskId, $status, $reason, $transitions): array {
             $project = Project::query()->whereKey($projectId)->lockForUpdate()->firstOrFail();
@@ -224,6 +231,7 @@ class ProjectWorkService
                 'status' => $status, 'completion_percent' => $status === 'completed' ? 100 : min(99, (int) $task->completion_percent),
                 'updated_at' => $now,
             ]);
+            $this->recalculateProjectCompletion($projectId);
             $this->statusHistory($taskId, $actor, $task->status, $status, $reason);
             $this->audit->record($actor, 'projects.task.status.changed', 'project_task', $taskId,
                 ['status' => $task->status], ['status' => $status]);
@@ -257,11 +265,49 @@ class ProjectWorkService
             DB::table('project_tasks')->where('id', $taskId)->update([
                 'completion_percent' => $percent, 'updated_at' => CarbonImmutable::now('UTC'),
             ]);
+            $this->recalculateProjectCompletion($projectId);
             $this->audit->record($actor, 'projects.task.progress.changed', 'project_task', $taskId,
                 ['completion_percent' => $task->completion_percent], ['completion_percent' => $percent]);
 
             return (array) DB::table('project_tasks')->where('id', $taskId)->first();
         }, 3);
+    }
+
+    /**
+     * Pure completion-percentage rollup formula (0..100, 0-task safe).
+     *
+     * @param  array<int, int|float>  $taskCompletionPercents
+     */
+    public static function computeCompletionPercent(array $taskCompletionPercents): int
+    {
+        $count = count($taskCompletionPercents);
+        if ($count === 0) {
+            return 0;
+        }
+        $sum = 0.0;
+        foreach ($taskCompletionPercents as $pct) {
+            $sum += max(0, min(100, (float) $pct));
+        }
+
+        return max(0, min(100, (int) round($sum / $count)));
+    }
+
+    public function recalculateProjectCompletion(int $projectId): int
+    {
+        $percents = DB::table('project_tasks')
+            ->where('project_id', $projectId)
+            ->where('status', '!=', 'cancelled')
+            ->pluck('completion_percent')
+            ->map(static fn ($v): int => (int) $v)
+            ->all();
+
+        $rolledUp = self::computeCompletionPercent($percents);
+        DB::table('projects')->where('id', $projectId)->update([
+            'completion_percent' => $rolledUp,
+            'updated_at' => CarbonImmutable::now('UTC'),
+        ]);
+
+        return $rolledUp;
     }
 
     /** @return array<string, mixed> */

@@ -5,10 +5,13 @@ namespace App\Http\Controllers\Api\V1;
 use App\Http\Controllers\Controller;
 use App\Models\User;
 use App\Services\Projects\ProjectAccess;
+use Carbon\CarbonImmutable;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Validation\Rule;
 
 class ProjectDashboardController extends Controller
 {
@@ -18,43 +21,234 @@ class ProjectDashboardController extends Controller
         abort_unless($access->allowed($actor, 'projects.view.own'), 403);
         $employeeId = $access->employeeId($actor);
         abort_if($employeeId === null, 403);
-        $data = $request->validate(['per_page' => ['sometimes', 'integer', 'min:1', 'max:100']]);
-        $now = now('UTC');
-        $memberships = DB::table('project_members as members')
+        $data = $request->validate([
+            'per_page' => ['sometimes', 'integer', 'min:1', 'max:100'],
+            'task_page' => ['sometimes', 'integer', 'min:1'],
+            'task_per_page' => ['sometimes', 'integer', 'min:1', 'max:100'],
+            'project_status' => ['sometimes', Rule::in(['active', 'completed', 'all'])],
+            'task_status' => ['sometimes', Rule::in(config('projects.task_statuses', ['not_started', 'in_progress', 'pending_review', 'completed', 'on_hold', 'delayed']))],
+            'task_priority' => ['sometimes', Rule::in(config('projects.task_priorities', ['low', 'normal', 'high', 'urgent']))],
+            'task_search' => ['sometimes', 'string', 'max:80'],
+        ]);
+        $now = CarbonImmutable::now('UTC');
+        $tz = (string) config('app.business_timezone', 'Asia/Kolkata');
+        $todayIst = CarbonImmutable::now($tz)->toDateString();
+        $dueSoonDate = CarbonImmutable::now($tz)->addDays((int) config('projects.due_soon_days', 3))->toDateString();
+
+        $projectStatusFilter = $data['project_status'] ?? 'active';
+        $hasResponsibilities = Schema::hasColumn('project_members', 'responsibilities');
+        $selectCols = [
+            'projects.id as project_id', 'projects.project_code', 'projects.name',
+            'projects.client_or_partner', 'projects.project_manager_employee_id',
+            'projects.status', 'projects.starts_on', 'projects.ends_on', 'projects.completion_percent',
+            'members.id as membership_id', 'members.team_id', 'members.project_role',
+            'members.effective_from_utc', 'members.effective_to_utc',
+        ];
+        if ($hasResponsibilities) {
+            $selectCols[] = 'members.responsibilities';
+        }
+
+        $membershipQuery = DB::table('project_members as members')
             ->join('projects', 'projects.id', '=', 'members.project_id')
             ->where('members.employee_id', $employeeId)->whereIn('members.status', ['active', 'scheduled'])
             ->where('members.effective_from_utc', '<=', $now)
             ->where(fn (Builder $q) => $q->whereNull('members.effective_to_utc')->orWhere('members.effective_to_utc', '>', $now))
-            ->whereNotIn('projects.status', ['cancelled', 'archived'])
-            ->select(['projects.id as project_id', 'projects.project_code', 'projects.name',
-                'projects.project_manager_employee_id', 'projects.status', 'projects.ends_on',
-                'members.id as membership_id', 'members.team_id', 'members.project_role',
-                'members.effective_from_utc', 'members.effective_to_utc'])
+            ->whereNotIn('projects.status', ['cancelled', 'archived']);
+        if ($projectStatusFilter === 'active') {
+            $membershipQuery->where('projects.status', '!=', 'completed');
+        } elseif ($projectStatusFilter === 'completed') {
+            $membershipQuery->where('projects.status', 'completed');
+        }
+
+        $memberships = $membershipQuery->select($selectCols)
             ->orderBy('projects.ends_on')->orderBy('projects.id')
             ->paginate((int) ($data['per_page'] ?? 20));
-        $projectIds = collect($memberships->items())->pluck('project_id')->all();
-        $tasks = $projectIds === [] ? collect() : DB::table('project_tasks')
-            ->whereIn('project_id', $projectIds)->where('assigned_employee_id', $employeeId)
-            ->whereNotIn('status', ['completed', 'cancelled'])
-            ->select(['id', 'project_id', 'milestone_id', 'title', 'description', 'priority', 'status',
-                'due_on', 'completion_percent'])->orderBy('due_on')->limit(100)->get()
-            ->map(function ($task): object {
-                $task->effective_status = $task->due_on !== null && $task->due_on < now()->toDateString()
-                    && ! in_array($task->status, ['on_hold'], true) ? 'delayed' : $task->status;
 
-                return $task;
-            });
+        $pmIds = collect($memberships->items())->pluck('project_manager_employee_id')->filter()->unique()->values()->all();
         $reportingManagerId = DB::table('reporting_relationships')
             ->where('employee_id', $employeeId)->where('relationship_type', 'primary')
             ->where('status', 'active')->where('effective_from', '<=', $now)
             ->where(fn (Builder $q) => $q->whereNull('effective_to')->orWhere('effective_to', '>', $now))
             ->value('reports_to_employee_id');
 
-        return response()->json(['data' => [
-            'reporting_manager_employee_id' => $reportingManagerId,
-            'projects' => $memberships->items(), 'pending_tasks' => $tasks,
-        ], 'meta' => ['current_page' => $memberships->currentPage(),
-            'per_page' => $memberships->perPage(), 'total' => $memberships->total()]]);
+        $empIdsToLoad = array_values(array_unique(array_filter([...$pmIds, $reportingManagerId])));
+        $people = $empIdsToLoad === [] ? collect() : DB::table('employees as e')
+            ->leftJoin('designations as d', 'd.id', '=', 'e.designation_id')
+            ->whereIn('e.id', $empIdsToLoad)
+            ->get(['e.id', 'e.full_name', 'e.official_email', 'd.name as designation'])
+            ->keyBy('id');
+
+        $projectRows = collect($memberships->items())->map(function (object $proj) use ($people): array {
+            $pm = $proj->project_manager_employee_id ? $people->get($proj->project_manager_employee_id) : null;
+
+            return [
+                'project_id' => (int) $proj->project_id,
+                'project_code' => $proj->project_code,
+                'name' => $proj->name,
+                'client_or_partner' => $proj->client_or_partner,
+                'status' => $proj->status,
+                'starts_on' => $proj->starts_on,
+                'ends_on' => $proj->ends_on,
+                'completion_percent' => max(0, min(100, (int) ($proj->completion_percent ?? 0))),
+                'project_manager_employee_id' => $proj->project_manager_employee_id === null ? null : (int) $proj->project_manager_employee_id,
+                'project_manager' => $pm ? [
+                    'id' => (int) $pm->id,
+                    'name' => $pm->full_name,
+                    'designation' => $pm->designation,
+                    'official_email' => $pm->official_email,
+                ] : null,
+                'membership_id' => (int) $proj->membership_id,
+                'team_id' => $proj->team_id === null ? null : (int) $proj->team_id,
+                'project_role' => $proj->project_role,
+                'responsibilities' => $proj->responsibilities ?? $proj->project_role,
+                'effective_from_utc' => $proj->effective_from_utc,
+                'effective_to_utc' => $proj->effective_to_utc,
+            ];
+        })->all();
+
+        $projectIds = collect($projectRows)->pluck('project_id')->all();
+        $activeTeamIds = collect($projectRows)->pluck('team_id')->filter()->unique()->values()->all();
+
+        $allAssignedTasksQuery = $projectIds === [] ? null : DB::table('project_tasks')
+            ->whereIn('project_id', $projectIds)
+            ->where('status', '!=', 'cancelled')
+            ->where(function (Builder $q) use ($employeeId, $activeTeamIds): void {
+                $q->where('assigned_employee_id', $employeeId);
+                if ($activeTeamIds !== []) {
+                    $q->orWhere(function (Builder $teamQ) use ($activeTeamIds): void {
+                        $teamQ->whereNull('assigned_employee_id')->whereIn('assigned_team_id', $activeTeamIds);
+                    });
+                }
+            });
+
+        $totalTasks = $allAssignedTasksQuery ? (clone $allAssignedTasksQuery)->count() : 0;
+        $completedCount = $allAssignedTasksQuery ? (clone $allAssignedTasksQuery)->where('status', 'completed')->count() : 0;
+        $pendingCount = max(0, $totalTasks - $completedCount);
+        $overdueCount = $allAssignedTasksQuery ? (clone $allAssignedTasksQuery)
+            ->whereNotNull('due_on')
+            ->where('due_on', '<', $todayIst)
+            ->whereNotIn('status', ['completed', 'on_hold', 'cancelled'])
+            ->count() : 0;
+
+        $tasksQuery = $allAssignedTasksQuery ? (clone $allAssignedTasksQuery) : null;
+        if ($tasksQuery !== null) {
+            if (isset($data['task_status'])) {
+                if ($data['task_status'] === 'delayed') {
+                    $tasksQuery->where(function (Builder $q) use ($todayIst): void {
+                        $q->where('status', 'delayed')
+                            ->orWhere(function (Builder $sub) use ($todayIst): void {
+                                $sub->whereNotNull('due_on')->where('due_on', '<', $todayIst)
+                                    ->whereNotIn('status', ['completed', 'on_hold', 'cancelled']);
+                            });
+                    });
+                } else {
+                    $tasksQuery->where('status', $data['task_status']);
+                }
+            } else {
+                $tasksQuery->where('status', '!=', 'completed');
+            }
+            if (isset($data['task_priority'])) {
+                $tasksQuery->where('priority', $data['task_priority']);
+            }
+            if (! empty($data['task_search'])) {
+                $term = addcslashes(trim((string) $data['task_search']), '%_\\');
+                $tasksQuery->where('title', 'like', '%'.$term.'%');
+            }
+        }
+
+        $taskPage = $tasksQuery === null
+            ? null
+            : $tasksQuery->select([
+                'id', 'project_id', 'milestone_id', 'title', 'description',
+                'priority', 'status', 'starts_on', 'due_on', 'completion_percent', 'created_at',
+            ])->orderBy('due_on')->orderBy('id')->paginate(
+                (int) ($data['task_per_page'] ?? 50),
+                ['*'],
+                'task_page',
+                (int) ($data['task_page'] ?? 1),
+            );
+
+        $tasks = $taskPage === null ? collect() : collect($taskPage->items())->map(function (object $task) use ($todayIst, $dueSoonDate): array {
+            $isDelayed = $task->due_on !== null && $task->due_on < $todayIst
+                && ! in_array($task->status, ['completed', 'on_hold', 'cancelled'], true);
+            $effectiveStatus = $isDelayed ? 'delayed' : $task->status;
+            $deadlineFlag = null;
+            if ($task->due_on !== null && ! in_array($task->status, ['completed', 'cancelled'], true)) {
+                if ($task->due_on < $todayIst) {
+                    $deadlineFlag = 'overdue';
+                } elseif ($task->due_on === $todayIst) {
+                    $deadlineFlag = 'due_today';
+                } elseif ($task->due_on <= $dueSoonDate) {
+                    $deadlineFlag = 'due_soon';
+                } else {
+                    $deadlineFlag = 'on_track';
+                }
+            }
+
+            return [
+                'id' => (int) $task->id,
+                'project_id' => (int) $task->project_id,
+                'milestone_id' => $task->milestone_id === null ? null : (int) $task->milestone_id,
+                'title' => $task->title,
+                'description' => $task->description,
+                'priority' => $task->priority,
+                'status' => $task->status,
+                'effective_status' => $effectiveStatus,
+                'starts_on' => $task->starts_on,
+                'due_on' => $task->due_on,
+                'deadline_flag' => $deadlineFlag,
+                'completion_percent' => max(0, min(100, (int) ($task->completion_percent ?? 0))),
+                'assigned_at_utc' => $task->created_at,
+            ];
+        });
+
+        $deliverables = $projectIds === [] ? [] : DB::table('project_milestones')
+            ->whereIn('project_id', $projectIds)
+            ->orderBy('due_on')->orderBy('id')
+            ->limit(100)
+            ->get(['id', 'project_id', 'title', 'description', 'due_on', 'status'])
+            ->map(static fn (object $m): array => [
+                'id' => (int) $m->id,
+                'project_id' => (int) $m->project_id,
+                'title' => $m->title,
+                'description' => $m->description,
+                'due_on' => $m->due_on,
+                'status' => $m->status,
+            ])->all();
+
+        $rm = $reportingManagerId ? $people->get($reportingManagerId) : null;
+
+        return response()->json([
+            'data' => [
+                'reporting_manager_employee_id' => $reportingManagerId,
+                'reporting_manager' => $rm ? [
+                    'id' => (int) $rm->id,
+                    'name' => $rm->full_name,
+                    'designation' => $rm->designation,
+                    'official_email' => $rm->official_email,
+                ] : null,
+                'summary' => [
+                    'total_projects' => $memberships->total(),
+                    'total_tasks' => $totalTasks,
+                    'pending_count' => $pendingCount,
+                    'overdue_count' => $overdueCount,
+                    'completed_count' => $completedCount,
+                ],
+                'projects' => $projectRows,
+                'pending_tasks' => $tasks,
+                'deliverables' => $deliverables,
+            ],
+            'meta' => [
+                'current_page' => $memberships->currentPage(),
+                'per_page' => $memberships->perPage(),
+                'total' => $memberships->total(),
+                'tasks_meta' => $taskPage ? [
+                    'current_page' => $taskPage->currentPage(),
+                    'per_page' => $taskPage->perPage(),
+                    'total' => $taskPage->total(),
+                ] : ['current_page' => 1, 'per_page' => 50, 'total' => 0],
+            ],
+        ]);
     }
 
     public function team(Request $request, ProjectAccess $access): JsonResponse
