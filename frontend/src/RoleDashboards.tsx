@@ -198,10 +198,14 @@ export function RoleDashboardRouter({ role, name, unread = 0 }: { role: Role; na
     const archivedEmployees = Number(workforceStatus.archived ?? 0);
     const offices = asArr(officesQuery.data?.data);
     const activeOffices = offices.filter((o) => String(o.status ?? 'active') === 'active').length || offices.length;
+    const todaySummary = readyObj('attendance_today_summary');
     const latestTrend = trendRows[trendRows.length - 1];
-    const todayPresent = Number(latestTrend?.recorded_days ?? 0);
+    const todayPresent = typeof todaySummary.present_count === 'number'
+      ? todaySummary.present_count
+      : Number(latestTrend?.recorded_days ?? 0);
     const presentPct = activeEmployees > 0 ? Math.round((todayPresent / activeEmployees) * 1000) / 10 : 0;
     const trendSpark = trendRows.map((r) => Number(r.recorded_days ?? 0));
+    const hasTrendVariation = trendSpark.length > 1 && Math.max(...trendSpark) !== Math.min(...trendSpark);
 
     const deptSegments = departments.length > 0
       ? departments.slice(0, 5).map((d, i) => {
@@ -232,29 +236,73 @@ export function RoleDashboardRouter({ role, name, unread = 0 }: { role: Role; na
     const timelineItems = notificationsList.length > 0
       ? notificationsList.slice(0, 4).map((n, i) => {
           const nd = asObj(n.data);
+          const rawSub = String(nd.body ?? n.type ?? '').split('\\').pop() ?? '';
           return {
             title: extractNotificationHeadline(n),
-            sub: String(nd.body ?? n.type ?? '').replaceAll('_', ' ').slice(0, 60),
+            sub: rawSub.replaceAll('_', ' ').trim().slice(0, 48),
             time: n.created_at ? formatTimestamp(String(n.created_at)) : 'Recent',
             color: [B, G, P, Y][i % 4],
             icon: (['mail', 'cal', 'uadd', 'gear'] as const)[i % 4],
           };
         })
       : [
-          { title: 'Pending invitations', sub: `${Number(invitations.pending_count ?? 0)} active invite(s)`, time: 'Live', color: B, icon: 'mail' as const },
-          { title: 'Desktop connectivity', sub: `${Number(desktopConn.recent_heartbeat_devices ?? 0)} recent heartbeat(s) / ${Number(desktopConn.active_devices ?? 0)} paired`, time: 'Live', color: G, icon: 'mon' as const },
-          { title: 'Policy compliance', sub: `${Number(policyCompliance.employee_acceptances ?? 0)} policy acceptances recorded`, time: 'Live', color: P, icon: 'shield' as const },
+          { title: 'Pending invitations', sub: `${Number(invitations.pending_count ?? 0)} open invite(s)`, time: 'Live', color: B, icon: 'mail' as const },
+          { title: 'Desktop connectivity', sub: `${Number(desktopConn.recent_heartbeat_devices ?? 0)} online · ${Number(desktopConn.active_devices ?? 0)} paired`, time: 'Live', color: G, icon: 'mon' as const },
+          { title: 'Policy compliance', sub: `${Number(policyCompliance.employee_acceptances ?? 0)} acceptance(s)`, time: 'Live', color: P, icon: 'shield' as const },
         ];
 
     const pendingInvitesOrOnboarding = Number(invitations.pending_count ?? 0) + onboardingPendingCount;
+    const adminKpis: {
+      label: string;
+      to: string;
+      value: string;
+      sub: string;
+      tone: string;
+      icon: PortalIconName;
+      spark?: number[];
+    }[] = [
+      {
+        label: 'Total Employees',
+        to: '/employees',
+        value: String(totalEmployees),
+        sub: `${activeEmployees} active · ${archivedEmployees} archived`,
+        tone: G,
+        icon: 'users',
+      },
+      {
+        label: 'Pending Approvals',
+        to: '/approvals',
+        value: String(totalApprovals),
+        sub: `${Number(approvalsByCat.leave ?? 0)} leave · ${Number(approvalsByCat.wfh ?? 0)} WFH · ${Number(approvalsByCat.overtime ?? 0)} OT`,
+        tone: P,
+        icon: 'clip',
+      },
+      {
+        label: 'Active Offices',
+        to: '/offices',
+        value: String(activeOffices),
+        sub: `${offices.length} configured`,
+        tone: G,
+        icon: 'building',
+      },
+      {
+        label: 'Attendance Today',
+        to: '/attendance?tab=records&status=Present',
+        value: `${todayPresent} / ${activeEmployees}`,
+        sub: `${presentPct}% present today`,
+        tone: B,
+        icon: 'cal',
+        spark: hasTrendVariation ? trendSpark : undefined,
+      },
+    ];
 
     return (
-      <div>
+      <div className="admin-dash">
         <div className="gr">
           <div>
-            <span className="lv">♛ Admin Workspace</span>
+            <span className="lv"><i /> Admin Workspace</span>
             <h1>{greeting}, <span style={{ color: 'var(--a)' }}>{name}</span></h1>
-            <small>Here&apos;s your organization overview and key live updates.</small>
+            <small className="admin-sub">Organization overview &amp; live operations</small>
           </div>
           <div className="bt">
             <span className="gh"><PortalIcon name="cal" size={16} />{todayFormatted}</span>
@@ -262,33 +310,33 @@ export function RoleDashboardRouter({ role, name, unread = 0 }: { role: Role; na
           </div>
         </div>
 
-        {/* 4 Sparkline KPI cards (clickable drill-downs) */}
-        <div className="r r4">
-          {[
-            { label: 'Total Employees', to: '/employees', value: String(totalEmployees), sub: `Active: ${activeEmployees} · Archived: ${archivedEmployees}`, tone: G, icon: 'users' as const, spark: trendSpark.length > 1 ? trendSpark : [activeEmployees, totalEmployees] },
-            { label: 'Pending Approvals', to: '/approvals', value: String(totalApprovals), sub: `Leave (${Number(approvalsByCat.leave ?? 0)}) · WFH (${Number(approvalsByCat.wfh ?? 0)}) · OT (${Number(approvalsByCat.overtime ?? 0)})`, tone: P, icon: 'clip' as const, spark: [totalApprovals, totalApprovals] },
-            { label: 'Active Offices', to: '/offices', value: String(activeOffices), sub: `${offices.length} configured office location(s)`, tone: G, icon: 'building' as const },
-            { label: 'Attendance Today', to: `/attendance?tab=records&status=Present`, value: `${todayPresent} / ${activeEmployees}`, sub: `${presentPct}% active today · Click to drill down`, tone: B, icon: 'cal' as const, spark: trendSpark.length > 1 ? trendSpark : [todayPresent, activeEmployees] },
-          ].map((k) => (
-            <Link to={k.to} className="c kc" key={k.label} style={{ '--k': k.tone, textDecoration: 'none', color: 'inherit' } as CSSProperties}>
-              <span className="ic" style={{ width: 48, height: 48, color: k.tone }}><PortalIcon name={k.icon} size={24} /></span>
-              <div style={{ minWidth: 0, flex: 1 }}>
-                <small>{k.label}</small>
-                <b style={{ display: 'block', fontSize: 27, fontWeight: 800, lineHeight: 1.1 }}>{k.value}</b>
-                <small style={{ color: k.tone }}>{k.sub}</small>
+        {/* 4 Clean Admin KPI cards (clickable drill-downs) */}
+        <div className="admin-kpi-grid">
+          {adminKpis.map((k) => (
+            <Link to={k.to} className="c admin-kpi-card" key={k.label} style={{ '--k': k.tone } as CSSProperties}>
+              <div className="admin-kpi-head">
+                <span className="ic admin-kpi-icon" style={{ color: k.tone }}><PortalIcon name={k.icon} size={20} /></span>
+                <span className="admin-kpi-label">{k.label}</span>
+                {k.spark ? (
+                  <span className="admin-kpi-spark">
+                    <SparklineSvg values={k.spark} color={k.tone} />
+                  </span>
+                ) : (
+                  <span className="admin-kpi-arrow" aria-hidden="true">↗</span>
+                )}
               </div>
-              {k.spark && k.spark.length >= 2 && (
-                <div style={{ marginLeft: 'auto', width: 58, height: 32, flex: 'none' }}>
-                  <SparklineSvg values={k.spark} color={k.tone} />
-                </div>
-              )}
+              <b className="admin-kpi-val">{k.value}</b>
+              <div className="admin-kpi-sub">
+                <i className="admin-kpi-dot" style={{ background: k.tone }} aria-hidden="true" />
+                <span>{k.sub}</span>
+              </div>
             </Link>
           ))}
         </div>
 
         {/* Row of 3 cards: Workforce Distribution | Attendance Trend | Recent Activity */}
-        <div className="cl" style={{ '--w': '1fr 1fr 1fr' } as CSSProperties}>
-          <section className="c">
+        <div className="admin-mid-grid">
+          <section className="c admin-mid-card">
             <div className="hd">
               <h3><CardTitle icon="users" title="Workforce Distribution" /></h3>
               <Link className="vd-link" to="/employees">View Details →</Link>
@@ -301,7 +349,7 @@ export function RoleDashboardRouter({ role, name, unread = 0 }: { role: Role; na
             />
           </section>
 
-          <section className="c">
+          <section className="c admin-mid-card">
             <div className="hd">
               <h3><CardTitle icon="bars" title="Attendance Trend" /></h3>
               <Link className="vd-link" to="/reports">View Report →</Link>
@@ -309,7 +357,7 @@ export function RoleDashboardRouter({ role, name, unread = 0 }: { role: Role; na
             <TrendLineChart points={adminTrendPoints} unit={activeEmployees > 0 ? '%' : ''} />
           </section>
 
-          <section className="c">
+          <section className="c admin-mid-card">
             <div className="hd">
               <h3><CardTitle icon="clock" title="Recent Activity" /></h3>
               <Link className="vd-link" to="/notifications">View All →</Link>
@@ -317,7 +365,7 @@ export function RoleDashboardRouter({ role, name, unread = 0 }: { role: Role; na
             <div className="tl">
               {timelineItems.map((item, idx) => (
                 <div className="it2" key={idx} style={{ '--c': item.color } as CSSProperties}>
-                  <span className="kt2" style={{ color: item.color, width: 36, height: 36 }}><PortalIcon name={item.icon} size={17} /></span>
+                  <span className="kt2" style={{ color: item.color, width: 34, height: 34 }}><PortalIcon name={item.icon} size={16} /></span>
                   <span className="f1">
                     <b>{item.title}</b>
                     {item.sub ? <small>{item.sub}</small> : null}
@@ -330,26 +378,26 @@ export function RoleDashboardRouter({ role, name, unread = 0 }: { role: Role; na
         </div>
 
         {/* Compliance Gate Banner */}
-        <div className="bn2">
-          <span className="ic" style={{ width: 56, height: 56, color: 'var(--a)' }}><PortalIcon name="shield" size={30} /></span>
-          <div style={{ flex: 1, minWidth: 240 }}>
-            <h3 style={{ fontSize: 17, margin: 0 }}>
-              <span style={{ color: 'var(--a)' }}>Compliance Required</span> for Candidate Onboarding Access
+        <div className="bn2 admin-banner">
+          <span className="ic" style={{ width: 52, height: 52, color: 'var(--a)' }}><PortalIcon name="shield" size={26} /></span>
+          <div style={{ flex: 1, minWidth: 220 }}>
+            <h3 style={{ fontSize: 16.5, margin: 0 }}>
+              <span style={{ color: 'var(--a)' }}>Compliance Required</span> for Candidate Onboarding
             </h3>
             <div className="s" style={{ marginTop: 4 }}>
-              Candidates cannot unlock their regular dashboard until they read and accept all required HR policies and complete the HR policy orientation video.
+              Candidates unlock dashboard access after accepting HR policies and completing orientation.
             </div>
-            <div className="bt" style={{ marginTop: 10 }}>
-              <Link className="chp" to="/policies"><PortalIcon name="vid" size={15} /> Orientation Videos</Link>
-              <Link className="chp" to="/policies"><PortalIcon name="doc" size={15} /> HR Policies ({Number(policyCompliance.active_required_policies ?? 0)} active)</Link>
-              <Link className="chp" to="/employees"><PortalIcon name="ok" size={15} /> Employee Directory</Link>
+            <div className="bt" style={{ marginTop: 12 }}>
+              <Link className="chp" to="/policies"><PortalIcon name="vid" size={14} /> Orientation Videos</Link>
+              <Link className="chp" to="/policies"><PortalIcon name="doc" size={14} /> HR Policies ({Number(policyCompliance.active_required_policies ?? 0)})</Link>
+              <Link className="chp" to="/employees"><PortalIcon name="ok" size={14} /> Directory</Link>
             </div>
           </div>
           <div className="cr">
             <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
-              <span className="kt2" style={{ width: 44, height: 44 }}><PortalIcon name="usr" size={20} /></span>
+              <span className="kt2" style={{ width: 42, height: 42 }}><PortalIcon name="usr" size={19} /></span>
               <span>
-                <small>Pending Invites / Onboarding</small>
+                <small>Pending Onboarding</small>
                 <b style={{ display: 'block', fontSize: 18, color: 'var(--a)' }}>{pendingInvitesOrOnboarding} Account(s)</b>
               </span>
             </div>
@@ -358,7 +406,7 @@ export function RoleDashboardRouter({ role, name, unread = 0 }: { role: Role; na
         </div>
 
         {/* 6 Quick Actions */}
-        <section className="c">
+        <section className="c admin-qa-card">
           <div className="hd">
             <h3><CardTitle icon="bolt" title="Quick Actions" /></h3>
             <Link className="vd-link" to="/settings"><PortalIcon name="gear" size={14} /> Settings →</Link>
@@ -372,8 +420,8 @@ export function RoleDashboardRouter({ role, name, unread = 0 }: { role: Role; na
               { label: 'Configure Shifts', icon: 'clock' as const, to: '/shifts' },
               { label: 'Generate Report', icon: 'bars' as const, to: '/reports' },
             ].map((q) => (
-              <Link key={q.label} to={q.to} className="qa" style={{ flexDirection: 'column', textAlign: 'center', justifyContent: 'center' }}>
-                <span className="ic"><PortalIcon name={q.icon} size={22} /></span>
+              <Link key={q.label} to={q.to} className="qa admin-qa-tile">
+                <span className="ic"><PortalIcon name={q.icon} size={20} /></span>
                 <b>{q.label}</b>
               </Link>
             ))}
