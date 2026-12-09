@@ -95,13 +95,13 @@ function Field({ label, value, onChange, type = 'text', required = false, minLen
   </label>;
 }
 
-function SelectField({ label, value, onChange, options, required = false, error, idPrefix }: {
-  label: string; value: string; onChange: (value: string) => void; options: Array<[string, string]>; required?: boolean; error?: string; idPrefix?: string;
+function SelectField({ label, value, onChange, options, required = false, error, idPrefix, emptyLabel = 'Choose…' }: {
+  label: string; value: string; onChange: (value: string) => void; options: Array<[string, string]>; required?: boolean; error?: string; idPrefix?: string; emptyLabel?: string;
 }) {
   const baseId = `onboarding-${label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
   const id = idPrefix ? `${idPrefix}-${baseId}` : baseId;
   return <label className="onboarding-field" htmlFor={id}><span>{label}{required && <span className="required-star" aria-hidden="true"> *</span>}</span><select id={id} value={value} onChange={(event) => onChange(event.target.value)} required={required}>
-    <option value="">Choose…</option>{options.map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+    <option value="">{emptyLabel}</option>{options.map(([key, name]) => <option key={key} value={key}>{name}</option>)}
   </select>{error && <span role="alert" className="field-error">{error}</span>}</label>;
 }
 
@@ -551,9 +551,12 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
   const submitted = ['hr_review', 'approved'].includes(snapshot.status.stage);
   const updateField = (key: string, value: string) => setPersonal({ ...personal, [key]: value });
   const documentOptions = snapshot.documents.data;
-  const upload = async (type: string, file: File | undefined, options: { employment_history_id?: number; employment_evidence_period?: string } = {}) => {
+  const upload = async (type: string, file: File | undefined, options: { employment_history_id?: number; employment_evidence_period?: string } = {}, onUploaded?: (doc: DocumentItem) => void) => {
     if (!file) return;
-    await perform(`${type.replaceAll('_', ' ')} upload saved.`, async () => { await uploadDocument(employeeId, type, file, options); });
+    await perform(`${type.replaceAll('_', ' ')} upload saved.`, async () => {
+      const uploaded = await uploadDocument(employeeId, type, file, options);
+      onUploaded?.(uploaded);
+    });
   };
   const sectionBody = (() => {
     if (section === 0) return <Panel title="Step 1 · Reset or Confirm Password">
@@ -758,15 +761,26 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
     </div></Panel>;
     }
 
-    if (section === 4) return <><Panel title="Current and permanent address"><p className="onboarding-required-hint">Fields marked with <span className="required-star">*</span> are required. Use the official country code (e.g. IN).</p>
+    if (section === 4) {
+      const addressProofOptions = documentOptions
+        .filter((document) => document.document_type === 'address_proof' && ['pending', 'verified'].includes(document.verification_status))
+        .map((document): [string, string] => [String(document.id), `Address proof #${document.id} (${formatEnumText(document.verification_status)})`]);
+      return <><Panel title="Current and permanent address"><p className="onboarding-required-hint">Fields marked with <span className="required-star">*</span> are required. Use the official country code (e.g. IN). Address proof is optional — upload a file via &ldquo;Upload address proof&rdquo; to select it in the proof list.</p>
       <form className="onboarding-address-form" onSubmit={(event) => { event.preventDefault(); void perform('Addresses saved.', () => saveJson('/api/v1/onboarding/addresses-and-contacts', 'PATCH', buildOnboardingAddressPayload(addresses)), true, () => setAddressesDraft(null)); }}>
         <label className="onboarding-checkbox"><input type="checkbox" checked={addresses.same_as_current_address} onChange={(event) => setAddresses({ ...addresses, same_as_current_address: event.target.checked })} /> Permanent address is the same as current address</label>
         {(['current_address', ...(addresses.same_as_current_address ? [] : ['permanent_address'])] as Array<'current_address' | 'permanent_address'>).map((kind) => <fieldset key={kind} className="onboarding-fieldset"><legend>{kind === 'current_address' ? 'Current address' : 'Permanent address'}</legend>
-          {Object.entries({ line_1: 'Address line 1', line_2: 'Address line 2', locality: 'Locality', city: 'City', district: 'District', state: 'State', postal_code: 'Postal code', country_code: 'Country code' }).map(([key, label]) => <Field key={`${kind}-${key}`} label={label} value={addresses[kind][key as keyof ReturnType<typeof emptyAddress>]} onChange={(value) => setAddresses({ ...addresses, [kind]: { ...addresses[kind], [key]: value } })} required={key !== 'line_2'} />)}
-          <SelectField label={`${kind === 'current_address' ? 'Current' : 'Permanent'} address proof`} value={addresses[kind].proof_document_id} onChange={(value) => setAddresses({ ...addresses, [kind]: { ...addresses[kind], proof_document_id: value } })}
-            options={documentOptions.filter((document) => document.document_type === 'address_proof' && ['pending', 'verified'].includes(document.verification_status)).map((document) => [String(document.id), `Evidence ${document.id} (${document.verification_status})`])} />
+          {Object.entries({ line_1: 'Address line 1', line_2: 'Address line 2', locality: 'Locality', city: 'City', district: 'District', state: 'State', postal_code: 'Postal code', country_code: 'Country code' }).map(([key, label]) => <Field key={`${kind}-${key}`} idPrefix={kind} label={label} value={addresses[kind][key as keyof ReturnType<typeof emptyAddress>]} onChange={(value) => setAddresses({ ...addresses, [kind]: { ...addresses[kind], [key]: value } })} required={key !== 'line_2'} />)}
+          <SelectField idPrefix={kind} label={`${kind === 'current_address' ? 'Current' : 'Permanent'} address proof`} value={addresses[kind].proof_document_id} onChange={(value) => setAddresses({ ...addresses, [kind]: { ...addresses[kind], proof_document_id: value } })}
+            emptyLabel={addressProofOptions.length > 0 ? 'Select uploaded proof (optional)' : 'Upload address proof on right first (optional)'}
+            options={addressProofOptions} />
           <label className="onboarding-field"><span>Upload address proof</span><input aria-label={`Upload ${kind} proof`} className="onboarding-file-input" type="file" accept="application/pdf,image/jpeg,image/png" disabled={busy || submitted}
-            onChange={(event) => { const file = event.target.files?.[0]; event.currentTarget.value = ''; void upload('address_proof', file); }} /></label>
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              event.currentTarget.value = '';
+              void upload('address_proof', file, {}, (doc) => {
+                setAddresses({ ...addresses, [kind]: { ...addresses[kind], proof_document_id: String(doc.id) } });
+              });
+            }} /></label>
         </fieldset>)}
         <button className="primary-button" disabled={busy || submitted}>{busy ? 'Saving…' : 'Save addresses'}</button>
       </form>
@@ -784,6 +798,7 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
         <button className="primary-button" disabled={busy || submitted}>Save emergency contact</button>
       </form>
     </Panel></>;
+    }
 
     if (section === 5) return <Panel title="Educational qualifications"><p className="onboarding-required-hint">Add each qualification and attach its certificate or marksheet. Fields marked with <span className="required-star">*</span> are required.</p>
       {snapshot.education.data.map((record, index) => <div className="onboarding-record" key={String(record.id ?? index)}><strong>{String(record.qualification ?? 'Qualification')} · {String(record.institution ?? '')}</strong>
