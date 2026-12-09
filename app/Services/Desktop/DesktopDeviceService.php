@@ -14,6 +14,7 @@ use App\Services\Employees\OrganizationAudit;
 use App\Services\Employees\WfhEligibilityResolver;
 use App\Services\Projects\EmployeeTaskTimeTrackingService;
 use Carbon\CarbonImmutable;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -36,18 +37,37 @@ class DesktopDeviceService
     {
         abort_unless($this->authorization->hasPermission($actor, 'desktop.devices.manage-own'), 403);
 
-        return DB::transaction(function () use ($actor, $data): array {
+        try {
+            return DB::transaction(function () use ($actor, $data): array {
             $user = User::query()->with('employee')->lockForUpdate()->findOrFail($actor->getKey());
             $employee = Employee::query()->where('user_id', $user->getKey())->lockForUpdate()->firstOrFail();
             $this->assertEligibleIdentity($user, $employee);
 
             $now = CarbonImmutable::now('UTC');
-            $existing = DesktopDevice::query()
-                ->where('employee_id', $employee->getKey())
+            $samePhysicalDevice = DesktopDevice::query()
                 ->where('client_device_uuid', $data['client_device_uuid'])
                 ->whereIn('status', ['pending', 'active'])
                 ->lockForUpdate()
                 ->first();
+
+            if ($samePhysicalDevice?->status === 'pending'
+                && $samePhysicalDevice->enrollment_expires_at_utc?->lessThanOrEqualTo($now)) {
+                $samePhysicalDevice->forceFill([
+                    'status' => 'revoked',
+                    'enrollment_token_hash' => null,
+                    'enrollment_expires_at_utc' => null,
+                    'revoked_at_utc' => $now->format('Y-m-d H:i:s.u'),
+                    'revoked_by_user_id' => null,
+                    'revocation_reason' => 'expired_enrollment',
+                ])->save();
+                $samePhysicalDevice = null;
+            }
+
+            if ($samePhysicalDevice !== null && (int) $samePhysicalDevice->employee_id !== (int) $employee->getKey()) {
+                throw new ConflictHttpException('This computer is already paired or reserved by another account. Revoke that pairing before using this account here.');
+            }
+
+            $existing = $samePhysicalDevice;
 
             if ($existing?->status === 'active') {
                 throw new ConflictHttpException('This desktop is already enrolled. Revoke it before pairing again.');
@@ -55,6 +75,30 @@ class DesktopDeviceService
 
             if ($existing !== null && $existing->enrollment_expires_at_utc?->greaterThan($now)) {
                 throw new ConflictHttpException('An unexpired pairing code already exists for this desktop.');
+            }
+
+            $otherEmployeeDevice = DesktopDevice::query()
+                ->where('employee_id', $employee->getKey())
+                ->where('client_device_uuid', '!=', $data['client_device_uuid'])
+                ->whereIn('status', ['pending', 'active'])
+                ->orderByDesc('id')
+                ->lockForUpdate()
+                ->first();
+            if ($otherEmployeeDevice?->status === 'active') {
+                throw new ConflictHttpException('This account is already paired to another EEV desktop. Revoke that device before pairing a replacement.');
+            }
+            if ($otherEmployeeDevice?->enrollment_expires_at_utc?->greaterThan($now)) {
+                throw new ConflictHttpException('This account already has a pending desktop pairing. Finish or cancel it before starting another.');
+            }
+            if ($otherEmployeeDevice !== null) {
+                $otherEmployeeDevice->forceFill([
+                    'status' => 'revoked',
+                    'enrollment_token_hash' => null,
+                    'enrollment_expires_at_utc' => null,
+                    'revoked_at_utc' => $now->format('Y-m-d H:i:s.u'),
+                    'revoked_by_user_id' => $user->getKey(),
+                    'revocation_reason' => 'expired_enrollment_replaced',
+                ])->save();
             }
 
             $pairingCode = bin2hex(random_bytes(32));
@@ -97,7 +141,18 @@ class DesktopDeviceService
                 'pairing_code' => $pairingCode,
                 'expires_at_utc' => $expiresAt->format('Y-m-d\TH:i:s.u\Z'),
             ];
-        }, 3);
+            }, 3);
+        } catch (QueryException $exception) {
+            $physicalDeviceClaimed = DesktopDevice::query()
+                ->where('active_client_device_uuid', $data['client_device_uuid'])->exists();
+            $employeeId = Employee::query()->where('user_id', $actor->getKey())->value('id');
+            $employeeDeviceClaimed = $employeeId !== null && DesktopDevice::query()
+                ->where('active_employee_id', $employeeId)->exists();
+            if ($physicalDeviceClaimed || $employeeDeviceClaimed) {
+                throw new ConflictHttpException('This account or computer already has an active or pending EEV pairing. Revoke the existing pairing before retrying.');
+            }
+            throw $exception;
+        }
     }
 
     /** @return array{device_id: int, access_token: string, expires_at_utc: string, server_now_utc: string} */
@@ -166,7 +221,7 @@ class DesktopDeviceService
 
         return DesktopDevice::query()->where('employee_id', $employeeId)
             ->orderByDesc('id')
-            ->get(['id', 'client_device_uuid', 'device_name', 'platform', 'app_version', 'status', 'enrollment_expires_at_utc', 'enrolled_at_utc', 'credential_expires_at_utc', 'revoked_at_utc', 'last_heartbeat_at_utc'])
+            ->get(['id', 'client_device_uuid', 'device_name', 'platform', 'app_version', 'status', 'enrollment_expires_at_utc', 'enrolled_at_utc', 'credential_expires_at_utc', 'revoked_at_utc', 'revocation_reason', 'last_heartbeat_at_utc'])
             ->map(static fn (DesktopDevice $device): array => [
                 'id' => (int) $device->getKey(),
                 'client_device_uuid' => $device->client_device_uuid,
@@ -178,6 +233,7 @@ class DesktopDeviceService
                 'enrolled_at_utc' => $device->enrolled_at_utc?->toIso8601String(),
                 'credential_expires_at_utc' => $device->credential_expires_at_utc?->toIso8601String(),
                 'revoked_at_utc' => $device->revoked_at_utc?->toIso8601String(),
+                'revocation_reason' => $device->revocation_reason,
                 'last_heartbeat_at_utc' => $device->last_heartbeat_at_utc?->toIso8601String(),
             ])->all();
     }
@@ -456,6 +512,7 @@ class DesktopDeviceService
                 'enrollment_expires_at_utc' => null,
                 'revoked_at_utc' => $now->format('Y-m-d H:i:s.u'),
                 'revoked_by_user_id' => $user->getKey(),
+                'revocation_reason' => 'user_revoked',
             ]);
             $this->clearLease($locked);
             app(EmployeeTaskTimeTrackingService::class)

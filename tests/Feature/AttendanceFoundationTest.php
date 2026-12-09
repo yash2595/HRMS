@@ -3325,7 +3325,7 @@ class AttendanceFoundationTest extends TestCase
         $this->assertStringContainsString('eevworkforce://session/end?session_ref=', $logout->json('desktop_companion.shutdown_url'));
     }
 
-    public function test_multiple_paired_desktops_get_distinct_handoff_targets_for_one_browser_session(): void
+    public function test_account_and_physical_desktop_can_only_have_one_active_pairing(): void
     {
         $context = $this->createContext();
         $context['user']->forceFill([
@@ -3338,37 +3338,46 @@ class AttendanceFoundationTest extends TestCase
         app(SystemAccessSessionService::class)->recordLogin($context['user'], $browserRequest, null);
         $this->persistSessionRecordForTest((int) $context['user']->getKey(), $browserRequest->session()->getId());
 
-        $deviceIds = [];
         $devices = app(DesktopDeviceService::class);
-        foreach ([1, 2] as $index) {
-            $deviceUuid = (string) Str::uuid();
-            $enrollment = $devices->createEnrollment($context['user'], [
-                'client_device_uuid' => $deviceUuid,
-                'device_name' => 'EEV Workforce Windows Desktop',
-                'platform' => 'windows',
-                'app_version' => 'test-'.$index,
-            ]);
-            $credential = $devices->consumeEnrollment($enrollment['pairing_code'], $deviceUuid);
-            $deviceIds[] = (int) $credential['device_id'];
-        }
+        $deviceUuid = (string) Str::uuid();
+        $enrollment = $devices->createEnrollment($context['user'], [
+            'client_device_uuid' => $deviceUuid,
+            'device_name' => 'EEV Workforce Windows Desktop',
+            'platform' => 'windows',
+            'app_version' => 'test-1',
+        ]);
+        $credential = $devices->consumeEnrollment($enrollment['pairing_code'], $deviceUuid);
+        $deviceId = (int) $credential['device_id'];
+
+        $this->assertThrowsConflict(fn () => $devices->createEnrollment($context['user'], [
+            'client_device_uuid' => (string) Str::uuid(),
+            'device_name' => 'Second EEV desktop',
+            'platform' => 'windows',
+            'app_version' => 'test-2',
+        ]));
+
+        $otherAccount = $this->createContext();
+        $this->grantWorkspace($otherAccount['user'], ['desktop.devices.manage-own']);
+        $this->assertThrowsConflict(fn () => $devices->createEnrollment($otherAccount['user'], [
+            'client_device_uuid' => $deviceUuid,
+            'device_name' => 'Shared EEV desktop',
+            'platform' => 'windows',
+            'app_version' => 'test-3',
+        ]));
 
         $handoffs = app(DesktopSessionHandoffService::class);
-        $selection = $handoffs->issue($context['user'], $browserRequest);
-        $this->assertSame('device_selection_required', $selection['status']);
-        $this->assertSame($deviceIds, array_column($selection['devices'], 'id'));
-        $this->assertSame(
-            array_map(static fn (int $id): string => 'EEV Workforce Windows Desktop (Device '.$id.')', $deviceIds),
-            array_column($selection['devices'], 'name'),
-        );
+        $firstLaunch = $handoffs->issue($context['user'], $browserRequest);
+        $this->assertSame('launch_ready', $firstLaunch['status']);
+        $this->assertSame($deviceId, $firstLaunch['device_id']);
+        $secondLaunch = $handoffs->issue($context['user'], $browserRequest, $deviceId);
+        $this->assertSame('launch_ready', $secondLaunch['status']);
 
-        $launchUrls = [];
-        foreach ($deviceIds as $deviceId) {
-            $launch = $handoffs->issue($context['user'], $browserRequest, $deviceId);
-            $this->assertSame('launch_ready', $launch['status']);
-            $this->assertSame($deviceId, $launch['device_id']);
-            $launchUrls[] = $launch['launch_url'];
-        }
-        $this->assertNotSame($launchUrls[0], $launchUrls[1]);
+        parse_str((string) parse_url($firstLaunch['launch_url'], PHP_URL_QUERY), $firstQuery);
+        $device = DesktopDevice::query()->with('employee')->findOrFail($deviceId);
+        $tokenId = (int) explode('|', $credential['access_token'], 2)[0];
+        $this->assertThrowsValidation(fn () => $handoffs->consume($context['user'], $device, [
+            'handoff_code' => (string) ($firstQuery['handoff'] ?? ''),
+        ], $tokenId));
     }
 
     public function test_successful_mfa_completion_issues_a_desktop_handoff_after_session_rotation(): void

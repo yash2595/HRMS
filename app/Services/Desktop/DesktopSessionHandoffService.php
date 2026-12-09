@@ -128,6 +128,11 @@ class DesktopSessionHandoffService
             return ['status' => 'not_paired', 'devices' => []];
         }
         if ($deviceId === null && $devices->count() > 1) {
+            $cache = Cache::store('database');
+            $cache->lock($this->employeeLockKey((int) $employee->getKey()), 30)->block(5, function () use ($employee): void {
+                $this->clearEmployeeHandoffs((int) $employee->getKey());
+            });
+
             return [
                 'status' => 'device_selection_required',
                 'devices' => $devices->map(static fn (DesktopDevice $device): array => [
@@ -164,7 +169,7 @@ class DesktopSessionHandoffService
             : null;
         $cache = Cache::store('database');
 
-        $cache->lock($this->deviceLockKey((int) $device->getKey()), 5)->block(3, function () use (
+        $cache->lock($this->employeeLockKey((int) $employee->getKey()), 30)->block(5, function () use (
             $cache,
             $device,
             $employee,
@@ -177,30 +182,74 @@ class DesktopSessionHandoffService
             $systemSession,
             $expiresAt,
             $ttl,
+            $actor,
+            $request,
         ): void {
-            $cache->put($this->handoffKey($handoffHash), [
-                'device_id' => (int) $device->getKey(),
-                'employee_id' => (int) $employee->getKey(),
-                'system_access_session_id' => $accessSession['system_access_session_id'],
-                'session_ref' => $sessionRef,
-                'workspace_role_id' => (int) $workspaceRoleId,
-                'mfa_confirmed_at_utc' => $mfaConfirmedAt,
-                'mfa_secret_digest' => $mfaSecretDigest,
-                'expires_at_utc' => $expiresAt->format('Y-m-d\TH:i:s.u\Z'),
-            ], $ttl);
-            $cache->put($this->currentHandoffKey((int) $device->getKey()), $handoffHash, $ttl);
-            $cache->put(
-                $this->activeSessionKey((int) $device->getKey()),
-                [
-                    'system_access_session_id' => $accessSession['system_access_session_id'],
+            $activeSessionId = $this->accessSessions->activeSessionIdForEmployee((int) $employee->getKey(), $request);
+            if ($activeSessionId === null
+                || $activeSessionId !== (int) $accessSession['system_access_session_id']) {
+                throw new ConflictHttpException('This browser session was replaced by a newer sign-in. Sign in again to connect the desktop.');
+            }
+
+            $currentSystemSession = DB::table('system_access_sessions')
+                ->where('id', $activeSessionId)
+                ->where('employee_id', $employee->getKey())
+                ->where('status', 'active')
+                ->whereNull('logged_out_at_utc')
+                ->first(['logged_in_at_utc']);
+            $currentDevice = DesktopDevice::query()
+                ->whereKey($device->getKey())
+                ->where('employee_id', $employee->getKey())
+                ->where('status', 'active')
+                ->whereNotNull('access_token_id')
+                ->where('credential_expires_at_utc', '>', CarbonImmutable::now('UTC')->format('Y-m-d H:i:s.u'))
+                ->exists();
+            $lockedAt = CarbonImmutable::now('UTC');
+            if ($currentSystemSession === null
+                || ! $currentDevice
+                || ! $this->withinMaximumSessionDuration($currentSystemSession->logged_in_at_utc, $lockedAt)) {
+                throw new ConflictHttpException('This desktop or browser session is no longer active. Refresh and sign in again.');
+            }
+
+            $this->clearEmployeeHandoffs((int) $employee->getKey());
+            $cache->lock($this->deviceLockKey((int) $device->getKey()), 5)->block(3, function () use (
+                $cache,
+                $device,
+                $employee,
+                $accessSession,
+                $handoffHash,
+                $sessionRef,
+                $workspaceRoleId,
+                $mfaConfirmedAt,
+                $mfaSecretDigest,
+                $systemSession,
+                $expiresAt,
+                $ttl,
+            ): void {
+                $cache->put($this->handoffKey($handoffHash), [
+                    'device_id' => (int) $device->getKey(),
                     'employee_id' => (int) $employee->getKey(),
-                    'user_id' => (int) $employee->user_id,
+                    'system_access_session_id' => $accessSession['system_access_session_id'],
+                    'session_ref' => $sessionRef,
                     'workspace_role_id' => (int) $workspaceRoleId,
                     'mfa_confirmed_at_utc' => $mfaConfirmedAt,
                     'mfa_secret_digest' => $mfaSecretDigest,
-                ],
-                $this->sessionBindingTtl($systemSession->logged_in_at_utc),
-            );
+                    'expires_at_utc' => $expiresAt->format('Y-m-d\TH:i:s.u\Z'),
+                ], $ttl);
+                $cache->put($this->currentHandoffKey((int) $device->getKey()), $handoffHash, $ttl);
+                $cache->put(
+                    $this->activeSessionKey((int) $device->getKey()),
+                    [
+                        'system_access_session_id' => $accessSession['system_access_session_id'],
+                        'employee_id' => (int) $employee->getKey(),
+                        'user_id' => (int) $employee->user_id,
+                        'workspace_role_id' => (int) $workspaceRoleId,
+                        'mfa_confirmed_at_utc' => $mfaConfirmedAt,
+                        'mfa_secret_digest' => $mfaSecretDigest,
+                    ],
+                    $this->sessionBindingTtl($systemSession->logged_in_at_utc),
+                );
+            });
         });
 
         try {
@@ -418,20 +467,38 @@ class DesktopSessionHandoffService
             ->each(fn ($deviceId) => $this->clearDeviceBinding((int) $deviceId, $accessSessionId));
     }
 
-    public function revokeEmployeeHandoffs(int $employeeId): void
+    /** @param list<int>|null $onlyAccessSessionIds */
+    public function revokeEmployeeHandoffs(int $employeeId, ?array $onlyAccessSessionIds = null): void
     {
         $cache = Cache::store('database');
-        DesktopDevice::query()->where('employee_id', $employeeId)->orderBy('id')->pluck('id')
-            ->each(function ($deviceId) use ($cache): void {
+        $cache->lock($this->employeeLockKey($employeeId), 30)->block(5, function () use ($employeeId, $onlyAccessSessionIds): void {
+            $this->clearEmployeeHandoffs($employeeId, $onlyAccessSessionIds);
+        });
+    }
+
+    /** @param list<int>|null $onlyAccessSessionIds */
+    private function clearEmployeeHandoffs(int $employeeId, ?array $onlyAccessSessionIds = null): void
+    {
+        $cache = Cache::store('database');
+        DesktopDevice::query()->where('employee_id', $employeeId)->where('status', 'active')->orderBy('id')->pluck('id')
+            ->each(function ($deviceId) use ($cache, $onlyAccessSessionIds): void {
                 $deviceId = (int) $deviceId;
-                $cache->lock($this->deviceLockKey($deviceId), 5)->block(3, function () use ($cache, $deviceId): void {
+                $cache->lock($this->deviceLockKey($deviceId), 5)->block(3, function () use ($cache, $deviceId, $onlyAccessSessionIds): void {
+                    $bindingKey = $this->activeSessionKey($deviceId);
+                    $binding = $cache->get($bindingKey);
+                    if ($onlyAccessSessionIds !== null
+                        && (! is_array($binding)
+                            || ! in_array((int) ($binding['system_access_session_id'] ?? 0), $onlyAccessSessionIds, true))) {
+                        return;
+                    }
+
                     $currentKey = $this->currentHandoffKey($deviceId);
                     $currentHash = $cache->get($currentKey);
                     if (is_string($currentHash) && preg_match('/\A[a-f0-9]{64}\z/D', $currentHash) === 1) {
                         $cache->forget($this->handoffKey($currentHash));
                     }
                     $cache->forget($currentKey);
-                    $cache->forget($this->activeSessionKey($deviceId));
+                    $cache->forget($bindingKey);
                 });
             });
     }
@@ -527,5 +594,10 @@ class DesktopSessionHandoffService
     private function activeSessionKey(int $deviceId): string
     {
         return 'desktop:session-handoff:active-session:'.$deviceId;
+    }
+
+    private function employeeLockKey(int $employeeId): string
+    {
+        return 'desktop:session-handoff:employee-lock:'.$employeeId;
     }
 }
