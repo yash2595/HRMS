@@ -23,6 +23,7 @@ type YoutubePlayerInstance = {
   getPlayerState?: () => number;
   getPlaybackRate?: () => number;
   setPlaybackRate?: (rate: number) => void;
+  pauseVideo?: () => void;
 };
 
 type WindowWithYoutubeApi = Window & {
@@ -461,6 +462,15 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
         // Ignore cross-origin timing errors while frame mounts.
       }
     };
+    const pauseForFocusLoss = () => {
+      if (document.visibilityState === 'visible' && document.hasFocus()) return;
+      sendCommand('pauseVideo', []);
+      ytPlayerRef.current?.pauseVideo?.();
+      setYtPlaying(false);
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') pauseForFocusLoss();
+    };
     const subscribeYoutube = () => {
       try {
         youtubeRef.current?.contentWindow?.postMessage(JSON.stringify({ event: 'listening', id: 1, channel: 'widget' }), '*');
@@ -472,6 +482,10 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
     };
     const applyPlaybackUpdate = (playerState?: number, currentTime?: number, playbackRate?: number) => {
       if (disposed) return;
+      if (document.visibilityState !== 'visible' || !document.hasFocus()) {
+        pauseForFocusLoss();
+        return;
+      }
       receivedEvent = true;
       if (typeof playbackRate === 'number' && playbackRate > maxRate) {
         sendCommand('setPlaybackRate', [maxRate]);
@@ -513,6 +527,8 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
       applyPlaybackUpdate(payload.playerState, payload.currentTime, payload.playbackRate);
     };
     window.addEventListener('message', onMessage);
+    window.addEventListener('blur', pauseForFocusLoss);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     subscribeYoutube();
     void ensureYoutubeIframeApi().then((YT) => {
       if (disposed || !YT?.Player || !youtubeRef.current || ytBoundIframeRef.current === youtubeRef.current) return;
@@ -538,11 +554,14 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
     });
     return () => {
       disposed = true;
+      sendCommand('pauseVideo', []);
       ytPlayerRef.current = null;
       ytBoundIframeRef.current = null;
       setYtPlaying(false);
       window.clearInterval(handshakeTimer);
       window.removeEventListener('message', onMessage);
+      window.removeEventListener('blur', pauseForFocusLoss);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [section, snapshot.orientation.player_provider, snapshot.orientation.completed_at_utc, snapshot.orientation.duration_seconds, snapshot.orientation.max_playback_rate, youtubeEmbedSrc]);
 
@@ -697,6 +716,7 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
           <p className="success-notice">Orientation video completed at {formatTimestamp(snapshot.orientation.completed_at_utc)}. All onboarding details are now unlocked.</p>
           <button type="button" className="primary-button" onClick={() => setSection(3)}>Continue to Profile &amp; Onboarding Details</button>
         </> : snapshot.orientation.player_provider === 'youtube' && youtubeEmbedSrc ? <>
+          <p className="status">Playback pauses if you switch tabs or apps. YouTube controls its logo and links; HR must use a private video upload to keep playback entirely in this app.</p>
           <iframe id="onboarding-youtube-player" ref={youtubeRef} title="HR Orientation Video" src={youtubeEmbedSrc} allow="autoplay; encrypted-media" style={{ width: '100%', height: 420, border: 0, borderRadius: 12 }}
             onLoad={() => {
               try {
