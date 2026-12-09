@@ -11,7 +11,7 @@ return new class extends Migration
         if (Schema::hasTable('employee_action_plans')) {
             Schema::table('employee_action_plans', function (Blueprint $table): void {
                 if (! Schema::hasColumn('employee_action_plans', 'released_to_employee')) {
-                    $table->boolean('released_to_employee')->default(true)->after('status');
+                    $table->boolean('released_to_employee')->default(true);
                 }
             });
         }
@@ -19,10 +19,10 @@ return new class extends Migration
         if (Schema::hasTable('employees')) {
             Schema::table('employees', function (Blueprint $table): void {
                 if (! Schema::hasColumn('employees', 'probation_ends_on')) {
-                    $table->date('probation_ends_on')->nullable()->after('joining_date');
+                    $table->date('probation_ends_on')->nullable();
                 }
                 if (! Schema::hasColumn('employees', 'probation_extended_to')) {
-                    $table->date('probation_extended_to')->nullable()->after('probation_ends_on');
+                    $table->date('probation_extended_to')->nullable();
                 }
             });
         }
