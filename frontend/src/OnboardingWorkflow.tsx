@@ -1610,7 +1610,7 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
       </Panel>;
     }
 
-    return <><Panel title="Onboarding status"><div className="onboarding-stage"><span>Server-authoritative stage</span><strong>{formatEnumText(snapshot.status.stage)}</strong></div>
+    return <Panel title="Onboarding status"><div className="onboarding-stage"><span>Server-authoritative stage</span><strong>{formatEnumText(snapshot.status.stage)}</strong></div>
       {snapshot.status.review_notes && <div className="review-notes"><strong>HR feedback</strong><p>{snapshot.status.review_notes}</p></div>}
       <ul className="onboarding-checklist">{onboardingSections.slice(0, 8).map((label, index) => <li key={label}><button className="text-button" disabled={!onboardingSectionUnlocked(index, passwordConfirmed, snapshot)} onClick={() => { setError(''); setNotice(''); setSection(index); }}>{label}</button></li>)}</ul>
       {snapshot.status.stage === 'profile_pending' && <button className="primary-button" disabled={busy} onClick={() => void perform('Profile stage submitted. Required policy/orientation steps are still server checked.', () => saveJson('/api/v1/onboarding/profile-submit', 'POST', {}))}>Save profile and continue</button>}
@@ -1623,7 +1623,7 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
       })}>Submit onboarding to HR</button>}
       {snapshot.status.stage === 'hr_review' && <p className="status">Your onboarding is under review. Regular employee workspace access remains server-restricted.</p>}
       {snapshot.status.stage === 'approved' && <p className="success-notice">HR approved onboarding. The backend still enforces joining-date and account eligibility before employee workspace access.</p>}
-    </Panel><Panel title="Important"><p>Information is saved to the authenticated backend, not browser local storage. Signing out remains available even with incomplete onboarding.</p></Panel></>;
+    </Panel>;
   })();
 
   const canAdvance = section < onboardingSections.length - 1
