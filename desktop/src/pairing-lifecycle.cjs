@@ -14,7 +14,11 @@ class DesktopPairingLifecycle {
 
   async pair(pairingCode, clientDeviceUuid) {
     if (this.inFlight) return { status: 'already_pairing' };
-    if (this.getCredentials()?.accessToken) return { status: 'already_paired' };
+    const existing = this.getCredentials();
+    const existingExpiry = Date.parse(existing?.credentialExpiresAtUtc ?? '');
+    if (existing?.accessToken && (!existing?.credentialExpiresAtUtc || (Number.isFinite(existingExpiry) && existingExpiry > this.now()))) {
+      return { status: 'already_paired' };
+    }
     if (typeof pairingCode !== 'string' || !/^[a-f0-9]{64}$/i.test(pairingCode)
       || typeof clientDeviceUuid !== 'string' || !DEVICE_UUID.test(clientDeviceUuid)) return { status: 'invalid_link' };
     if (!this.credentialStore?.available()) return { status: 'encryption_unavailable' };
