@@ -23,6 +23,7 @@ import { canSwitchWorkspace, roleFromWorkspace, type Role } from './workspace';
 type NavItem = { label: string; path: string; icon: PortalIconName; endpoint?: string; group?: string };
 
 const DESKTOP_PAIRED_ON_THIS_BROWSER = 'eev.desktop.companion.paired.v1';
+const DESKTOP_LAST_DEVICE_ID = 'eev.desktop.companion.last_device_id.v1';
 const DESKTOP_INSTALLER_REQUESTED_ON_THIS_BROWSER = 'eev.desktop.installer.requested.v1';
 // Do not silently ship the unsigned review build. A production installer must be
 // explicitly published and configured after it has been signed.
@@ -36,6 +37,31 @@ function isDesktopPairedOnThisBrowser(): boolean {
 function rememberDesktopPairedOnThisBrowser(): void {
   try { window.localStorage.setItem(DESKTOP_PAIRED_ON_THIS_BROWSER, '1'); }
   catch { /* Pairing still succeeds when browser storage is unavailable. */ }
+}
+
+function getLastDesktopDeviceId(): number | undefined {
+  try {
+    const raw = window.localStorage.getItem(DESKTOP_LAST_DEVICE_ID);
+    const parsed = raw ? Number(raw) : NaN;
+    return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function rememberLastDesktopDeviceId(deviceId?: number | null): void {
+  if (typeof deviceId !== 'number' || !Number.isInteger(deviceId) || deviceId <= 0) return;
+  try { window.localStorage.setItem(DESKTOP_LAST_DEVICE_ID, String(deviceId)); }
+  catch { /* Handoff still succeeds when browser storage is unavailable. */ }
+}
+
+function triggerDesktopLaunchUrl(url: string): void {
+  const link = document.createElement('a');
+  link.href = url;
+  link.style.display = 'none';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
 }
 
 function hasDesktopInstallerBeenRequested(): boolean {
@@ -402,11 +428,22 @@ function DesktopHandoffNotice({ handoff, onRefresh, onHandoffReady, refreshing, 
   const [copiedUrl, setCopiedUrl] = useState('');
   const [handoffClock, setHandoffClock] = useState(Date.now);
   const [desktopPairedHere, setDesktopPairedHere] = useState(isDesktopPairedOnThisBrowser);
+  const launchedUrlsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (handoff?.status !== 'launch_ready') return;
     const timer = window.setInterval(() => setHandoffClock(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [handoff]);
+  useEffect(() => {
+    if (desktopHeartbeatFresh || !handoff || handoff.status !== 'launch_ready') return;
+    const expiry = Date.parse(handoff.expires_at_utc ?? '');
+    if (!Number.isFinite(expiry) || expiry <= Date.now()) return;
+    const url = safeDesktopLaunchUrl(handoff.launch_url);
+    if (!url || launchedUrlsRef.current.has(url)) return;
+    launchedUrlsRef.current.add(url);
+    rememberDesktopPairedOnThisBrowser();
+    triggerDesktopLaunchUrl(url);
+  }, [handoff, desktopHeartbeatFresh]);
   const copyLink = async (value: string, label: string) => {
     try {
       await navigator.clipboard.writeText(value);
@@ -432,6 +469,7 @@ function DesktopHandoffNotice({ handoff, onRefresh, onHandoffReady, refreshing, 
         const pairedDevice = devices.find((device) => device.client_device_uuid === enrollment.clientDeviceUuid && device.status === 'active');
         if (pairedDevice) {
           rememberDesktopPairedOnThisBrowser();
+          rememberLastDesktopDeviceId(pairedDevice.id);
           setDesktopPairedHere(true);
           setEnrollment(null);
           setPairingMessage('Desktop paired. Preparing a one-time session handoff…');
@@ -577,7 +615,15 @@ export function App() {
     enabled: Boolean(user && !user.initial_setup_required && onboardingAllowed && workspace?.permissions.includes('desktop.devices.manage-own')),
     staleTime: 60_000,
   });
-  const activeDesktopDevices = desktopDevicesQuery.data?.filter((device) => device.status === 'active') ?? [];
+  const activeDesktopDevices = useMemo(
+    () => desktopDevicesQuery.data?.filter((device) => device.status === 'active') ?? [],
+    [desktopDevicesQuery.data],
+  );
+  const livePresenceDevice = desktopPresenceQuery.data?.data?.[0];
+  const desktopOnline = livePresenceDevice?.connection_state === 'online';
+  const desktopHeartbeatAt = Date.parse(livePresenceDevice?.last_heartbeat_at_utc ?? '');
+  const desktopReferenceNow = Math.max(presenceNowMs, desktopPresenceQuery.dataUpdatedAt || 0);
+  const desktopHeartbeatFresh = desktopOnline && Number.isFinite(desktopHeartbeatAt) && desktopReferenceNow - desktopHeartbeatAt <= 90_000;
   const restoredDesktopHandoff: DesktopHandoff = desktopDevicesQuery.isSuccess
     ? activeDesktopDevices.length === 0 ? { status: 'not_paired' } : {
       status: 'device_selection_required',
@@ -642,11 +688,45 @@ export function App() {
       mutateWorkspace(user.workspaces[0].id);
     }
   }, [user, role, changeWorkspace.isIdle, mutateWorkspace]);
-  const refreshDesktop = useMutation({ mutationFn: (deviceId?: number) => issueDesktopHandoff(deviceId),
-    onSuccess: setDesktopHandoff, onError: () => setDesktopHandoff({ status: 'unavailable' }) });
+  const autoHandoffKeyRef = useRef<string | null>(null);
+  const refreshDesktop = useMutation({
+    mutationFn: (deviceId?: number) => issueDesktopHandoff(deviceId ?? getLastDesktopDeviceId()),
+    onSuccess: (handoff, requestedDeviceId) => {
+      const resolvedDeviceId = requestedDeviceId ?? (activeDesktopDevices.length === 1 ? activeDesktopDevices[0].id : undefined);
+      rememberLastDesktopDeviceId(resolvedDeviceId);
+      setDesktopHandoff(handoff);
+    },
+    onError: () => setDesktopHandoff({ status: 'unavailable' }),
+  });
+  const refreshDesktopMutate = refreshDesktop.mutate;
+  useEffect(() => {
+    if (!user || user.initial_setup_required || !role || !onboardingAllowed) return;
+    if (desktopHandoff || desktopHeartbeatFresh || !desktopDevicesQuery.isSuccess || activeDesktopDevices.length === 0) return;
+    if (role === 'Employee' && desktopPresenceQuery.isPending) return;
+    const preferredDeviceId = activeDesktopDevices.length === 1
+      ? activeDesktopDevices[0].id
+      : activeDesktopDevices.find((device) => device.id === getLastDesktopDeviceId())?.id;
+    if (!preferredDeviceId) return;
+    const key = `${user.id}:${workspace?.id ?? 0}:${preferredDeviceId}`;
+    if (autoHandoffKeyRef.current === key) return;
+    autoHandoffKeyRef.current = key;
+    refreshDesktopMutate(preferredDeviceId);
+  }, [
+    user,
+    role,
+    workspace?.id,
+    onboardingAllowed,
+    desktopHandoff,
+    desktopHeartbeatFresh,
+    desktopDevicesQuery.isSuccess,
+    desktopPresenceQuery.isPending,
+    activeDesktopDevices,
+    refreshDesktopMutate,
+  ]);
 
   async function completeAuthentication(response: AuthenticationResponse): Promise<void> {
     queryClient.clear(); setAuthNotice(''); setDesktopShutdownUrl(null); setSwitchError(''); setLogoutError('');
+    autoHandoffKeyRef.current = null;
     const authenticatedUser = await currentUser();
     queryClient.setQueryData(['me'], authenticatedUser);
     if (roleFromWorkspace(authenticatedUser.active_workspace) === 'Employee') requestFirstDesktopInstallerDownload();
@@ -662,7 +742,7 @@ export function App() {
     if (['not_required', 'approved'].includes(onboarding.stage)) {
       setDesktopHandoff(response.desktop_companion ?? null);
       if (!response.desktop_companion) {
-        void issueDesktopHandoff()
+        void issueDesktopHandoff(getLastDesktopDeviceId())
           .then((handoff) => {
             if (queryClient.getQueryData<CurrentUser>(['me'])?.id === authenticatedUser.id) setDesktopHandoff(handoff);
           })
@@ -756,11 +836,6 @@ export function App() {
   const filteredNavItems = searchTerm.trim()
     ? items.filter((item) => item.label.toLowerCase().includes(searchTerm.trim().toLowerCase()))
     : [];
-  const livePresenceDevice = desktopPresenceQuery.data?.data?.[0];
-  const desktopOnline = livePresenceDevice?.connection_state === 'online';
-  const desktopHeartbeatAt = Date.parse(livePresenceDevice?.last_heartbeat_at_utc ?? '');
-  const desktopReferenceNow = Math.max(presenceNowMs, desktopPresenceQuery.dataUpdatedAt || 0);
-  const desktopHeartbeatFresh = desktopOnline && Number.isFinite(desktopHeartbeatAt) && desktopReferenceNow - desktopHeartbeatAt <= 90_000;
   const desktopStatusLabel = desktopOnline
     ? (livePresenceDevice?.work_state === 'system_active'
       ? `Online · Active${livePresenceDevice.today_productivity_percent != null ? ` (${livePresenceDevice.today_productivity_percent}% input)` : ''}`
