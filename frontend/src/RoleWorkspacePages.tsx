@@ -2,6 +2,7 @@
 import { useMemo, useRef, useState, type FormEvent } from 'react';
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
+import { EevLogo } from './BrandLogo';
 import { ApiError, api, apiBlob } from './api';
 import { CandidateReviewSummary } from './OnboardingWorkflow';
 import { loadReviewDetails } from './onboarding';
@@ -1448,7 +1449,7 @@ export function InitialOrganizationSetup({ employee, onSetupComplete }: {
   onSetupComplete: () => void;
 }) {
   return <div className="auth-app organization-setup-app"><main className="organization-setup-shell">
-    <header className="organization-setup-header"><span className="brand-mark" aria-hidden="true">E</span><div><p className="hero-kicker">Secure first-time setup</p><h1>Welcome, {employee.name}</h1><p>Configure the company office boundary to unlock your Admin workspace.</p></div></header>
+    <header className="organization-setup-header"><span className="brand-mark brand-logo" aria-hidden="true"><EevLogo /></span><div><p className="hero-kicker">Secure first-time setup</p><h1>Welcome, {employee.name}</h1><p>Configure the company office boundary to unlock your Admin workspace.</p></div></header>
     <OfficeGeofenceManager initialSetupEmployee={employee} onSetupComplete={onSetupComplete} />
   </main></div>;
 }

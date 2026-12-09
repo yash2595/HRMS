@@ -7,6 +7,7 @@ import {
   switchWorkspace, verifyMfa, type AuthenticationResponse, type CurrentUser, type DesktopHandoff,
 } from './api';
 import { captureLoginLocation, LocationCaptureError, LOGIN_LOCATION_CAPTURE_TIMEOUT_MS, signInWithLocationFallback, formatLocationCaptureError } from './auth';
+import { EevLogo } from './BrandLogo';
 import { PortalIcon, type PortalIconName } from './charts';
 import { initialsFromName } from './format';
 const OnboardingWorkflow = lazy(() => import('./OnboardingWorkflow').then((module) => ({ default: module.OnboardingWorkflow })));
@@ -222,14 +223,7 @@ function ResourcePage({ item, role, user }: { item: NavItem; role: Role; user: C
 }
 
 function AuthPanel({ title, description, children }: { title: string; description: string; children: ReactNode }) {
-  return <div className="login-page"><section className="login-panel"><div className="brand-mark">E</div><h1>{title}</h1><p>{description}</p>{children}</section></div>;
-}
-
-function EevLogo() {
-  return <svg viewBox="0 0 40 40" width="40" height="40" fill="none" stroke="url(#eev-brand-gradient)" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <defs><linearGradient id="eev-brand-gradient" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stopColor="#2ee6c8" /><stop offset="1" stopColor="#7be37a" /></linearGradient></defs>
-    <path d="M6 30c4 2 12 2 18-4 5-5 7-11 10-16-9 0-17 2-22 8-3 3-4 7-6 12zM12 24c5-1 10-4 14-10" />
-  </svg>;
+  return <div className="login-page"><section className="login-panel"><div className="brand-mark brand-logo"><EevLogo /></div><h1>{title}</h1><p>{description}</p>{children}</section></div>;
 }
 
 function describeAuthFailure(error: unknown): string {
