@@ -328,9 +328,21 @@ function RequestForm({ kind, onDone }: { kind: 'leave' | 'wfh' | 'overtime' | 'o
     overtime: [['requested_minutes','Requested minutes','number'],['regular_work_summary','Regular work summary','textarea'],['overtime_work_summary','Overtime work summary','textarea'],['reason','Reason','textarea']],
     official: [['duty_date','Duty date','date'],['starts_at','Start time','datetime-local'],['ends_at','End time','datetime-local'],['visit_location','Visit location','text'],['purpose','Purpose','textarea'],['work_description','Work description','textarea']],
   };
+  const leaveDaysCount = (() => {
+    if (kind !== 'leave') return 0;
+    if (form.half_day === 'true') return 0.5;
+    const s = Date.parse(form.starts_on || '');
+    const e = Date.parse(form.ends_on || '');
+    if (!Number.isFinite(s) || !Number.isFinite(e) || e < s) return 0;
+    return Math.round((e - s) / 86_400_000) + 1;
+  })();
   return <form className="employee-action-form" onSubmit={(event: FormEvent) => { event.preventDefault(); setMessage(''); mutation.mutate(); }}>
     <h3>New {kind === 'official' ? 'official duty' : kind === 'wfh' ? 'WFH' : kind} request</h3>
-    {kind === 'leave' && <label>Leave type<select required value={form.leave_type_id ?? ''} onChange={(e) => setForm({ ...form, leave_type_id: e.target.value })}><option value="">Choose a type</option>{records(query.data?.data).map((r) => <option key={String((r as Record<string, unknown>).id)} value={String((r as Record<string, unknown>).id)}>{String((r as Record<string, unknown>).name ?? (r as Record<string, unknown>).code)}</option>)}</select></label>}
+    {kind === 'leave' && <>
+      <label>Leave type<select required value={form.leave_type_id ?? ''} onChange={(e) => setForm({ ...form, leave_type_id: e.target.value })}><option value="">Choose a type</option>{records(query.data?.data).map((r) => <option key={String((r as Record<string, unknown>).id)} value={String((r as Record<string, unknown>).id)}>{String((r as Record<string, unknown>).name ?? (r as Record<string, unknown>).code)}</option>)}</select></label>
+      <label>Pay classification<select value={form.pay_classification || 'paid'} onChange={(e) => setForm({ ...form, pay_classification: e.target.value })}><option value="paid">Paid leave</option><option value="unpaid">Unpaid leave (LWP)</option></select></label>
+      <label style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}><input type="checkbox" style={{ width: 'auto' }} checked={form.half_day === 'true'} onChange={(e) => setForm((s) => ({ ...s, half_day: e.target.checked ? 'true' : 'false', ends_on: e.target.checked ? s.starts_on : s.ends_on }))} /> Half-day leave</label>
+    </>}
     {kind === 'overtime' && <>
       {attendanceQuery.isError && <p role="alert">Your attendance sessions could not be loaded. Overtime submission is unavailable.</p>}
       {attendanceQuery.isPending && <p role="status">Loading your attendance sessions…</p>}
@@ -340,7 +352,8 @@ function RequestForm({ kind, onDone }: { kind: 'leave' | 'wfh' | 'overtime' | 'o
     </>}
     {kind === 'wfh' && <label>Timezone<input value={form.timezone} onChange={(e) => setForm({ ...form, timezone: e.target.value })} /></label>}
     {kind === 'official' && <><label>Period<select value={form.period_type} onChange={(e) => setForm({ ...form, period_type: e.target.value })}><option value="full_day">Full day</option><option value="partial_day">Partial day</option></select></label><label>Timezone<input value={form.timezone} onChange={(e) => setForm({ ...form, timezone: e.target.value })} /></label></>}
-    {fields[kind].map(([key, label, type]) => <label key={key}>{label}{type === 'textarea' ? <textarea required={key !== 'work_description' && key !== 'regular_work_summary'} value={form[key] ?? ''} onChange={(e) => setForm({ ...form, [key]: e.target.value })} /> : <input required type={type} value={form[key] ?? ''} onChange={(e) => setForm({ ...form, [key]: e.target.value })} />}</label>)}
+    {fields[kind].map(([key, label, type]) => <label key={key}>{label}{type === 'textarea' ? <textarea required={key !== 'work_description' && key !== 'regular_work_summary'} value={form[key] ?? ''} onChange={(e) => setForm({ ...form, [key]: e.target.value })} /> : <input required type={type} disabled={kind === 'leave' && key === 'ends_on' && form.half_day === 'true'} value={form[key] ?? ''} onChange={(e) => setForm((s) => ({ ...s, [key]: e.target.value, ...(kind === 'leave' && key === 'starts_on' && s.half_day === 'true' ? { ends_on: e.target.value } : {}) }))} />}</label>)}
+    {kind === 'leave' && leaveDaysCount > 0 && <p className="status">Requested duration: <strong>{leaveDaysCount}</strong> {leaveDaysCount === 1 ? 'day' : 'days'} ({form.pay_classification === 'unpaid' ? 'Unpaid' : 'Paid'})</p>}
     <button className="primary-button" disabled={mutation.isPending || (kind === 'overtime' && (attendanceQuery.isPending || attendanceQuery.isError || attendanceDays.length === 0))}>{mutation.isPending ? 'Submitting…' : 'Submit request'}</button>{message && <p role={mutation.isError ? 'alert' : 'status'}>{message}</p>}
   </form>;
 }
@@ -862,9 +875,27 @@ function TcrEditor({ employeeId, onSaved }: { employeeId: number; onSaved: () =>
     onError: (error) => setNotice(error instanceof ApiError ? error.message : 'Revision draft was not created.'),
   });
   const totalMinutes = tcrMinutesTotal(entries);
+  const overlapError = (() => {
+    const timed = entries
+      .map((entry, idx) => {
+        const match = /^(\d{2}):(\d{2})$/.exec(entry.start_time.trim());
+        const mins = entry.hours * 60 + entry.minutes;
+        if (!match || mins <= 0) return null;
+        const start = Number(match[1]) * 60 + Number(match[2]);
+        return { idx: idx + 1, start, end: start + mins };
+      })
+      .filter((item): item is { idx: number; start: number; end: number } => item !== null)
+      .sort((a, b) => a.start - b.start);
+    for (let i = 1; i < timed.length; i += 1) {
+      if (timed[i].start < timed[i - 1].end) {
+        return `Work entry ${timed[i - 1].idx} and Work entry ${timed[i].idx} have overlapping times. Adjust start times or durations.`;
+      }
+    }
+    return null;
+  })();
   const editable = reportStatus === '' || reportStatus === 'draft';
   const revisionAllowed = ['rejected', 'clarification_requested', 'approved', 'locked'].includes(reportStatus);
-  const valid = entries.length > 0 && totalMinutes > 0 && totalMinutes <= 1440 && entries.every((entry) => entry.work_description.trim() !== '' && entry.hours >= 0 && entry.hours <= 24 && entry.minutes >= 0 && entry.minutes <= 59 && entry.hours * 60 + entry.minutes > 0);
+  const valid = entries.length > 0 && totalMinutes > 0 && totalMinutes <= 1440 && !overlapError && entries.every((entry) => entry.work_description.trim() !== '' && entry.hours >= 0 && entry.hours <= 24 && entry.minutes >= 0 && entry.minutes <= 59 && entry.hours * 60 + entry.minutes > 0);
   const edit = (index: number, key: keyof TcrEntryDraft, value: string | number) => setEntries((current) => current.map((entry, entryIndex) => entryIndex === index ? { ...entry, [key]: value } : entry));
   const historyRows = records(history.data?.data) as Record<string, unknown>[];
   return <section className="glass-card employee-action-form">
@@ -884,6 +915,7 @@ function TcrEditor({ employeeId, onSaved }: { employeeId: number; onSaved: () =>
         <button className="text-button" type="button" onClick={() => setEntries((current) => current.filter((_, entryIndex) => entryIndex !== index))}>Remove entry</button></fieldset>)}
       <div className="employee-actions"><button type="button" disabled={entries.length >= 50} onClick={() => setEntries((current) => [...current, emptyTcrEntry()])}>Add work entry</button><button className="secondary-button" type="button" disabled={mutation.isPending || !valid} onClick={() => mutation.mutate()}>{mutation.isPending ? 'Saving…' : 'Save draft'}</button><button className="primary-button" type="button" disabled={!reportId || !valid || submit.isPending || reportStatus !== 'draft'} onClick={() => submit.mutate()}>{submit.isPending ? 'Submitting…' : 'Submit report'}</button></div>
       {totalMinutes > 1440 && <p role="alert" className="status error">Daily allocation exceeds 24 hours. Review entries before saving.</p>}
+      {overlapError && <p role="alert" className="status error">{overlapError}</p>}
     </>}
     {!editable && <><p className="status">This report is {formatEnumText(reportStatus).toLowerCase()}. Submitted records are read-only; use a controlled revision when the backend permits it.</p>{revisionAllowed && <><label>Revision reason<textarea minLength={3} maxLength={2000} value={revisionReason} onChange={(event) => setRevisionReason(event.target.value)} /></label><button type="button" disabled={!reportId || revisionReason.trim().length < 3 || revise.isPending} onClick={() => revise.mutate()}>{revise.isPending ? 'Creating…' : 'Create revision draft'}</button></>}</>}
     {history.isPending && <p role="status">Loading recent TCR history…</p>}{history.isError && <p role="alert" className="status error">TCR history is unavailable.</p>}

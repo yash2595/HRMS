@@ -647,6 +647,8 @@ function RoleNotificationActions({ notifications }: { notifications?: PagePayloa
 function ApprovalQueue() {
   const queryClient = useQueryClient();
   const query = useQuery({ queryKey: ['role-approval-queue'], queryFn: () => api<PagePayload>('/api/v1/approvals?per_page=50'), refetchInterval: 60_000, refetchIntervalInBackground: false });
+  const [categoryFilter, setCategoryFilter] = useState('all');
+  const [statusFilter, setStatusFilter] = useState('all');
   const [reasons, setReasons] = useState<Record<string, string>>({}); const [choices, setChoices] = useState<Record<string, string>>({}); const [minutes, setMinutes] = useState<Record<string, string>>({});
   const [selectedTcr, setSelectedTcr] = useState<{ category: string; id: string } | null>(null);
   const [entryDurations, setEntryDurations] = useState<Record<string, { hours: string; minutes: string }>>({});
@@ -661,8 +663,34 @@ function ApprovalQueue() {
   const detailRequest = detail.data?.request && typeof detail.data.request === 'object' ? detail.data.request as Record<string, unknown> : null;
   const detailEntries = Array.isArray(detailRequest?.entries) ? detailRequest.entries as Row[] : [];
   const decision = useMutation({ mutationFn: ({ category, id, value, approvedMinutes, entryAdjustments }: { category: string; id: string; value: string; approvedMinutes?: number; entryAdjustments?: Array<{ entry_id: number; hours: number; minutes: number }> }) => api(`/api/v1/approvals/${encodeURIComponent(category)}/${encodeURIComponent(id)}/decision`, { method: 'POST', body: JSON.stringify({ decision: value, reason: reasons[`${category}:${id}`]?.trim(), ...(approvedMinutes ? { approved_minutes: approvedMinutes } : {}), ...(entryAdjustments ? { entry_adjustments: entryAdjustments } : {}) }) }), onSuccess: () => { void queryClient.invalidateQueries({ queryKey: ['role-approval-queue'] }); if (selectedTcr) void queryClient.invalidateQueries({ queryKey: ['role-approval-detail', selectedTcr.category, selectedTcr.id] }); setSelectedTcr(null); } });
-  const items = rows(query.data?.data).filter((row) => typeof row.category === 'string' && (row.request_id !== undefined || row.id !== undefined));
-  return <section className="glass-card employee-data-card"><h2>Approval actions</h2>{query.isError && <p role="alert" className="status error">Approval queue unavailable for this workspace.</p>}{query.isPending && <p role="status">Loading approval queue…</p>}
+  const allItems = rows(query.data?.data).filter((row) => typeof row.category === 'string' && (row.request_id !== undefined || row.id !== undefined));
+  const approvalCategories = [
+    ['all', 'All categories'],
+    ['leave', 'Leave'],
+    ['tcr', 'TCR'],
+    ['incentive', 'Incentives'],
+    ['finance_expense', 'Expenses'],
+    ['finance_invoice', 'Invoices'],
+    ['finance_revenue', 'Revenue'],
+    ['attendance_correction', 'Attendance'],
+    ['wfh', 'WFH'],
+    ['overtime', 'Overtime'],
+    ['official_duty', 'On Duty'],
+  ] as const;
+  const approvalStatuses = ['all', 'pending', 'approved', 'rejected', 'overdue'] as const;
+  const items = allItems.filter((row) => {
+    if (categoryFilter !== 'all' && String(row.category) !== categoryFilter) return false;
+    if (statusFilter === 'all') return true;
+    if (statusFilter === 'overdue') return Boolean(row.is_overdue ?? row.overdue);
+    return String(row.status ?? 'pending').toLowerCase() === statusFilter;
+  });
+  return <section className="glass-card employee-data-card"><h2>Approval actions</h2>
+    <div className="role-form" style={{ marginBottom: 12 }}>
+      <label>Category<select value={categoryFilter} onChange={(e) => setCategoryFilter(e.target.value)}>{approvalCategories.map(([val, lbl]) => <option key={val} value={val}>{lbl}</option>)}</select></label>
+      <label>Status<select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>{approvalStatuses.map((st) => <option key={st} value={st}>{st === 'all' ? 'All statuses' : formatEnumText(st)}</option>)}</select></label>
+    </div>
+    {query.isError && <p role="alert" className="status error">Approval queue unavailable for this workspace.</p>}{query.isPending && <p role="status">Loading approval queue…</p>}
+    {!query.isPending && !query.isError && items.length === 0 && <p className="status">No approval requests match the selected filters.</p>}
     {items.map((row, index) => { const category = String(row.category); const id = String(row.request_id ?? row.id); const key = `${category}:${id}`; const selected = choices[key] ?? 'approved'; const options = category === 'tcr' ? ['approved', 'modified', 'rejected', 'clarification_requested'] : category === 'leave' ? ['approved', 'rejected', 'clarification_requested'] : ['approved', 'rejected']; const isSelectedTcr = selectedTcr?.category === category && selectedTcr.id === id; const hasReduction = detailEntries.some((entry) => { const duration = Number(entry.duration_minutes ?? 0); const value = entryDurations[String(entry.id)] ?? { hours: String(Math.floor(duration / 60)), minutes: String(duration % 60) }; return Number(value.hours) * 60 + Number(value.minutes) < duration; }); return <form className="role-approval-row" key={key || index} onSubmit={(event) => event.preventDefault()}><p><strong>{formatEnumText(category)}</strong> · {cleanSummaryText(row, ['category', 'request_id', 'id'])}</p>{category === 'tcr' && <button type="button" className="secondary-button" onClick={() => setSelectedTcr(isSelectedTcr ? null : { category, id })}>{isSelectedTcr ? 'Hide TCR details' : 'Review TCR entries'}</button>}{isSelectedTcr && <div className="role-tcr-review"><h3>Submitted TCR details</h3>{detail.isPending ? <p role="status">Loading authorized TCR entries…</p> : detail.isError ? <p role="alert" className="status error">TCR details could not be loaded; no review decision can be submitted.</p> : <>{detailEntries.length === 0 ? <p className="status">This report has no reviewable entries.</p> : <div className="employee-table-wrap"><table><thead><tr><th>Work</th><th>Claimed duration</th>{selected === 'modified' && <th>Approved duration</th>}</tr></thead><tbody>{detailEntries.map((entry) => { const entryId = String(entry.id); const claimed = Number(entry.duration_minutes ?? 0); const value = entryDurations[entryId] ?? { hours: String(Math.floor(claimed / 60)), minutes: String(claimed % 60) }; return <tr key={entryId}><td>{String(entry.work_description ?? 'Work entry')}<br /><small>{String(entry.project_name ?? 'Unallocated')} · {String(entry.task_title ?? 'No task')}</small></td><td>{Math.floor(claimed / 60)} h {claimed % 60} min</td>{selected === 'modified' && <td><div className="role-form"><label>Hours<input type="number" min="0" max="24" value={value.hours} onChange={(event) => setEntryDurations((current) => ({ ...current, [entryId]: { ...value, hours: event.target.value } }))} /></label><label>Minutes<input type="number" min="0" max="59" value={value.minutes} onChange={(event) => setEntryDurations((current) => ({ ...current, [entryId]: { ...value, minutes: event.target.value } }))} /></label></div></td>}</tr>; })}</tbody></table></div>}{selected === 'modified' && <p className="status">Modified approval creates an approved successor version; the submitted source stays locked in history. Reduce at least one entry. Entries cannot be increased or removed.</p>}</>}</div>}<label>Decision<select value={selected} onChange={(event) => setChoices((current) => ({ ...current, [key]: event.target.value }))}>{options.map((option) => <option key={option} value={option}>{option.replaceAll('_', ' ')}</option>)}</select></label>{category === 'overtime' && selected === 'approved' && <label>Approved minutes<input required type="number" min="1" max="65535" value={minutes[key] ?? ''} onChange={(event) => setMinutes((current) => ({ ...current, [key]: event.target.value }))} /></label>}<label>Decision reason<textarea required minLength={3} maxLength={2000} value={reasons[key] ?? ''} onChange={(event) => setReasons((current) => ({ ...current, [key]: event.target.value }))} /></label><div className="role-action-row"><button className="primary-button" disabled={!reasons[key]?.trim() || (category === 'overtime' && selected === 'approved' && !minutes[key]) || (category === 'tcr' && (detail.isError || (selected === 'modified' && (!isSelectedTcr || detail.isPending || !hasReduction)))) || decision.isPending} onClick={() => decision.mutate({ category, id, value: selected, ...(category === 'overtime' && selected === 'approved' ? { approvedMinutes: Number(minutes[key]) } : {}), ...(category === 'tcr' && selected === 'modified' ? { entryAdjustments: detailEntries.map((entry) => { const duration = Number(entry.duration_minutes ?? 0); const value = entryDurations[String(entry.id)] ?? { hours: String(Math.floor(duration / 60)), minutes: String(duration % 60) }; return { entry_id: Number(entry.id), hours: Number(value.hours), minutes: Number(value.minutes) }; }) } : {}) })}>Submit decision</button></div></form>; })}
     {decision.isError && <p role="alert" className="status error">{decision.error instanceof ApiError ? decision.error.message : 'Decision was not saved.'}</p>}{decision.isSuccess && <p role="status">Decision saved and history refreshed.</p>}</section>;
 }
@@ -1129,6 +1157,59 @@ function AutomationControlCentre() {
 }
 
 type NotificationRuleDraft = { enabled: boolean; email: boolean; after_minutes: string; repeat_minutes: string; delay_minutes: string };
+
+function AdminSystemSettings() {
+  const client = useQueryClient();
+  const settings = useQuery({
+    queryKey: ['admin-system-settings'],
+    queryFn: () => api<{ data?: Record<string, { value?: unknown; updated_at_utc?: string | null; update_endpoint?: string }> }>('/api/v1/admin/system-settings'),
+  });
+  const currentHours = settings.data?.data?.['finance.monthly_cost_basis_hours']?.value;
+  const updatedAt = settings.data?.data?.['finance.monthly_cost_basis_hours']?.updated_at_utc;
+  const [hoursInput, setHoursInput] = useState('');
+  const [reason, setReason] = useState('');
+  const [notice, setNotice] = useState('');
+  const effectiveHours = hoursInput !== '' ? hoursInput : (typeof currentHours === 'number' || typeof currentHours === 'string' ? String(currentHours) : '160');
+
+  const saveBasis = useMutation({
+    mutationFn: () => api('/api/v1/finance/policy/monthly-cost-basis-hours', {
+      method: 'PATCH',
+      body: JSON.stringify({ monthly_cost_basis_hours: Number(effectiveHours), reason: reason.trim() }),
+    }),
+    onSuccess: () => {
+      setNotice('Monthly cost basis hours updated.');
+      setReason('');
+      void client.invalidateQueries({ queryKey: ['admin-system-settings'] });
+    },
+    onError: (err) => setNotice(err instanceof ApiError ? err.message : 'Unable to update monthly cost basis hours.'),
+  });
+
+  return <section className="glass-card">
+    <h2>System configuration</h2>
+    <p>Configure organization-wide finance costing basis and jump directly to operational configuration modules.</p>
+    {settings.isPending && <p role="status">Loading system settings…</p>}
+    {settings.isError && <p role="alert" className="status error">System settings could not be loaded.</p>}
+    {settings.isSuccess && <form className="role-form" onSubmit={(event) => { event.preventDefault(); setNotice(''); saveBasis.mutate(); }}>
+      <label>Monthly cost basis hours (1–744)
+        <input type="number" min={1} max={744} required value={effectiveHours} onChange={(e) => setHoursInput(e.target.value)} />
+      </label>
+      <label>Audit reason (min 3 chars)
+        <input required minLength={3} maxLength={1000} placeholder="Explain why the costing basis is updated" value={reason} onChange={(e) => setReason(e.target.value)} />
+      </label>
+      <button className="primary-button" disabled={saveBasis.isPending || reason.trim().length < 3}>{saveBasis.isPending ? 'Saving…' : 'Save costing basis'}</button>
+      {updatedAt && <p className="status">Last updated: {formatTimestamp(updatedAt)}</p>}
+    </form>}
+    {notice && <p role={saveBasis.isError ? 'alert' : 'status'} className={saveBasis.isError ? 'status error' : 'status'}>{notice}</p>}
+    <div className="role-action-row" style={{ marginTop: 12, flexWrap: 'wrap' }}>
+      <Link className="secondary-button" to="/offices">Office geofencing</Link>
+      <Link className="secondary-button" to="/shifts">Shifts & schedules</Link>
+      <Link className="secondary-button" to="/organization">Departments & teams</Link>
+      <Link className="secondary-button" to="/policies">Policies & video</Link>
+      <Link className="secondary-button" to="/automations">Workflow automations</Link>
+      <Link className="secondary-button" to="/permissions">Workspace permissions</Link>
+    </div>
+  </section>;
+}
 
 function AdminNotificationRules() {
   const client = useQueryClient();
@@ -1695,7 +1776,7 @@ export function RoleWorkspacePage({ role, item }: { role: Role; item: Item }) {
     {role === 'HR' && item.path === '/exit' && <EmployeeExitManagement />}
     {(role === 'HR' || role === 'Admin') && item.path === '/attendance' && <AttendanceExportPanel />}
     {role === 'Admin' && item.path === '/automations' && <AutomationControlCentre />}
-    {role === 'Admin' && item.path === '/settings' && <AdminNotificationRules />}
+    {role === 'Admin' && item.path === '/settings' && <><AdminSystemSettings /><AdminNotificationRules /></>}
     {role === 'Admin' && item.path === '/offices' && <OfficeGeofenceManager />}
     {role === 'Admin' && item.path === '/shifts' && <ShiftScheduleManager />}
     {role === 'Admin' && item.path === '/organization' && <OrganizationStaffCatalog />}
@@ -1953,18 +2034,18 @@ export function EmployeeProvisioning({ workspace = 'HR' }: { workspace?: 'HR' | 
       <OrganizationStaffCatalog preferredDepartmentId={form.department_id} onDepartmentCreated={(id) => setForm((current) => ({ ...current, department_id: id, designation_id: '' }))} onDesignationCreated={(id) => setForm((current) => ({ ...current, designation_id: id }))} /></details>}
     <form className="role-form role-provision-form" onSubmit={(event) => { event.preventDefault(); if (submissionLock.current || save.isPending) return; setInvitationNotice(''); setInvitationError(''); submissionLock.current = true; save.mutate(undefined, { onSettled: () => { submissionLock.current = false; } }); }}>
       {workspace === 'Admin' && <label>Account workspace<select value={form.role} onChange={(event) => setForm((current) => ({ ...current, role: event.target.value, department_id: '', designation_id: '', team_id: '' }))}><option value="Employee">Employee</option><option value="HR">HR</option></select>{fieldError('role') && <span role="alert" className="field-error">{fieldError('role')}</span>}</label>}
-      <label>Full name<input required maxLength={255} value={form.full_name} onChange={(e) => setForm((s) => ({ ...s, full_name: e.target.value }))} />{fieldError('full_name') && <span role="alert" className="field-error">{fieldError('full_name')}</span>}</label>
-      <label>Official email<input required type="email" maxLength={254} value={form.official_email} onChange={(e) => setForm((s) => ({ ...s, official_email: e.target.value }))} />{fieldError('official_email') && <span role="alert" className="field-error">{fieldError('official_email')}</span>}</label>
-      <label>Mobile number<input required maxLength={32} value={form.mobile_number} onChange={(e) => setForm((s) => ({ ...s, mobile_number: e.target.value }))} />{fieldError('mobile_number') && <span role="alert" className="field-error">{fieldError('mobile_number')}</span>}</label>
-      <label>Department<select required value={form.department_id} onChange={(event) => setForm((current) => changeProvisioningDepartment(current, event.target.value))}><option value="">Select department</option>{activeProvisioningRows(lists[0]).map((row) => <option key={String(row.id)} value={String(row.id)}>{String(row.name)}</option>)}</select>{fieldError('department_id') && <span role="alert" className="field-error">{fieldError('department_id')}</span>}</label>
-      <label>Designation<select required value={form.designation_id} onChange={(event) => setForm((current) => ({ ...current, designation_id: event.target.value }))}><option value="">Select designation</option>{matchingDesignations.map((row) => <option key={String(row.id)} value={String(row.id)}>{String(row.name)}</option>)}</select>{fieldError('designation_id') && <span role="alert" className="field-error">{fieldError('designation_id')}</span>}</label>
+      <label>Full name *<input required maxLength={255} value={form.full_name} onChange={(e) => setForm((s) => ({ ...s, full_name: e.target.value }))} />{fieldError('full_name') && <span role="alert" className="field-error">{fieldError('full_name')}</span>}</label>
+      <label>Official email *<input required type="email" maxLength={254} value={form.official_email} onChange={(e) => setForm((s) => ({ ...s, official_email: e.target.value }))} />{fieldError('official_email') && <span role="alert" className="field-error">{fieldError('official_email')}</span>}</label>
+      <label>Mobile number *<input required maxLength={32} value={form.mobile_number} onChange={(e) => setForm((s) => ({ ...s, mobile_number: e.target.value }))} />{fieldError('mobile_number') && <span role="alert" className="field-error">{fieldError('mobile_number')}</span>}</label>
+      <label>Department *<select required value={form.department_id} onChange={(event) => setForm((current) => changeProvisioningDepartment(current, event.target.value))}><option value="">Select department</option>{activeProvisioningRows(lists[0]).map((row) => <option key={String(row.id)} value={String(row.id)}>{String(row.name)}</option>)}</select>{fieldError('department_id') && <span role="alert" className="field-error">{fieldError('department_id')}</span>}</label>
+      <label>Designation *<select required value={form.designation_id} onChange={(event) => setForm((current) => ({ ...current, designation_id: event.target.value }))}><option value="">Select designation</option>{matchingDesignations.map((row) => <option key={String(row.id)} value={String(row.id)}>{String(row.name)}</option>)}</select>{fieldError('designation_id') && <span role="alert" className="field-error">{fieldError('designation_id')}</span>}</label>
       {workspace !== 'Admin' && form.department_id && matchingDesignations.length === 0 && <p className="provision-field-note">No staff designation exists in this department. Ask Admin to add the appropriate title under Organization.</p>}
       {select('Office', form.office_id, 'office_id', lists[2], (row) => row.status === 'active', false, (officeId) => setForm((current) => changeProvisioningOffice(current, officeId, lists[3])))}
       {select('Reporting manager', form.reporting_manager_employee_id, 'reporting_manager_employee_id', lists[4], (row) => row.status === 'active')}
       {select('Team', form.team_id, 'team_id', matchingTeams, undefined, true)}
-      <label>Joining date<input type="date" required value={form.joining_date} onChange={(e) => setForm((s) => ({ ...s, joining_date: e.target.value }))} />{fieldError('joining_date') && <span role="alert" className="field-error">{fieldError('joining_date')}</span>}</label>
-      <label>Pre-onboarding date<input type="date" required max={form.joining_date || undefined} value={form.pre_onboarding_date} onChange={(e) => setForm((s) => ({ ...s, pre_onboarding_date: e.target.value }))} />{fieldError('pre_onboarding_date') && <span role="alert" className="field-error">{fieldError('pre_onboarding_date')}</span>}</label>
-      <label>Employment type<select required value={form.employment_type} onChange={(e) => setForm((s) => ({ ...s, employment_type: e.target.value }))}><option value="">Select employment type</option>{employeeEmploymentTypeOptions.map((employmentType) => <option key={employmentType} value={employmentType}>{employmentType}</option>)}</select>{fieldError('employment_type') && <span role="alert" className="field-error">{fieldError('employment_type')}</span>}</label>
+      <label>Joining date *<input type="date" required value={form.joining_date} onChange={(e) => setForm((s) => ({ ...s, joining_date: e.target.value }))} />{fieldError('joining_date') && <span role="alert" className="field-error">{fieldError('joining_date')}</span>}</label>
+      <label>Pre-onboarding date *<input type="date" required max={form.joining_date || undefined} value={form.pre_onboarding_date} onChange={(e) => setForm((s) => ({ ...s, pre_onboarding_date: e.target.value }))} />{fieldError('pre_onboarding_date') && <span role="alert" className="field-error">{fieldError('pre_onboarding_date')}</span>}</label>
+      <label>Employment type *<select required value={form.employment_type} onChange={(e) => setForm((s) => ({ ...s, employment_type: e.target.value }))}><option value="">Select employment type</option>{employeeEmploymentTypeOptions.map((employmentType) => <option key={employmentType} value={employmentType}>{employmentType}</option>)}</select>{fieldError('employment_type') && <span role="alert" className="field-error">{fieldError('employment_type')}</span>}</label>
       <button className="primary-button" disabled={sources.some((query) => query.isPending || query.isError) || save.isPending}>{save.isPending ? 'Creating employee & sending invitation…' : 'Create and send invitation'}</button>
     </form>
     {save.isPending && <p role="status">Provisioning employee and sending invitation email…</p>}
