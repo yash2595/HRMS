@@ -99,9 +99,15 @@ class ProjectWorkService
             if (isset($data['starts_on'], $data['due_on']) && $data['due_on'] < $data['starts_on']) {
                 throw ValidationException::withMessages(['due_on' => 'Deadline must follow start date.']);
             }
-            if (isset($data['milestone_id']) && ! DB::table('project_milestones')
-                ->where('id', $data['milestone_id'])->where('project_id', $projectId)->exists()) {
-                throw ValidationException::withMessages(['milestone_id' => 'Choose a milestone in this project.']);
+            if (isset($data['milestone_id'])) {
+                $milestone = DB::table('project_milestones')
+                    ->where('id', $data['milestone_id'])->where('project_id', $projectId)->first();
+                if ($milestone === null) {
+                    throw ValidationException::withMessages(['milestone_id' => 'Choose a milestone in this project.']);
+                }
+                if ($milestone->due_on !== null && isset($data['due_on']) && $data['due_on'] > $milestone->due_on) {
+                    throw ValidationException::withMessages(['due_on' => 'Task deadline cannot exceed milestone deadline.']);
+                }
             }
             if (isset($data['parent_task_id']) && ! DB::table('project_tasks')
                 ->where('id', $data['parent_task_id'])->where('project_id', $projectId)->exists()) {
@@ -169,16 +175,24 @@ class ProjectWorkService
             if ($starts !== null && $ends !== null && $ends < $starts) {
                 throw ValidationException::withMessages(['due_on' => 'Deadline must follow start date.']);
             }
-            if (isset($changes['milestone_id']) && ! DB::table('project_milestones')
-                ->where('id', $changes['milestone_id'])->where('project_id', $projectId)->exists()) {
-                throw ValidationException::withMessages(['milestone_id' => 'Choose a milestone in this project.']);
+            $milestoneId = array_key_exists('milestone_id', $changes) ? $changes['milestone_id'] : $task->milestone_id;
+            if ($milestoneId !== null) {
+                $milestone = DB::table('project_milestones')
+                    ->where('id', $milestoneId)->where('project_id', $projectId)->first();
+                if ($milestone === null) {
+                    throw ValidationException::withMessages(['milestone_id' => 'Choose a milestone in this project.']);
+                }
+                if ($milestone->due_on !== null && $ends !== null && $ends > $milestone->due_on) {
+                    throw ValidationException::withMessages(['due_on' => 'Task deadline cannot exceed milestone deadline.']);
+                }
             }
             if ($changes !== []) {
+                $before = array_intersect_key($task->only($allowed), $changes);
                 DB::table('project_tasks')->where('id', $taskId)->update([
                     ...$changes, 'updated_at' => CarbonImmutable::now('UTC'),
                 ]);
                 $this->audit->record($actor, 'projects.task.updated', 'project_task', $taskId,
-                    null, ['fields' => array_keys($changes)]);
+                    $before, $changes);
             }
 
             return (array) DB::table('project_tasks')->where('id', $taskId)->first();
@@ -311,9 +325,14 @@ class ProjectWorkService
     }
 
     /** @return array<string, mixed> */
-    public function reassign(User $actor, int $projectId, int $taskId, int $employeeId, int $teamId): array
+    public function reassign(User $actor, int $projectId, int $taskId, int $employeeId, int $teamId, string $reason = ''): array
     {
-        return DB::transaction(function () use ($actor, $projectId, $taskId, $employeeId, $teamId): array {
+        $trimmedReason = trim($reason);
+        if (mb_strlen($trimmedReason) < 3) {
+            throw ValidationException::withMessages(['reason' => 'A reassignment reason (at least 3 characters) is required.']);
+        }
+
+        return DB::transaction(function () use ($actor, $projectId, $taskId, $employeeId, $teamId, $trimmedReason): array {
             $project = Project::query()->whereKey($projectId)->lockForUpdate()->firstOrFail();
             $this->writable($project);
             $identity = DB::table('project_tasks')->where('project_id', $projectId)->where('id', $taskId)
@@ -357,7 +376,15 @@ class ProjectWorkService
             ]);
             $this->audit->record($actor, 'projects.task.reassigned', 'project_task', $taskId,
                 ['employee_id' => $task->assigned_employee_id, 'team_id' => $task->assigned_team_id],
-                ['employee_id' => $employeeId, 'team_id' => $teamId]);
+                ['employee_id' => $employeeId, 'team_id' => $teamId, 'reason' => $trimmedReason]);
+            if ($task->assigned_employee_id !== null && (int) $task->assigned_employee_id !== $employeeId) {
+                $oldUserId = DB::table('employees')->where('id', (int) $task->assigned_employee_id)->value('user_id');
+                if ($oldUserId !== null) {
+                    $this->notifications->publish((int) $oldUserId, 'project.task.reassigned', 'project_task',
+                        'project_task', $taskId, 'Task reassigned', 'A task previously assigned to you has been reassigned.',
+                        'project-task-unassigned:'.$taskId.':'.$now->format('U.u'));
+                }
+            }
             $this->notifyAssignee($taskId, $employeeId, $now);
 
             return (array) DB::table('project_tasks')->where('id', $taskId)->first();
@@ -435,5 +462,189 @@ class ProjectWorkService
                 'project_task', $taskId, 'Task assigned', 'A project task has been assigned to you.',
                 'project-task:'.$taskId.':'.$now->format('U.u'));
         }
+    }
+
+    /** @param array<string, mixed> $data
+     * @return array<string, mixed>
+     */
+    public function addDeliverable(User $actor, int $projectId, array $data): array
+    {
+        return DB::transaction(function () use ($actor, $projectId, $data): array {
+            $project = Project::query()->whereKey($projectId)->lockForUpdate()->firstOrFail();
+            $this->writable($project);
+            Gate::forUser($actor)->authorize('update', $project);
+            $this->validProjectDate($project, $data['due_on'] ?? null, 'due_on');
+
+            $milestoneId = isset($data['milestone_id']) ? (int) $data['milestone_id'] : null;
+            if ($milestoneId !== null) {
+                $milestone = DB::table('project_milestones')
+                    ->where('id', $milestoneId)->where('project_id', $projectId)->first();
+                if ($milestone === null) {
+                    throw ValidationException::withMessages(['milestone_id' => 'Choose a milestone in this project.']);
+                }
+                if ($milestone->due_on !== null && isset($data['due_on']) && $data['due_on'] > $milestone->due_on) {
+                    throw ValidationException::withMessages(['due_on' => 'Deliverable deadline cannot exceed milestone deadline.']);
+                }
+            }
+
+            $ownerId = isset($data['owner_employee_id']) ? (int) $data['owner_employee_id'] : null;
+            if ($ownerId !== null) {
+                $this->requireCurrentMember($projectId, $ownerId, null);
+            }
+
+            $now = CarbonImmutable::now('UTC');
+            $id = DB::table('project_deliverables')->insertGetId([
+                'project_id' => $projectId,
+                'milestone_id' => $milestoneId,
+                'owner_employee_id' => $ownerId,
+                'title' => trim((string) $data['title']),
+                'description' => isset($data['description']) ? trim((string) $data['description']) : null,
+                'due_on' => $data['due_on'],
+                'status' => 'pending',
+                'attachment_url' => $data['attachment_url'] ?? null,
+                'created_by' => $actor->getKey(),
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+            $this->audit->record($actor, 'projects.deliverable.created', 'project_deliverable', $id, null,
+                ['project_id' => $projectId, 'title' => trim((string) $data['title']), 'due_on' => $data['due_on']]);
+
+            return (array) DB::table('project_deliverables')->where('id', $id)->first();
+        }, 3);
+    }
+
+    /** @return array<string, mixed> */
+    public function changeDeliverableStatus(User $actor, int $projectId, int $deliverableId, string $status): array
+    {
+        return DB::transaction(function () use ($actor, $projectId, $deliverableId, $status): array {
+            $project = Project::query()->whereKey($projectId)->lockForUpdate()->firstOrFail();
+            $this->writable($project);
+            $deliverable = DB::table('project_deliverables')->where('id', $deliverableId)
+                ->where('project_id', $projectId)->lockForUpdate()->first();
+            abort_if($deliverable === null, 404);
+
+            $isManager = $this->access->canManage($actor, $project);
+            $actorEmpId = $this->access->employeeId($actor);
+            $isOwner = $actorEmpId !== null && (int) $deliverable->owner_employee_id === $actorEmpId;
+            abort_unless($isManager || $isOwner, 403);
+
+            if (in_array($status, ['completed', 'rejected'], true) && ! $isManager) {
+                abort(403, 'Only a project manager or reviewer can approve or reject deliverables.');
+            }
+
+            $now = CarbonImmutable::now('UTC');
+            DB::table('project_deliverables')->where('id', $deliverableId)->update([
+                'status' => $status,
+                'updated_at' => $now,
+            ]);
+            $this->audit->record($actor, 'projects.deliverable.status_changed', 'project_deliverable', $deliverableId,
+                ['status' => $deliverable->status], ['status' => $status]);
+
+            if ($status === 'pending_review' && $project->project_manager_employee_id !== null) {
+                $pmUserId = DB::table('employees')->where('id', (int) $project->project_manager_employee_id)->value('user_id');
+                if ($pmUserId !== null && (int) $pmUserId !== (int) $actor->getKey()) {
+                    $this->notifications->publish((int) $pmUserId, 'project.deliverable.review', 'project_deliverable',
+                        'project_deliverable', $deliverableId, 'Deliverable pending review',
+                        'A project deliverable is ready for your review.',
+                        'project-deliverable:'.$deliverableId.':'.$now->format('U.u'));
+                }
+            }
+
+            return (array) DB::table('project_deliverables')->where('id', $deliverableId)->first();
+        }, 3);
+    }
+
+    public static function computeKpiAchievementPercent(float $target, float $actual): float
+    {
+        if ($target <= 0.0) {
+            return 0.0;
+        }
+
+        return round(max(0.0, min(100.0, ($actual / $target) * 100.0)), 2);
+    }
+
+    /** @param array<string, mixed> $data
+     * @return array<string, mixed>
+     */
+    public function addKpi(User $actor, int $projectId, array $data): array
+    {
+        return DB::transaction(function () use ($actor, $projectId, $data): array {
+            $project = Project::query()->whereKey($projectId)->lockForUpdate()->firstOrFail();
+            $this->writable($project);
+            Gate::forUser($actor)->authorize('update', $project);
+
+            $ownerId = isset($data['owner_employee_id']) ? (int) $data['owner_employee_id'] : null;
+            if ($ownerId !== null) {
+                $this->requireCurrentMember($projectId, $ownerId, null);
+            }
+
+            $target = (float) $data['target_value'];
+            $actual = (float) ($data['actual_value'] ?? 0);
+            $achievement = self::computeKpiAchievementPercent($target, $actual);
+            $now = CarbonImmutable::now('UTC');
+
+            $id = DB::table('project_kpis')->insertGetId([
+                'project_id' => $projectId,
+                'owner_employee_id' => $ownerId,
+                'name' => trim((string) $data['name']),
+                'description' => isset($data['description']) ? trim((string) $data['description']) : null,
+                'metric_unit' => trim((string) ($data['metric_unit'] ?? '%')),
+                'target_value' => $target,
+                'actual_value' => $actual,
+                'weight_percent' => (int) ($data['weight_percent'] ?? 100),
+                'measurement_period' => trim((string) ($data['measurement_period'] ?? 'monthly')),
+                'achievement_percent' => $achievement,
+                'created_by' => $actor->getKey(),
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+            $this->audit->record($actor, 'projects.kpi.created', 'project_kpi', $id, null,
+                ['project_id' => $projectId, 'name' => trim((string) $data['name']), 'target_value' => $target, 'actual_value' => $actual]);
+
+            return (array) DB::table('project_kpis')->where('id', $id)->first();
+        }, 3);
+    }
+
+    /** @param array<string, mixed> $data
+     * @return array<string, mixed>
+     */
+    public function updateKpi(User $actor, int $projectId, int $kpiId, array $data): array
+    {
+        return DB::transaction(function () use ($actor, $projectId, $kpiId, $data): array {
+            $project = Project::query()->whereKey($projectId)->lockForUpdate()->firstOrFail();
+            $this->writable($project);
+            Gate::forUser($actor)->authorize('update', $project);
+
+            $kpi = DB::table('project_kpis')->where('id', $kpiId)->where('project_id', $projectId)->lockForUpdate()->first();
+            abort_if($kpi === null, 404);
+
+            $target = array_key_exists('target_value', $data) ? (float) $data['target_value'] : (float) $kpi->target_value;
+            $actual = array_key_exists('actual_value', $data) ? (float) $data['actual_value'] : (float) $kpi->actual_value;
+            $achievement = self::computeKpiAchievementPercent($target, $actual);
+            $now = CarbonImmutable::now('UTC');
+
+            $updates = [
+                'target_value' => $target,
+                'actual_value' => $actual,
+                'achievement_percent' => $achievement,
+                'updated_at' => $now,
+            ];
+            if (array_key_exists('name', $data)) {
+                $updates['name'] = trim((string) $data['name']);
+            }
+            if (array_key_exists('description', $data)) {
+                $updates['description'] = $data['description'] !== null ? trim((string) $data['description']) : null;
+            }
+            if (array_key_exists('weight_percent', $data)) {
+                $updates['weight_percent'] = (int) $data['weight_percent'];
+            }
+
+            DB::table('project_kpis')->where('id', $kpiId)->update($updates);
+            $this->audit->record($actor, 'projects.kpi.updated', 'project_kpi', $kpiId,
+                ['target_value' => $kpi->target_value, 'actual_value' => $kpi->actual_value, 'achievement_percent' => $kpi->achievement_percent],
+                ['target_value' => $target, 'actual_value' => $actual, 'achievement_percent' => $achievement]);
+
+            return (array) DB::table('project_kpis')->where('id', $kpiId)->first();
+        }, 3);
     }
 }

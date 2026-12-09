@@ -53,6 +53,23 @@ class FinanceSettingsService
     /** @return list<array<string, mixed>> */
     public function expenseCategories(): array
     {
+        $configured = config('project_finance.fixed_expense_categories', []);
+        if (is_array($configured) && $configured !== []) {
+            $now = CarbonImmutable::now('UTC');
+            foreach ($configured as $fixed) {
+                DB::table('expense_categories')->insertOrIgnore([
+                    'code' => $fixed['code'],
+                    'name' => $fixed['name'],
+                    'cost_class' => 'fixed',
+                    'allocation_method' => $fixed['allocation_method'],
+                    'approval_required' => true,
+                    'status' => 'active',
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ]);
+            }
+        }
+
         return DB::table('expense_categories')->where('status', 'active')->orderBy('cost_class')->orderBy('name')
             ->get(['id', 'code', 'name', 'cost_class', 'allocation_method', 'approval_required'])->map(fn (object $row): array => [
                 'id' => (int) $row->id, 'code' => $row->code, 'name' => $row->name, 'cost_class' => $row->cost_class,
@@ -63,7 +80,8 @@ class FinanceSettingsService
     public function updateAllocationMethod(User $actor, int $categoryId, string $method, string $reason, OrganizationAudit $audit): array
     {
         abort_unless($this->authorization->has($actor, 'finance.policy.manage'), 403);
-        abort_unless(in_array($method, ['direct', 'equal', 'by_project_hours', 'manual'], true), 422);
+        $allowed = config('project_finance.allocation_methods', ['direct', 'equal', 'by_project_hours', 'by_headcount', 'by_revenue_share', 'manual']);
+        abort_unless(in_array($method, $allowed, true), 422);
         abort_if(mb_strlen(trim($reason)) < 3 || mb_strlen(trim($reason)) > 1000, 422);
 
         return DB::transaction(function () use ($actor, $categoryId, $method, $reason, $audit): array {

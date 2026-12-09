@@ -156,6 +156,17 @@ export function EmployeeWorkspaceDashboard({
     retry: false,
   });
 
+  const desktopReadinessQuery = useQuery({
+    queryKey: ['desktop-readiness-status'],
+    queryFn: () => api<{ data?: { connected?: boolean; state?: string; code?: string | null; message?: string } }>('/api/v1/desktop/status'),
+    staleTime: 5_000,
+    refetchInterval: 10_000,
+    refetchIntervalInBackground: false,
+    retry: false,
+  });
+  const desktopReady = desktopReadinessQuery.data?.data?.connected === true;
+  const desktopReadinessMessage = desktopReadinessQuery.data?.data?.message ?? 'Connect EEV Workforce Desktop to clock in for System Work, or choose Non-System Work.';
+
   const sections = dashboardQuery.data?.data?.sections ?? {};
   const profile = asRecord(isSectionAvailable(sections.profile) ? sections.profile?.data : null);
   const attendanceToday = asRecord(isSectionAvailable(sections.attendance_today) ? sections.attendance_today?.data : null);
@@ -234,13 +245,12 @@ export function EmployeeWorkspaceDashboard({
   const activeTimer = timerQuery.data?.data ?? null;
   const taskTimerStartedAtMs = utcMilliseconds(activeTimer?.started_at_utc);
   const isTaskTimerRunning = Boolean(activeTimer && !activeTimer.ended_at_utc && Number.isFinite(taskTimerStartedAtMs));
-  const isWorkdayTimerRunning = Boolean(activeSession && !activeBreak);
 
   useEffect(() => {
-    if (!isWorkdayTimerRunning) return;
+    if (!activeSession) return;
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
-  }, [isWorkdayTimerRunning, activeSession?.id]);
+  }, [activeSession]);
 
   const recordedTaskSeconds = Number(taskTimeDay.recorded_task_seconds ?? 0);
   const workdaySessions = useMemo(() => {
@@ -265,6 +275,22 @@ export function EmployeeWorkspaceDashboard({
     }, 0);
 
     return total + Math.max(0, Math.floor((endMs - startMs) / 1000) - breakSeconds);
+  }, 0), [workdaySessions, nowMs]);
+  const workdayBreakSeconds = useMemo(() => workdaySessions.reduce((total, session) => {
+    const startMs = utcMilliseconds(session.check_in_at_utc);
+    const recordedEndMs = utcMilliseconds(session.check_out_at_utc);
+    const endMs = Number.isFinite(recordedEndMs) ? Math.min(recordedEndMs, nowMs) : nowMs;
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return total;
+
+    return total + session.breaks.reduce((seconds, item) => {
+      const breakStartMs = utcMilliseconds(item.started_at_utc);
+      const recordedBreakEndMs = utcMilliseconds(item.ended_at_utc);
+      const breakEndMs = Number.isFinite(recordedBreakEndMs) ? Math.min(recordedBreakEndMs, nowMs) : nowMs;
+      if (!Number.isFinite(breakStartMs) || breakEndMs <= breakStartMs) return seconds;
+      const clippedStart = Math.max(startMs, breakStartMs);
+      const clippedEnd = Math.min(endMs, breakEndMs);
+      return seconds + Math.max(0, Math.floor((clippedEnd - clippedStart) / 1000));
+    }, 0);
   }, 0), [workdaySessions, nowMs]);
   const targetWorkdaySeconds = Math.max(28800, Number(taskTimeDay.eligible_work_seconds ?? 0) || 28800);
   const timerProgressRatio = Math.min(1, workdayElapsedSeconds / targetWorkdaySeconds);
@@ -315,6 +341,8 @@ export function EmployeeWorkspaceDashboard({
           method: 'POST',
           body: JSON.stringify({
             work_mode: effectiveWorkMode,
+            activity_mode: activityMode,
+            ...(activityMode === 'NON_SYSTEM_WORK' ? { non_system_category: 'meeting', description: 'Workday activity logged from the employee dashboard' } : {}),
             ...(effectiveWorkMode === 'office' && officeId ? { office_id: officeId } : {}),
             location: loc,
           }),
@@ -496,11 +524,14 @@ export function EmployeeWorkspaceDashboard({
   const hasLivePresenceTotals = typeof presenceDevice?.today_active_seconds === 'number'
     && typeof presenceDevice?.today_idle_seconds === 'number';
   const liveBreakSeconds = Number(actSource.break_seconds);
-  const breakRecorded = Number.isFinite(liveBreakSeconds)
-    ? Math.round(liveBreakSeconds / 60)
-    : Number(breakSummary.recorded_minutes ?? 0);
+  const displayBreakSeconds = workdayBreakSeconds > 0
+    ? workdayBreakSeconds
+    : Number.isFinite(liveBreakSeconds) && liveBreakSeconds > 0
+      ? liveBreakSeconds
+      : Number(breakSummary.recorded_minutes ?? 0) * 60;
+  const breakRecorded = Math.round(displayBreakSeconds / 60);
   const breakAllowed = Number(breakSummary.scheduled_allowance_minutes ?? 45) || 45;
-  const breakPercent = Math.min(100, Math.round((breakRecorded / breakAllowed) * 100));
+  const breakPercent = Math.min(100, Math.round((displayBreakSeconds / (breakAllowed * 60)) * 100));
 
   const sysSec = hasLivePresenceTotals
     ? Number(presenceDevice?.today_active_seconds)
@@ -634,7 +665,8 @@ export function EmployeeWorkspaceDashboard({
             <button
               type="button"
               className="bk"
-              disabled={sessionActionMutation.isPending}
+              disabled={sessionActionMutation.isPending || (activityMode === 'SYSTEM_WORK' && !desktopReady)}
+              title={activityMode === 'SYSTEM_WORK' && !desktopReady ? desktopReadinessMessage : undefined}
               onClick={() => sessionActionMutation.mutate('checkin')}
             >
               Clock in
@@ -642,6 +674,19 @@ export function EmployeeWorkspaceDashboard({
           )}
         </div>
       </div>
+
+      {!activeSession && activityMode === 'SYSTEM_WORK' && !desktopReady && (
+        <div className="bn2" role="status" style={{ borderColor: '#d98a1f', padding: '12px 18px' }}>
+          <span className="f1">{desktopReadinessMessage}</span>
+          <button type="button" className="gh" onClick={() => void desktopReadinessQuery.refetch()}>Check desktop availability</button>
+        </div>
+      )}
+      {activeSession && activityMode === 'SYSTEM_WORK' && !desktopReady && (
+        <div className="bn2" role="alert" style={{ borderColor: '#e8735a', padding: '12px 18px' }}>
+          <span className="f1">Desktop heartbeat lost — System Work tracking is paused until desktop reconnects, or switch to Non-System Work (Manual).</span>
+          <button type="button" className="gh" onClick={() => void desktopReadinessQuery.refetch()}>Check desktop availability</button>
+        </div>
+      )}
 
       {dashboardQuery.isPending && <p role="status" className="status">Loading your workspace metrics…</p>}
       {dashboardQuery.isError && (
@@ -786,7 +831,7 @@ export function EmployeeWorkspaceDashboard({
           </div>
           <div className="gv" style={{ margin: '10px 0 14px' }}>
             <small>Break Time</small>
-            <b style={{ fontSize: 28 }}>{breakRecorded}m / {breakAllowed}m</b>
+            <b style={{ fontSize: 24 }}>{formatSecondsClock(displayBreakSeconds)} / {formatSecondsClock(breakAllowed * 60)}</b>
           </div>
           <span className="bar"><i style={{ width: `${breakPercent}%` }} /></span>
           <div className="etb" style={{ gridTemplateColumns: '1fr', marginTop: 18 }}>

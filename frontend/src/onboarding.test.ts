@@ -4,7 +4,7 @@ import {
   calculateEmploymentDuration, certificateTypeOptionsForQualification, educationDraftFromOption, emptyEmployerDraft, formatFriendlyDocumentLabel,
   isSchoolMarksheetOnlyQualification, matchEducationOptionKey, onboardingAddressAndContactsComplete,
   onboardingDashboardAllowed, onboardingEducationComplete,
-  onboardingEmploymentComplete, onboardingPersonalComplete, onboardingPoliciesComplete, onboardingSectionBlocker,
+  onboardingEmploymentComplete, onboardingMandatoryIdentityDocsStatus, onboardingPersonalComplete, onboardingPoliciesComplete, onboardingSectionBlocker,
   onboardingSectionUnlocked, onboardingVideoComplete, parseYoutubePlaybackMessage, policyContentPath, unwrapPage, unwrapPolicies, youtubePlayerUrl,
   type CandidateSnapshot, type Orientation, type PolicyItem,
 } from './onboarding';
@@ -186,7 +186,7 @@ describe('candidate onboarding contracts', () => {
     };
     expect(onboardingEmploymentComplete(
       { employment_category: 'experienced', declared_experience_years: 1, declared_experience_months: 0, previous_employer_count: 1 },
-      { records: [completeEmployer], experience: { is_complete: true, confirmation: { status: 'current' } } },
+      { records: [completeEmployer], experience: { is_complete: true, confirmation: { status: 'missing' } } },
     )).toBe(true);
     expect(onboardingEmploymentComplete(
       { employment_category: 'experienced', declared_experience_years: 1, declared_experience_months: 0, previous_employer_count: 1 },
@@ -329,5 +329,36 @@ describe('candidate onboarding contracts', () => {
       },
       [{ id: 3, document_type: 'education_marksheet', verification_status: 'pending' }],
     )).toBe(true);
+  });
+
+  it('tracks mandatory Aadhaar, PAN, Domicile, and 1-of-3 photo ID or Voter ID apply screenshot', () => {
+    const emptyStatus = onboardingMandatoryIdentityDocsStatus([]);
+    expect(emptyStatus.allUploaded).toBe(false);
+    expect(emptyStatus.uploadedCount).toBe(0);
+    expect(emptyStatus.missing).toEqual([
+      'Aadhaar Card',
+      'PAN Card',
+      'Domicile Certificate',
+      'Driving Licence / Passport / Voter ID (or Voter ID Apply Screenshot)',
+    ]);
+
+    const withVoterApply = onboardingMandatoryIdentityDocsStatus([
+      { id: 10, document_type: 'masked_aadhaar', verification_status: 'pending' },
+      { id: 11, document_type: 'pan_card', verification_status: 'verified' },
+      { id: 12, document_type: 'domicile_certificate', verification_status: 'pending' },
+      { id: 13, document_type: 'voter_id_application_screenshot', verification_status: 'pending' },
+    ]);
+    expect(withVoterApply.allUploaded).toBe(true);
+    expect(withVoterApply.uploadedCount).toBe(4);
+    expect(withVoterApply.missing).toEqual([]);
+
+    const withRejectedDomicile = onboardingMandatoryIdentityDocsStatus([
+      { id: 10, document_type: 'masked_aadhaar', verification_status: 'pending' },
+      { id: 11, document_type: 'pan_card', verification_status: 'verified' },
+      { id: 12, document_type: 'domicile_certificate', verification_status: 'rejected' },
+      { id: 13, document_type: 'driving_licence', verification_status: 'pending' },
+    ]);
+    expect(withRejectedDomicile.allUploaded).toBe(false);
+    expect(withRejectedDomicile.missing).toEqual(['Domicile Certificate']);
   });
 });

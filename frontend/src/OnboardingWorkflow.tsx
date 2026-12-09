@@ -7,14 +7,14 @@ import { PolicyPdfReader } from './PolicyPdfReader';
 import { activationCodeSuccessNotice, activeProvisioningRows, buildEmployeeProvisioningPayload, changeProvisioningDepartment, changeProvisioningOffice, employeeEmploymentTypeOptions, provisioningDesignations, provisioningTeams } from './employeeProvisioning';
 import { formatDateOnly, formatEnumText, formatFieldLabel, formatTimestamp } from './format';
 import {
-  apiBlob, buildEducationRecordPayload, buildEmploymentClassification, buildEmploymentRecordPayload, buildOnboardingAddressPayload,
-  calculateEmploymentDuration, certificateTypeOptionsForQualification, EDUCATION_QUALIFICATION_OPTIONS,
+  ADDITIONAL_PHOTO_ID_OPTIONS, apiBlob, buildEducationRecordPayload, buildEmploymentClassification, buildEmploymentRecordPayload,
+  buildOnboardingAddressPayload, calculateEmploymentDuration, certificateTypeOptionsForQualification, EDUCATION_QUALIFICATION_OPTIONS,
   educationDraftFromOption, educationDraftFromRecord, employerDraftFromRecord, formatEmploymentDurationSummary,
-  formatFriendlyDocumentLabel, isSchoolMarksheetOnlyQualification, loadCandidate, loadReviewDetails, loadReviewQueue, matchEducationOptionKey,
-  onboardingAddressAndContactsComplete, onboardingDocumentsComplete, onboardingEducationComplete, onboardingEmploymentComplete,
-  onboardingPersonalComplete, onboardingPoliciesComplete, onboardingSectionBlocker,
-  onboardingSections, onboardingSectionUnlocked, onboardingVideoComplete, openDocument, parseYoutubePlaybackMessage, policyContentPath,
-  provisionEmployee, reviewOnboarding, saveJson, uploadDocument, youtubePlayerUrl,
+  formatFriendlyDocumentLabel, isSchoolMarksheetOnlyQualification, loadCandidate, loadReviewDetails, loadReviewQueue,
+  matchEducationOptionKey, onboardingAddressAndContactsComplete, onboardingDocumentsComplete, onboardingEducationComplete,
+  onboardingEmploymentComplete, onboardingMandatoryIdentityDocsStatus, onboardingPersonalComplete, onboardingPoliciesComplete,
+  onboardingSectionBlocker, onboardingSections, onboardingSectionUnlocked, onboardingVideoComplete, openDocument,
+  parseYoutubePlaybackMessage, policyContentPath, provisionEmployee, reviewOnboarding, saveJson, uploadDocument, youtubePlayerUrl,
   type DocumentItem, type EducationDraft, type EmployerDraft, type Orientation,
 } from './onboarding';
 
@@ -179,8 +179,9 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
   const [employerDrafts, setEmployerDrafts] = useState<Record<string, EmployerDraft>>({});
   const [employerSalaryMonth, setEmployerSalaryMonth] = useState<Record<number, string>>({});
   const [employerOtherDocType, setEmployerOtherDocType] = useState<Record<number, string>>({});
-  const [latestEmployerId, setLatestEmployerId] = useState('');
-  const [documentType, setDocumentType] = useState('identity'); const [employmentHistoryId, setEmploymentHistoryId] = useState(''); const [evidencePeriod, setEvidencePeriod] = useState(''); const [docUploadError, setDocUploadError] = useState('');
+  const [documentType, setDocumentType] = useState('identity');
+  const [secondaryIdDocType, setSecondaryIdDocType] = useState('driving_licence');
+  const [employmentHistoryId, setEmploymentHistoryId] = useState(''); const [evidencePeriod, setEvidencePeriod] = useState(''); const [docUploadError, setDocUploadError] = useState('');
   const [contact, setContact] = useState<RecordValue>({ contact_name: '', relationship: '', phone_number: '', alternate_phone_number: '', is_primary: 'false' });
   const [policyAckState, setPolicyAckState] = useState<{ key: string; checked: boolean }>({ key: '', checked: false });
   const [policyDocsState, setPolicyDocsState] = useState<{ key: string; blobs: Record<number, Blob>; errors: Record<number, string> }>({ key: '', blobs: {}, errors: {} });
@@ -304,6 +305,37 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
       setNotice(label);
     } catch (failure) { setError(errorText(failure)); }
     finally { setBusy(false); }
+  }
+
+  async function syncLatestEmployerConfirmation(expectedCount?: number) {
+    const targetCount = expectedCount ?? Number(snapshot.classification.previous_employer_count ?? 0);
+    if (!Number.isInteger(targetCount) || targetCount < 1) return;
+    const employmentPayload = await api<{
+      data?: {
+        records?: Array<Record<string, unknown>>;
+        experience?: {
+          is_complete?: boolean;
+          snapshot_hash?: string;
+          latest_employer_candidates?: number[];
+          confirmation?: { status?: string };
+        };
+      };
+    }>('/api/v1/onboarding/employment-history');
+    const savedRows = Array.isArray(employmentPayload.data?.records) ? employmentPayload.data.records : [];
+    const exp = employmentPayload.data?.experience;
+    const candidatesList = Array.isArray(exp?.latest_employer_candidates) ? exp.latest_employer_candidates : [];
+    if (
+      savedRows.length === targetCount
+      && exp?.is_complete
+      && exp.snapshot_hash
+      && candidatesList.length > 0
+      && exp.confirmation?.status !== 'current'
+    ) {
+      await saveJson('/api/v1/onboarding/employment-history/latest-employer', 'PUT', {
+        record_id: Number(candidatesList[candidatesList.length - 1]),
+        snapshot_hash: exp.snapshot_hash,
+      });
+    }
   }
 
   function field(setter: (value: RecordValue) => void, state: RecordValue, key: string) {
@@ -705,8 +737,8 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
         ['male', 'Male'], ['female', 'Female'], ['other', 'Other'], ['prefer_not_to_say', 'Prefer not to say'],
       ]} />
       <Field label="Personal email" type="email" value={personal.personal_email ?? ''} onChange={updateField.bind(null, 'personal_email')} required />
-      <Field label="Mobile number" type="tel" maxLength={15} pattern="^\+?[0-9][0-9 ()-]{9,14}$" placeholder="e.g. 9876543210 or +91 9876543210" value={personal.mobile_number ?? ''} onChange={updateField.bind(null, 'mobile_number')} required />
-      <Field label="Alternate number" type="tel" maxLength={15} pattern="^\+?[0-9][0-9 ()-]{9,14}$" placeholder="Optional backup phone" value={personal.alternate_number ?? ''} onChange={updateField.bind(null, 'alternate_number')} />
+      <Field label="Mobile number" type="tel" maxLength={10} pattern="[0-9]{10}" placeholder="10-digit mobile number" value={personal.mobile_number ?? ''} onChange={(value) => updateField('mobile_number', value.replace(/\D/g, '').slice(0, 10))} required />
+      <Field label="Alternate number" type="tel" maxLength={10} pattern="[0-9]{10}" placeholder="Optional 10-digit phone" value={personal.alternate_number ?? ''} onChange={(value) => updateField('alternate_number', value.replace(/\D/g, '').slice(0, 10))} />
       <button className="primary-button" disabled={busy || submitted}>{busy ? 'Saving…' : 'Save personal details'}</button>
     </form><div className="onboarding-divider"><strong>Profile photograph (optional)</strong><p>Upload a JPEG or PNG image up to 5 MB if available. No minimum image dimensions are required.</p>
       <input aria-label="Upload profile photograph" className="onboarding-file-input" type="file" accept="image/jpeg,image/png" disabled={busy || submitted}
@@ -1171,15 +1203,6 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
         && String(snapshot.classification.declared_experience_years ?? '') === String(classification.declared_experience_years ?? '')
         && String(snapshot.classification.declared_experience_months ?? '') === String(classification.declared_experience_months ?? '')
         && String(snapshot.classification.previous_employer_count ?? '') === String(classification.previous_employer_count ?? '');
-      const candidates = experience && Array.isArray(experience.latest_employer_candidates)
-        ? (experience.latest_employer_candidates as number[])
-        : [];
-      const confirmation = experience && experience.confirmation && typeof experience.confirmation === 'object'
-        ? (experience.confirmation as Record<string, unknown>)
-        : null;
-      const selectedLatestId = latestEmployerId
-        || (confirmation?.latest_employment_history_id ? String(confirmation.latest_employment_history_id) : '')
-        || (candidates.length === 1 ? String(candidates[0]) : '');
       const otherEmploymentDocOptions: Array<[string, string]> = [
         'employment_alternative_proof',
         'employment_combined_letter',
@@ -1201,14 +1224,17 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
       ].map((type) => [type, formatEnumText(type)]);
 
       const saveOrganisationSlot = async (slotKey: string, existingId: number | null, draft: EmployerDraft) => {
+        let targetEmployerCount = Number(snapshot.classification.previous_employer_count ?? 0);
         if (!classificationMatchesSaved || snapshot.classification.employment_category !== 'experienced') {
           const classificationPayload = buildEmploymentClassification(classification);
           await saveJson('/api/v1/onboarding/employment-classification', 'PATCH', classificationPayload);
+          targetEmployerCount = classificationPayload.previous_employer_count ?? targetEmployerCount;
           setClassificationDraft(null);
         }
         const path = existingId ? `/api/v1/onboarding/employment-history/${existingId}` : '/api/v1/onboarding/employment-history';
         const method = existingId ? 'PATCH' : 'POST';
         await saveJson(path, method, buildEmploymentRecordPayload(draft, Boolean(existingId)));
+        await syncLatestEmployerConfirmation(targetEmployerCount);
         setEmployerDrafts((current) => {
           const next = { ...current };
           delete next[slotKey];
@@ -1218,7 +1244,16 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
 
       return <><Panel title="Employment classification">
         <p>Select Fresher or Experienced. Experienced candidates must enter total experience and the number of previous organisations to generate each organisation form.</p>
-        <form className="onboarding-form" onSubmit={(event) => { event.preventDefault(); void perform('Employment classification saved.', () => saveJson('/api/v1/onboarding/employment-classification', 'PATCH', buildEmploymentClassification(classification)), true, () => setClassificationDraft(null)); }}>
+        <form className="onboarding-form" onSubmit={(event) => {
+          event.preventDefault();
+          const payload = buildEmploymentClassification(classification);
+          void perform('Employment classification saved.', async () => {
+            await saveJson('/api/v1/onboarding/employment-classification', 'PATCH', payload);
+            if (payload.employment_category === 'experienced') {
+              await syncLatestEmployerConfirmation(payload.previous_employer_count);
+            }
+          }, true, () => setClassificationDraft(null));
+        }}>
           <SelectField label="Employment category" value={classification.employment_category ?? ''} onChange={(value) => setClassification({ employment_category: value, declared_experience_years: value === 'experienced' ? (classification.declared_experience_years || '0') : '', declared_experience_months: value === 'experienced' ? (classification.declared_experience_months || '0') : '', previous_employer_count: value === 'experienced' ? (classification.previous_employer_count || '1') : '' })} required options={[["fresher", "Fresher"], ["experienced", "Experienced"]]} />
           {classification.employment_category === 'experienced' && <>
             <Field label="Total years of experience" type="number" min="0" max="100" value={classification.declared_experience_years ?? ''} onChange={field(setClassification, classification, 'declared_experience_years')} required />
@@ -1312,7 +1347,7 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
                 <Field idPrefix={idPrefix} label="Department" value={draft.department} onChange={updateDraftField('department')} required maxLength={255} />
                 <Field idPrefix={idPrefix} label="Reporting manager name" value={draft.reporting_manager_name} onChange={updateDraftField('reporting_manager_name')} required maxLength={255} />
                 <Field idPrefix={idPrefix} label="Reporting manager email" type="email" value={draft.reporting_manager_email} onChange={updateDraftField('reporting_manager_email')} required maxLength={255} />
-                <Field idPrefix={idPrefix} label="Reporting manager contact" value={draft.reporting_manager_phone} onChange={updateDraftField('reporting_manager_phone')} required maxLength={32} placeholder="e.g. +91 9876543210" />
+                <Field idPrefix={idPrefix} label="Reporting manager contact" type="tel" maxLength={10} pattern="[0-9]{10}" placeholder="10-digit contact number" value={draft.reporting_manager_phone} onChange={(value) => updateDraftField('reporting_manager_phone')(value.replace(/\D/g, '').slice(0, 10))} required />
                 <Field idPrefix={idPrefix} label="Last drawn annual CTC (INR)" type="number" min="0" step="0.01" value={draft.last_drawn_annual_ctc} onChange={updateDraftField('last_drawn_annual_ctc')} required />
                 <Field idPrefix={idPrefix} label="Last drawn monthly CTC (INR)" type="number" min="0" step="0.01" value={draft.last_drawn_monthly_ctc} onChange={updateDraftField('last_drawn_monthly_ctc')} required />
                 <Field idPrefix={idPrefix} label="Last drawn in-hand salary (INR)" type="number" min="0" step="0.01" value={draft.last_drawn_in_hand_salary} onChange={updateDraftField('last_drawn_in_hand_salary')} required />
@@ -1320,6 +1355,7 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
                   <button className="primary-button" disabled={busy || submitted}>{busy && savingSlotKey === `emp:${slotKey}` ? 'Saving…' : existing ? `Update organisation ${index + 1}` : `Save organisation ${index + 1}`}</button>
                   {existingId && <button type="button" className="text-button" disabled={busy || submitted} onClick={() => void perform(`Organisation ${index + 1} removed.`, async () => {
                     await saveJson(`/api/v1/onboarding/employment-history/${existingId}`, 'DELETE');
+                    await syncLatestEmployerConfirmation(declaredCount || Number(snapshot.classification.previous_employer_count ?? 0));
                     setEmployerDrafts((current) => {
                       const next = { ...current };
                       delete next[slotKey];
@@ -1353,8 +1389,8 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
                         onChange={(event) => { const file = event.target.files?.[0]; event.currentTarget.value = ''; void upload('employment_experience_certificate', file, { employment_history_id: existingId }); }} />
                     </label>
                     <label className="onboarding-field" htmlFor={`${idPrefix}-salary-month`}>
-                      <span>Salary slip month</span>
-                      <input id={`${idPrefix}-salary-month`} type="month" value={salaryMonth} disabled={busy || submitted}
+                      <span>Salary slip month (MM/YYYY)</span>
+                      <input id={`${idPrefix}-salary-month`} type="text" inputMode="numeric" placeholder="MM/YYYY" value={salaryMonth} disabled={busy || submitted}
                         onChange={(event) => setEmployerSalaryMonth((current) => ({ ...current, [existingId]: event.target.value }))} />
                     </label>
                     <label className="onboarding-field" htmlFor={`${idPrefix}-salary-slip`}>
@@ -1364,8 +1400,9 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
                           const file = event.target.files?.[0];
                           event.currentTarget.value = '';
                           if (!file) return;
-                          if (!salaryMonth) { setError('Select a salary slip month before uploading.'); return; }
-                          void upload('employment_salary_slip', file, { employment_history_id: existingId, employment_evidence_period: `${salaryMonth}-01` });
+                          const monthMatch = /^(0[1-9]|1[0-2])\/(\d{4})$/.exec(salaryMonth);
+                          if (!monthMatch) { setError('Enter the salary slip month as MM/YYYY before uploading.'); return; }
+                          void upload('employment_salary_slip', file, { employment_history_id: existingId, employment_evidence_period: `${monthMatch[2]}-${monthMatch[1]}-01` });
                         }} />
                     </label>
                     <SelectField idPrefix={`${idPrefix}-other`} label="Other supporting document type" value={otherDocType}
@@ -1386,25 +1423,62 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
             </article>;
           })}
         </div>
-        {Boolean(experience) && <div className="onboarding-divider"><strong>Validated experience status</strong>
-          <p>{String(experience?.is_complete ? 'Timeline validated' : 'Complete all organisation dates and resolve any overlaps before confirming your latest employer.')}</p>
-          {candidates.length > 0 && <SelectField label="Latest employer, based on last working date" value={selectedLatestId} onChange={setLatestEmployerId}
-            options={candidates.map((id) => {
-              const row = records.find((record) => Number(record.id) === id);
-              return [String(id), `${String(row?.company_name ?? `Employer ${id}`)} · ${String(row?.left_on ?? 'current')}`];
-            })} />}
-          <button type="button" className="primary-button" disabled={busy || submitted || !selectedLatestId || !experience?.snapshot_hash}
-            onClick={() => void perform('Latest employer confirmation saved.', () => saveJson('/api/v1/onboarding/employment-history/latest-employer', 'PUT', {
-              record_id: Number(selectedLatestId), snapshot_hash: experience?.snapshot_hash,
-            }))}>Confirm selected latest employer</button></div>}
       </Panel>}</>;
     }
 
     if (section === 7) {
       const employmentRecords = Array.isArray(snapshot.employment.records) ? snapshot.employment.records as Array<Record<string, unknown>> : [];
       const isFresher = snapshot.classification.employment_category === 'fresher';
+      const mandatoryDocs = onboardingMandatoryIdentityDocsStatus(documentOptions);
+      const selectedSecondaryType = mandatoryDocs.secondaryId?.document_type ?? secondaryIdDocType;
+      const secondaryLabel = ADDITIONAL_PHOTO_ID_OPTIONS.find(([key]) => key === selectedSecondaryType)?.[1]
+        ?? 'Driving Licence / Passport / Voter ID';
+      const openDocButton = (doc: DocumentItem, label: string) => (
+        <button type="button" className="text-button" disabled={busy} onClick={() => void perform(`${label} opened.`, async () => {
+          const blob = await openDocument(employeeId, doc.id);
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement('a');
+          link.href = url; link.target = '_blank'; link.rel = 'noopener'; link.click();
+          window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+        }, false)}>View file</button>
+      );
+      const renderRequiredDocCard = (
+        id: string,
+        title: string,
+        hint: string,
+        docType: string,
+        attachedDoc: DocumentItem | null,
+      ) => (
+        <div className="edu-doc-box" key={id}>
+          <div className="edu-doc-box-head">
+            <strong>{title} <span className="required-star" aria-hidden="true">*</span></strong>
+            <div className={`edu-doc-status${attachedDoc ? ' attached' : ''}`}>
+              <span>{attachedDoc ? formatFriendlyDocumentLabel(attachedDoc, title) : 'Not uploaded yet'}</span>
+              {attachedDoc && openDocButton(attachedDoc, title)}
+            </div>
+          </div>
+          <p className="status" style={{ margin: 0 }}>{hint}</p>
+          <label className="onboarding-field" htmlFor={`doc-upload-${id}`}>
+            <span>Upload {title}</span>
+            <input
+              id={`doc-upload-${id}`}
+              type="file"
+              className="onboarding-file-input"
+              accept="application/pdf,image/jpeg,image/png,image/webp"
+              disabled={busy || submitted}
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.currentTarget.value = '';
+                void upload(docType, file);
+              }}
+            />
+          </label>
+        </div>
+      );
       const allDocTypes = [
-        'identity', 'pan_card', 'masked_aadhaar', 'passport_identity', 'voter_identity', 'driving_licence', 'address_proof', 'education_certificate', 'education_marksheet', 'bank_account_proof',
+        'identity', 'pan_card', 'masked_aadhaar', 'domicile_certificate',
+        'passport_identity', 'voter_identity', 'driving_licence', 'voter_id_application_screenshot',
+        'address_proof', 'education_certificate', 'education_marksheet', 'bank_account_proof', 'resume',
         ...(isFresher ? [] : [
           'employment_proof', 'employment_experience_certificate', 'employment_service_certificate', 'employment_relieving_letter', 'employment_combined_letter', 'employment_alternative_proof',
           'employment_salary_slip', 'employment_letter_of_recommendation', 'employment_professional_reference', 'employment_previous_offer', 'employment_appointment_letter',
@@ -1415,57 +1489,141 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
       const activeDocumentType = allDocTypes.includes(documentType) ? documentType : 'identity';
       const requiresEmployer = activeDocumentType.startsWith('employment_');
       const missingEmployerForEmploymentDoc = requiresEmployer && !employmentHistoryId;
-      return <Panel title="Supporting documents (optional)">
-        <p>Document uploads are currently optional while virus scanning is offline. When scanning is active, you can upload clear PDF, JPG, PNG, or WebP copies.{isFresher ? ' Experience and relieving letters are not required for Fresher candidates.' : ''}</p>
-        <div className="onboarding-record"><strong>Uploaded evidence</strong>{documentOptions.length === 0 ? <p>No documents uploaded yet.</p> : documentOptions.map((doc: DocumentItem) => <div className="document-row" key={doc.id}>
-          <span>{formatEnumText(doc.document_type)} · {formatEnumText(doc.verification_status)}</span>
-          <button type="button" className="text-button" disabled={busy} onClick={() => void perform('Protected document opened.', async () => {
-            const blob = await openDocument(employeeId, doc.id); const url = URL.createObjectURL(blob); const link = document.createElement('a'); link.href = url; link.target = '_blank'; link.rel = 'noopener'; link.click(); window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
-          }, false)}>Open document</button>
-        </div>)}</div>
-        <div className="onboarding-form" style={{ marginTop: 14 }}>
-          <SelectField label="Document category" value={activeDocumentType} onChange={(val) => { setDocumentType(val); setDocUploadError(''); }} options={allDocTypes.map((type) => [type, formatEnumText(type)])} />
-          {requiresEmployer && <>
-            <SelectField label="Previous employer" value={employmentHistoryId} onChange={(val) => { setEmploymentHistoryId(val); setDocUploadError(''); }} options={employmentRecords.map((record) => [String(record.id), String(record.company_name)])} />
-            {activeDocumentType === 'employment_salary_slip' && <Field label="Salary slip period (first day of month)" type="date" value={evidencePeriod} onChange={setEvidencePeriod} />}
-          </>}
-          <label className="onboarding-field" style={{ gridColumn: '1 / -1' }}>
-            <span>Upload selected document (optional)</span>
-            <input
-              type="file"
-              className="onboarding-file-input"
-              accept="application/pdf,image/jpeg,image/png,image/webp"
-              disabled={busy || submitted || missingEmployerForEmploymentDoc}
-              onChange={(event) => {
-                const file = event.target.files?.[0];
-                event.currentTarget.value = '';
-                setDocUploadError('');
-                if (!file) return;
-                if (!activeDocumentType) { setDocUploadError('Choose a document category before selecting a file.'); return; }
-                if (requiresEmployer && !employmentHistoryId) { setDocUploadError('Select the matching previous employer before uploading.'); return; }
-                void upload(activeDocumentType, file, requiresEmployer ? { employment_history_id: Number(employmentHistoryId), employment_evidence_period: evidencePeriod || undefined } : {});
-              }}
-            />
-          </label>
-          {missingEmployerForEmploymentDoc && <p role="status" className="status" style={{ gridColumn: '1 / -1' }}>
-            {employmentRecords.length === 0
-              ? 'No previous employer added yet. Add one in Step 7 (Work history) first, or choose a general document category (e.g. Identity, PAN card, Address proof) above.'
-              : 'Select a previous employer above to enable file upload for this employment document.'}
-          </p>}
-          {docUploadError && <p role="alert" className="form-error" style={{ gridColumn: '1 / -1' }}>{docUploadError}</p>}
+
+      return <Panel title="Identity & KYC documents">
+        <p className="onboarding-required-hint">
+          Upload clear PDF, JPG, PNG, or WebP copies ({mandatoryDocs.uploadedCount} of {mandatoryDocs.totalRequired} mandatory documents uploaded). Aadhaar Card, PAN Card, Domicile Certificate, and any one of Driving Licence / Passport / Voter ID are mandatory.{isFresher ? ' Experience and relieving letters are not required for Fresher candidates.' : ''}
+        </p>
+
+        <div className="edu-docs-section" style={{ marginBottom: 18 }}>
+          {renderRequiredDocCard(
+            'aadhaar',
+            'Aadhaar Card (Masked)',
+            'Upload front and back masked Aadhaar copy (mask the first 8 digits).',
+            'masked_aadhaar',
+            mandatoryDocs.aadhaar,
+          )}
+          {renderRequiredDocCard(
+            'pan',
+            'PAN Card',
+            'Upload a clear copy of your Permanent Account Number (PAN) card.',
+            'pan_card',
+            mandatoryDocs.pan,
+          )}
+          {renderRequiredDocCard(
+            'domicile',
+            'Domicile Certificate',
+            'Upload your state-issued Domicile Certificate.',
+            'domicile_certificate',
+            mandatoryDocs.domicile,
+          )}
+
+          <div className="edu-doc-box">
+            <div className="edu-doc-box-head">
+              <strong>Driving Licence / Passport / Voter ID (Any 1) <span className="required-star" aria-hidden="true">*</span></strong>
+              <div className={`edu-doc-status${mandatoryDocs.secondaryId ? ' attached' : ''}`}>
+                <span>{mandatoryDocs.secondaryId ? formatFriendlyDocumentLabel(mandatoryDocs.secondaryId, formatEnumText(mandatoryDocs.secondaryId.document_type)) : 'Not uploaded yet'}</span>
+                {mandatoryDocs.secondaryId && openDocButton(mandatoryDocs.secondaryId, secondaryLabel)}
+              </div>
+            </div>
+            <div className="onboarding-form">
+              <SelectField
+                idPrefix="secondary-id"
+                label="Select available document (or apply for Voter ID)"
+                value={secondaryIdDocType}
+                onChange={setSecondaryIdDocType}
+                options={[...ADDITIONAL_PHOTO_ID_OPTIONS]}
+              />
+              <label className="onboarding-field" htmlFor="doc-upload-secondary-id">
+                <span>
+                  {secondaryIdDocType === 'voter_id_application_screenshot'
+                    ? 'Upload Voter ID application screenshot'
+                    : `Upload ${ADDITIONAL_PHOTO_ID_OPTIONS.find(([k]) => k === secondaryIdDocType)?.[1] ?? 'selected document'}`}
+                </span>
+                <input
+                  id="doc-upload-secondary-id"
+                  type="file"
+                  className="onboarding-file-input"
+                  accept="application/pdf,image/jpeg,image/png,image/webp"
+                  disabled={busy || submitted}
+                  onChange={(event) => {
+                    const file = event.target.files?.[0];
+                    event.currentTarget.value = '';
+                    void upload(secondaryIdDocType, file);
+                  }}
+                />
+              </label>
+            </div>
+            {secondaryIdDocType === 'voter_id_application_screenshot' && (
+              <p className="status" style={{ margin: 0 }}>
+                Do not have a Driving Licence, Passport, or Voter ID? Apply online at{' '}
+                <a href="https://voters.eci.gov.in/" target="_blank" rel="noopener noreferrer">voters.eci.gov.in</a>{' '}
+                and upload a screenshot of your submitted application / acknowledgement receipt above.
+              </p>
+            )}
+          </div>
+        </div>
+
+        <div className="onboarding-divider">
+          <strong>Other &amp; additional documents (optional)</strong>
+          <div className="onboarding-record">
+            <strong>All uploaded documents</strong>
+            {documentOptions.length === 0 ? <p>No documents uploaded yet.</p> : documentOptions.map((doc: DocumentItem) => (
+              <div className="document-row" key={doc.id}>
+                <span>{formatFriendlyDocumentLabel(doc, formatEnumText(doc.document_type))}</span>
+                {openDocButton(doc, formatEnumText(doc.document_type))}
+              </div>
+            ))}
+          </div>
+          <div className="onboarding-form" style={{ marginTop: 10 }}>
+            <SelectField label="Additional document category" value={activeDocumentType} onChange={(val) => { setDocumentType(val); setDocUploadError(''); }} options={allDocTypes.map((type) => [type, formatEnumText(type)])} />
+            {requiresEmployer && <>
+              <SelectField label="Previous employer" value={employmentHistoryId} onChange={(val) => { setEmploymentHistoryId(val); setDocUploadError(''); }} options={employmentRecords.map((record) => [String(record.id), String(record.company_name)])} />
+              {activeDocumentType === 'employment_salary_slip' && <Field label="Salary slip period (first day of month)" type="date" value={evidencePeriod} onChange={setEvidencePeriod} />}
+            </>}
+            <label className="onboarding-field" style={{ gridColumn: '1 / -1' }}>
+              <span>Upload additional document (optional)</span>
+              <input
+                type="file"
+                className="onboarding-file-input"
+                accept="application/pdf,image/jpeg,image/png,image/webp"
+                disabled={busy || submitted || missingEmployerForEmploymentDoc}
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  event.currentTarget.value = '';
+                  setDocUploadError('');
+                  if (!file) return;
+                  if (!activeDocumentType) { setDocUploadError('Choose a document category before selecting a file.'); return; }
+                  if (requiresEmployer && !employmentHistoryId) { setDocUploadError('Select the matching previous employer before uploading.'); return; }
+                  void upload(activeDocumentType, file, requiresEmployer ? { employment_history_id: Number(employmentHistoryId), employment_evidence_period: evidencePeriod || undefined } : {});
+                }}
+              />
+            </label>
+            {missingEmployerForEmploymentDoc && <p role="status" className="status" style={{ gridColumn: '1 / -1' }}>
+              {employmentRecords.length === 0
+                ? 'No previous employer added yet. Add one in Step 7 (Work history) first, or choose a general document category above.'
+                : 'Select a previous employer above to enable file upload for this employment document.'}
+            </p>}
+            {docUploadError && <p role="alert" className="form-error" style={{ gridColumn: '1 / -1' }}>{docUploadError}</p>}
+          </div>
         </div>
       </Panel>;
     }
 
-    return <><Panel title="Onboarding status"><div className="onboarding-stage"><span>Server-authoritative stage</span><strong>{formatEnumText(snapshot.status.stage)}</strong></div>
+    return <Panel title="Onboarding status"><div className="onboarding-stage"><span>Server-authoritative stage</span><strong>{formatEnumText(snapshot.status.stage)}</strong></div>
       {snapshot.status.review_notes && <div className="review-notes"><strong>HR feedback</strong><p>{snapshot.status.review_notes}</p></div>}
       <ul className="onboarding-checklist">{onboardingSections.slice(0, 8).map((label, index) => <li key={label}><button className="text-button" disabled={!onboardingSectionUnlocked(index, passwordConfirmed, snapshot)} onClick={() => { setError(''); setNotice(''); setSection(index); }}>{label}</button></li>)}</ul>
       {snapshot.status.stage === 'profile_pending' && <button className="primary-button" disabled={busy} onClick={() => void perform('Profile stage submitted. Required policy/orientation steps are still server checked.', () => saveJson('/api/v1/onboarding/profile-submit', 'POST', {}))}>Save profile and continue</button>}
       {snapshot.status.stage === 'rejected' && <p className="form-error">This submission was rejected. Contact HR for an authorized next step; this screen cannot reopen it.</p>}
-      {snapshot.status.stage === 'ready_for_review' && <button className="primary-button" disabled={busy} onClick={() => void perform('Onboarding submitted for HR review. Dashboard access remains restricted.', () => saveJson('/api/v1/onboarding/submit', 'POST', {}))}>Submit onboarding to HR</button>}
+      {snapshot.status.stage === 'ready_for_review' && <button className="primary-button" disabled={busy} onClick={() => void perform('Onboarding submitted for HR review. Dashboard access remains restricted.', async () => {
+        if (snapshot.classification.employment_category === 'experienced') {
+          await syncLatestEmployerConfirmation();
+        }
+        await saveJson('/api/v1/onboarding/submit', 'POST', {});
+      })}>Submit onboarding to HR</button>}
       {snapshot.status.stage === 'hr_review' && <p className="status">Your onboarding is under review. Regular employee workspace access remains server-restricted.</p>}
       {snapshot.status.stage === 'approved' && <p className="success-notice">HR approved onboarding. The backend still enforces joining-date and account eligibility before employee workspace access.</p>}
-    </Panel><Panel title="Important"><p>Information is saved to the authenticated backend, not browser local storage. Signing out remains available even with incomplete onboarding.</p></Panel></>;
+    </Panel>;
   })();
 
   const canAdvance = section < onboardingSections.length - 1
@@ -1588,7 +1746,7 @@ function HrOnboarding({ role }: { role: string }) {
     }}>
       <Field label="Candidate full name" value={form.full_name} onChange={(value) => setForm({ ...form, full_name: value })} required maxLength={255} error={provisionErrors.full_name?.[0]} />
       <Field label="Official email" type="email" value={form.official_email} onChange={(value) => setForm({ ...form, official_email: value })} required maxLength={254} error={provisionErrors.official_email?.[0]} />
-      <Field label="Mobile number" value={form.mobile_number} onChange={(value) => setForm({ ...form, mobile_number: value })} required maxLength={32} error={provisionErrors.mobile_number?.[0]} />
+      <Field label="Mobile number" type="tel" maxLength={10} pattern="[0-9]{10}" placeholder="10-digit mobile number" value={form.mobile_number} onChange={(value) => setForm({ ...form, mobile_number: value.replace(/\D/g, '').slice(0, 10) })} required error={provisionErrors.mobile_number?.[0]} />
       <SelectField label="Department" value={form.department_id} onChange={(value) => setForm((current) => changeProvisioningDepartment(current, value))} required options={activeProvisioningRows(c.departments).map((row) => [String(row.id), String(row.name)])} error={provisionErrors.department_id?.[0]} />
       <SelectField label="Designation" value={form.designation_id} onChange={(value) => setForm({ ...form, designation_id: value })} required options={provisioningDesignations(c.designations, form.department_id).map((row) => [String(row.id), String(row.name)])} error={provisionErrors.designation_id?.[0]} />
       <SelectField label="Office" value={form.office_id} onChange={(value) => setForm((current) => changeProvisioningOffice(current, value, c.teams))} required options={activeProvisioningRows(c.offices).map((row) => [String(row.id), `${String(row.name)}${row.city ? ` · ${String(row.city)}` : ''}`])} error={provisionErrors.office_id?.[0]} />

@@ -21,5 +21,11 @@ return [
 
     'task_priorities' => ['low', 'normal', 'high', 'urgent'],
 
+    'project_statuses' => ['planning', 'active', 'on_hold', 'completed', 'cancelled', 'archived'],
+
+    'max_member_allocation_percent' => (int) env('PROJECT_MAX_MEMBER_ALLOCATION_PERCENT', 100),
+
+    'project_code_prefix' => env('PROJECT_CODE_PREFIX', 'PRJ'),
+
     'due_soon_days' => (int) env('PROJECT_TASK_DUE_SOON_DAYS', 3),
 ];

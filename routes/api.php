@@ -104,6 +104,7 @@ Route::prefix('v1/desktop')
 Route::prefix('v1/desktop')
     ->middleware(['auth:sanctum', 'account.eligible'])
     ->group(function (): void {
+        Route::get('/status', [DesktopSessionLifecycleController::class, 'status'])->middleware(['workspace.context', 'throttle:120,1'])->name('api.v1.desktop.status');
         Route::post('/session-handoffs', [DesktopSessionLifecycleController::class, 'issue'])->middleware(['workspace.context', 'throttle:10,1'])->name('api.v1.desktop.session-handoffs.issue');
         Route::post('/session-pulse', [DesktopSessionLifecycleController::class, 'pulse'])->middleware('throttle:120,1')->name('api.v1.desktop.session-pulse');
     });
@@ -295,8 +296,21 @@ Route::prefix('v1')
         Route::post('/finance/expenses/{expense}/allocations', [ProjectFinanceController::class, 'allocateExpense'])
             ->whereNumber('expense')->middleware('permission:finance.expense-allocations.manage')->name('api.v1.finance.expenses.allocations.store');
 
+        Route::get('/finance/vendors', [ProjectFinanceController::class, 'vendors'])
+            ->middleware('permission:finance.project.view')->name('api.v1.finance.vendors.index');
+        Route::post('/finance/vendors', [ProjectFinanceController::class, 'createVendor'])
+            ->middleware(['permission:finance.expenses.submit', 'throttle:20,1'])->name('api.v1.finance.vendors.store');
+        Route::patch('/finance/expenses/{expense}/payment', [ProjectFinanceController::class, 'recordVendorPayment'])
+            ->whereNumber('expense')->middleware('throttle:20,1')->name('api.v1.finance.expenses.payment.update');
+        Route::post('/finance/periods/lock', [ProjectFinanceController::class, 'lockPeriod'])
+            ->middleware(['permission:finance.policy.manage', 'throttle:10,1'])->name('api.v1.finance.periods.lock');
+
         Route::get('/projects/{project}/finance', [ProjectFinanceController::class, 'report'])
             ->whereNumber('project')->middleware('permission:finance.project.view')->name('api.v1.projects.finance.show');
+        Route::get('/projects/{project}/finance/details', [ProjectFinanceController::class, 'details'])
+            ->whereNumber('project')->middleware('permission:finance.project.view')->name('api.v1.projects.finance.details');
+        Route::get('/projects/{project}/finance/export', [ProjectFinanceController::class, 'export'])
+            ->whereNumber('project')->middleware('permission:finance.project.view')->name('api.v1.projects.finance.export');
         Route::patch('/projects/{project}/finance/budget', [ProjectFinanceController::class, 'updateBudget'])
             ->whereNumber('project')->middleware('permission:finance.revenue.manage')->name('api.v1.projects.finance.budget.update');
         Route::post('/projects/{project}/finance/revenue-records', [ProjectFinanceController::class, 'submitRevenue'])
@@ -355,6 +369,10 @@ Route::prefix('v1')
             ->whereNumber('employee')->name('api.v1.attendance.employees.activity-report');
         Route::get('/attendance/employees/{employee}/activity-export', [WorkModeController::class, 'employeeActivityExport'])
             ->whereNumber('employee')->middleware('throttle:5,1')->name('api.v1.attendance.employees.activity-export');
+        Route::get('/attendance/system-work/blocked-attempts', [WorkModeController::class, 'blockedAttempts'])
+            ->name('api.v1.attendance.system-work.blocked-attempts');
+        Route::get('/attendance/system-work/invalid-checkins', [WorkModeController::class, 'invalidSystemWorkCheckins'])
+            ->name('api.v1.attendance.system-work.invalid-checkins');
         Route::get('/attendance/me/days/{date}/work-summary', [AttendanceWorkSummaryController::class, 'own'])
             ->name('api.v1.attendance.me.work-summary');
         Route::get('/attendance/me/work-sessions/{session}/work-summary', [AttendanceWorkSummaryController::class, 'ownSession'])
@@ -735,6 +753,18 @@ Route::prefix('v1')
             ->middleware('throttle:20,1')->name('api.v1.projects.milestones.store');
         Route::post('/projects/{project}/milestones/{milestone}/status', [ProjectWorkController::class, 'milestoneStatus'])
             ->whereNumber(['project', 'milestone'])->middleware('throttle:20,1')->name('api.v1.projects.milestones.status');
+        Route::get('/projects/{project}/deliverables', [ProjectWorkController::class, 'deliverables'])->whereNumber('project')
+            ->name('api.v1.projects.deliverables.index');
+        Route::post('/projects/{project}/deliverables', [ProjectWorkController::class, 'addDeliverable'])->whereNumber('project')
+            ->middleware('throttle:20,1')->name('api.v1.projects.deliverables.store');
+        Route::post('/projects/{project}/deliverables/{deliverable}/status', [ProjectWorkController::class, 'deliverableStatus'])
+            ->whereNumber(['project', 'deliverable'])->middleware('throttle:20,1')->name('api.v1.projects.deliverables.status');
+        Route::get('/projects/{project}/kpis', [ProjectWorkController::class, 'kpis'])->whereNumber('project')
+            ->name('api.v1.projects.kpis.index');
+        Route::post('/projects/{project}/kpis', [ProjectWorkController::class, 'addKpi'])->whereNumber('project')
+            ->middleware('throttle:20,1')->name('api.v1.projects.kpis.store');
+        Route::patch('/projects/{project}/kpis/{kpi}', [ProjectWorkController::class, 'updateKpi'])
+            ->whereNumber(['project', 'kpi'])->middleware('throttle:20,1')->name('api.v1.projects.kpis.update');
         Route::get('/projects/{project}/tasks', [ProjectWorkController::class, 'tasks'])->whereNumber('project')
             ->middleware('throttle:60,1')->name('api.v1.projects.tasks.index');
         Route::post('/projects/{project}/tasks', [ProjectWorkController::class, 'addTask'])->whereNumber('project')

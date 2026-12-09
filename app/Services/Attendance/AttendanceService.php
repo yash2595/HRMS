@@ -7,6 +7,7 @@ use App\Models\AttendanceDay;
 use App\Models\AttendanceSession;
 use App\Models\Employee;
 use App\Models\User;
+use App\Services\Desktop\DesktopSessionHandoffService;
 use App\Services\Employees\EmployeeOfficeAssignmentResolver;
 use App\Services\Employees\EmployeeScopedAuthorization;
 use App\Services\Employees\OrganizationAudit;
@@ -40,6 +41,10 @@ class AttendanceService
         $officeId = isset($data['office_id']) ? (int) $data['office_id'] : null;
         if (($workMode === 'office' && $officeId === null) || ($workMode !== 'office' && $officeId !== null)) {
             throw ValidationException::withMessages(['office_id' => 'An office is required only for office work sessions.']);
+        }
+        $activityMode = (string) ($data['activity_mode'] ?? 'NON_SYSTEM_WORK');
+        if ($activityMode === 'SYSTEM_WORK') {
+            app(DesktopSessionHandoffService::class)->assertDesktopReadyForSystemWork($actor, $request, 'attendance_check_in');
         }
 
         return DB::transaction(function () use ($actor, $request, $data, $workMode, $officeId): AttendanceSession {

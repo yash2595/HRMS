@@ -353,12 +353,16 @@ class DatabaseSeeder extends Seeder
 
         if (Schema::hasTable('expense_categories')) {
             $now = CarbonImmutable::now('UTC');
-            foreach ([
+            $categories = [
                 ['EMPLOYEE_COST', 'Employee costs', 'employee', 'direct'],
                 ['FIXED_OVERHEAD', 'Fixed expenses', 'fixed', 'manual'],
                 ['VENDOR_EXPENSE', 'Vendor expenses', 'vendor', 'direct'],
                 ['OTHER_PROJECT', 'Other project expenses', 'other', 'direct'],
-            ] as [$code, $name, $class, $method]) {
+            ];
+            foreach (config('project_finance.fixed_expense_categories', []) as $fixedCat) {
+                $categories[] = [$fixedCat['code'], $fixedCat['name'], 'fixed', $fixedCat['allocation_method']];
+            }
+            foreach ($categories as [$code, $name, $class, $method]) {
                 DB::table('expense_categories')->insertOrIgnore([
                     'code' => $code, 'name' => $name, 'cost_class' => $class,
                     'allocation_method' => $method, 'approval_required' => true, 'status' => 'active',

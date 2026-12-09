@@ -642,12 +642,62 @@ export function onboardingEmploymentComplete(
   const employers = Number(classification.previous_employer_count);
   const records = Array.isArray(employment.records) ? employment.records.filter(isRecord) : [];
   const experience = isRecord(employment.experience) ? employment.experience : {};
-  const confirmation = isRecord(experience.confirmation) ? experience.confirmation : {};
   return Number.isInteger(years) && years >= 0 && years <= 100
     && Number.isInteger(months) && months >= 0 && months <= 11 && (years > 0 || months > 0)
     && Number.isInteger(employers) && employers > 0 && records.length === employers
     && records.every((record) => REQUIRED_EMPLOYER_FIELDS.every((field) => hasValue(record[field])))
-    && experience.is_complete === true && confirmation.status === 'current';
+    && experience.is_complete === true;
+}
+
+export const ADDITIONAL_PHOTO_ID_OPTIONS: ReadonlyArray<[string, string]> = [
+  ['driving_licence', 'Driving Licence'],
+  ['passport_identity', 'Passport'],
+  ['voter_identity', 'Voter ID Card'],
+  ['voter_id_application_screenshot', 'None of these 3 — Applied for Voter ID (Screenshot)'],
+];
+
+export const ADDITIONAL_PHOTO_ID_TYPES = [
+  'driving_licence',
+  'passport_identity',
+  'voter_identity',
+  'voter_id_application_screenshot',
+] as const;
+
+export function onboardingMandatoryIdentityDocsStatus(documents: DocumentItem[]): {
+  aadhaar: DocumentItem | null;
+  pan: DocumentItem | null;
+  domicile: DocumentItem | null;
+  secondaryId: DocumentItem | null;
+  uploadedCount: number;
+  totalRequired: number;
+  allUploaded: boolean;
+  missing: string[];
+} {
+  const findValid = (types: readonly string[]): DocumentItem | null => (
+    [...documents]
+      .reverse()
+      .find((doc) => types.includes(doc.document_type) && doc.verification_status !== 'rejected') ?? null
+  );
+  const aadhaar = findValid(['masked_aadhaar']);
+  const pan = findValid(['pan_card']);
+  const domicile = findValid(['domicile_certificate']);
+  const secondaryId = findValid(ADDITIONAL_PHOTO_ID_TYPES);
+  const missing: string[] = [];
+  if (!aadhaar) missing.push('Aadhaar Card');
+  if (!pan) missing.push('PAN Card');
+  if (!domicile) missing.push('Domicile Certificate');
+  if (!secondaryId) missing.push('Driving Licence / Passport / Voter ID (or Voter ID Apply Screenshot)');
+  const uploadedCount = 4 - missing.length;
+  return {
+    aadhaar,
+    pan,
+    domicile,
+    secondaryId,
+    uploadedCount,
+    totalRequired: 4,
+    allUploaded: missing.length === 0,
+    missing,
+  };
 }
 
 export function onboardingDocumentsComplete(_personal: Record<string, unknown>, _documents: DocumentItem[]): boolean {

@@ -10,6 +10,7 @@ use App\Services\Employees\NotificationPublisher;
 use App\Services\Employees\OrganizationAudit;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 
@@ -46,8 +47,10 @@ class ProjectMembershipService
             }
             $teamId = (int) $data['team_id'];
             abort_unless($this->access->canManageTeam($actor, $project, $teamId), 403);
-            if ($project->starts_on !== null && $from->toDateString() < $project->starts_on
-                || $project->ends_on !== null && $from->toDateString() > $project->ends_on) {
+            $projectStarts = $project->starts_on === null ? null : ($project->starts_on instanceof \DateTimeInterface ? $project->starts_on->format('Y-m-d') : substr((string) $project->starts_on, 0, 10));
+            $projectEnds = $project->ends_on === null ? null : ($project->ends_on instanceof \DateTimeInterface ? $project->ends_on->format('Y-m-d') : substr((string) $project->ends_on, 0, 10));
+            if ($projectStarts !== null && $from->toDateString() < $projectStarts
+                || $projectEnds !== null && $from->toDateString() > $projectEnds) {
                 throw ValidationException::withMessages(['effective_from_utc' => 'Assignment date must be inside the project period.']);
             }
             $employeeId = (int) $data['employee_id'];
@@ -90,22 +93,59 @@ class ProjectMembershipService
             if ($existing) {
                 throw new ConflictHttpException('Employee already has a project assignment at this time.');
             }
+            $allocationPercent = (int) ($data['allocation_percent'] ?? 100);
+            $maxAllocation = (int) config('projects.max_member_allocation_percent', 100);
+            $currentAllocation = (int) DB::table('project_members as pm')
+                ->join('projects as p', 'p.id', '=', 'pm.project_id')
+                ->where('pm.employee_id', $employeeId)
+                ->whereIn('pm.status', ['active', 'scheduled'])
+                ->whereIn('p.status', ['planning', 'active'])
+                ->when($replacesId !== null, fn ($q) => $q->where('pm.id', '!=', $replacesId))
+                ->lockForUpdate()
+                ->sum('pm.allocation_percent');
+            if ($currentAllocation + $allocationPercent > $maxAllocation) {
+                throw ValidationException::withMessages([
+                    'allocation_percent' => "Employee allocation ({$currentAllocation}% + {$allocationPercent}%) exceeds {$maxAllocation}% capacity.",
+                ]);
+            }
+
             $now = CarbonImmutable::now('UTC');
             $id = DB::table('project_members')->insertGetId([
                 'project_id' => $projectId, 'employee_id' => $employeeId, 'team_id' => $teamId,
-                'project_role' => $data['project_role'], 'status' => $from->lessThanOrEqualTo($now) ? 'active' : 'scheduled',
+                'project_role' => $data['project_role'],
+                'responsibilities' => isset($data['responsibilities']) ? trim((string) $data['responsibilities']) : null,
+                'allocation_percent' => $allocationPercent,
+                'status' => $from->lessThanOrEqualTo($now) ? 'active' : 'scheduled',
                 'effective_from_utc' => $from, 'created_at' => $now, 'updated_at' => $now,
             ]);
             $this->audit->record($actor, $replacesId === null ? 'projects.member.assigned' : 'projects.member.reassigned',
                 'project_member', $id, $replacesId === null ? null : ['replaces_id' => $replacesId],
-                ['project_id' => $projectId, 'employee_id' => $employeeId, 'team_id' => $teamId]);
+                [
+                    'project_id' => $projectId, 'employee_id' => $employeeId, 'team_id' => $teamId,
+                    'allocation_percent' => $allocationPercent,
+                ]);
             if ($employee->user_id !== null) {
                 $this->notifications->publish((int) $employee->user_id, 'project.assignment', 'project',
                     'project', $projectId, 'Project assignment', 'Your project assignment has changed.',
                     'project-member:'.$id);
             }
 
-            return (array) DB::table('project_members')->where('id', $id)->first();
+            $row = (array) DB::table('project_members')->where('id', $id)->first();
+            if (Schema::hasTable('leave_applications')) {
+                $rangeStart = $from->toDateString();
+                $rangeEnd = $project->ends_on ?? $rangeStart;
+                $hasLeave = DB::table('leave_applications')
+                    ->where('employee_id', $employeeId)
+                    ->where('status', 'approved')
+                    ->where('start_date', '<=', $rangeEnd)
+                    ->where('end_date', '>=', $rangeStart)
+                    ->exists();
+                if ($hasLeave) {
+                    $row['leave_warning'] = 'Employee has approved leave overlapping this project period.';
+                }
+            }
+
+            return $row;
         }, 3);
     }
 

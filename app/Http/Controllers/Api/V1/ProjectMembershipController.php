@@ -66,8 +66,8 @@ class ProjectMembershipController extends Controller
         abort_unless($access->visible($actor)->where('projects.id', $record->getKey())->exists(), 404);
         $data = $request->validate(['per_page' => ['sometimes', 'integer', 'min:1', 'max:100']]);
         $query = DB::table('project_members')->where('project_id', $record->getKey())
-            ->select(['id', 'project_id', 'employee_id', 'team_id', 'project_role', 'status',
-                'effective_from_utc', 'effective_to_utc']);
+            ->select(['id', 'project_id', 'employee_id', 'team_id', 'project_role', 'responsibilities',
+                'allocation_percent', 'status', 'effective_from_utc', 'effective_to_utc']);
         if (! $access->canManage($actor, $record)) {
             $employeeId = $access->employeeId($actor);
             $query->where(function ($visible) use ($actor, $employeeId, $access): void {
@@ -110,6 +110,8 @@ class ProjectMembershipController extends Controller
             'employee_id' => ['required', 'integer', 'min:1'],
             'team_id' => ['required', 'integer', 'min:1'],
             'project_role' => ['required', 'string', 'max:80'],
+            'responsibilities' => ['nullable', 'string', 'max:2000'],
+            'allocation_percent' => ['sometimes', 'integer', 'min:1', 'max:100'],
             'effective_from_utc' => ['required', 'date_format:Y-m-d\TH:i:sP'],
             'status' => ['prohibited'], 'effective_to_utc' => ['prohibited'],
             'project_id' => ['prohibited'],

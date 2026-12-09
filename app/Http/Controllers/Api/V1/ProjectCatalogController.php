@@ -16,7 +16,7 @@ use Illuminate\Validation\Rule;
 class ProjectCatalogController extends Controller
 {
     private const FIELDS = ['id', 'project_code', 'name', 'client_or_partner', 'description',
-        'project_manager_employee_id', 'created_by_user_id', 'starts_on', 'ends_on', 'status',
+        'project_manager_employee_id', 'created_by_user_id', 'starts_on', 'ends_on', 'status', 'priority',
         'completion_percent', 'created_at', 'updated_at'];
 
     public function index(Request $request, ProjectAccess $access): JsonResponse
@@ -25,13 +25,17 @@ class ProjectCatalogController extends Controller
         Gate::forUser($actor)->authorize('viewAny', Project::class);
         $data = $request->validate([
             'search' => ['sometimes', 'string', 'max:80'],
-            'status' => ['sometimes', Rule::in(['planning', 'active', 'on_hold', 'completed', 'cancelled', 'archived'])],
+            'status' => ['sometimes', Rule::in(config('projects.project_statuses', ['planning', 'active', 'on_hold', 'completed', 'cancelled', 'archived']))],
+            'priority' => ['sometimes', Rule::in(config('projects.task_priorities', ['low', 'normal', 'high', 'urgent']))],
             'manager_employee_id' => ['sometimes', 'integer', 'min:1'],
             'per_page' => ['sometimes', 'integer', 'min:1', 'max:100'],
         ]);
         $query = $access->visible($actor)->select(self::FIELDS);
         if (isset($data['status'])) {
             $query->where('status', $data['status']);
+        }
+        if (isset($data['priority'])) {
+            $query->where('priority', $data['priority']);
         }
         if (isset($data['manager_employee_id'])) {
             $query->where('project_manager_employee_id', $data['manager_employee_id']);
@@ -61,14 +65,31 @@ class ProjectCatalogController extends Controller
 
     public function store(Request $request, ProjectCatalogService $catalog): JsonResponse
     {
+        $priorities = config('projects.task_priorities', ['low', 'normal', 'high', 'urgent']);
         $data = $request->validate([
-            'project_code' => ['required', 'string', 'alpha_dash:ascii', 'max:48'],
+            'project_code' => ['nullable', 'string', 'alpha_dash:ascii', 'max:48'],
             'name' => ['required', 'string', 'max:190'],
             'client_or_partner' => ['required', 'string', 'max:190'],
             'description' => ['required', 'string', 'max:10000'],
             'project_manager_employee_id' => ['required', 'integer', 'min:1'],
             'starts_on' => ['required', 'date_format:Y-m-d'],
             'ends_on' => ['required', 'date_format:Y-m-d', 'after_or_equal:starts_on'],
+            'priority' => ['sometimes', Rule::in($priorities)],
+            'milestones' => ['sometimes', 'array', 'max:50'],
+            'milestones.*.title' => ['required_with:milestones', 'string', 'max:190'],
+            'milestones.*.due_on' => ['required_with:milestones', 'date_format:Y-m-d'],
+            'deliverables' => ['sometimes', 'array', 'max:50'],
+            'deliverables.*.title' => ['required_with:deliverables', 'string', 'max:190'],
+            'deliverables.*.description' => ['nullable', 'string', 'max:2000'],
+            'deliverables.*.due_on' => ['required_with:deliverables', 'date_format:Y-m-d'],
+            'deliverables.*.owner_employee_id' => ['nullable', 'integer', 'min:1'],
+            'members' => ['sometimes', 'array', 'max:100'],
+            'members.*.employee_id' => ['required_with:members', 'integer', 'min:1'],
+            'members.*.team_id' => ['required_with:members', 'integer', 'min:1'],
+            'members.*.project_role' => ['required_with:members', 'string', 'max:80'],
+            'members.*.responsibilities' => ['nullable', 'string', 'max:2000'],
+            'members.*.allocation_percent' => ['sometimes', 'integer', 'min:1', 'max:100'],
+            'members.*.effective_from_utc' => ['required_with:members', 'date_format:Y-m-d\TH:i:sP'],
             'contract_value' => ['prohibited'], 'approved_budget' => ['prohibited'],
             'expected_revenue' => ['prohibited'], 'currency' => ['prohibited'],
             'status' => ['prohibited'], 'completion_percent' => ['prohibited'],
@@ -80,6 +101,7 @@ class ProjectCatalogController extends Controller
 
     public function update(Request $request, string $project, ProjectCatalogService $catalog): JsonResponse
     {
+        $priorities = config('projects.task_priorities', ['low', 'normal', 'high', 'urgent']);
         $data = $request->validate([
             'name' => ['sometimes', 'string', 'max:190'],
             'client_or_partner' => ['sometimes', 'string', 'max:190'],
@@ -87,6 +109,7 @@ class ProjectCatalogController extends Controller
             'project_manager_employee_id' => ['sometimes', 'integer', 'min:1'],
             'starts_on' => ['sometimes', 'date_format:Y-m-d'],
             'ends_on' => ['sometimes', 'date_format:Y-m-d'],
+            'priority' => ['sometimes', Rule::in($priorities)],
             'project_code' => ['prohibited'], 'contract_value' => ['prohibited'],
             'approved_budget' => ['prohibited'], 'expected_revenue' => ['prohibited'],
             'currency' => ['prohibited'], 'status' => ['prohibited'],

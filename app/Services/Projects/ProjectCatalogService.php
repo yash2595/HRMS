@@ -33,25 +33,46 @@ class ProjectCatalogService
                 && (int) $manager->getKey() !== $this->access->employeeId($actor)) {
                 abort(403);
             }
-            if (DB::table('projects')->where('project_code', $data['project_code'])->exists()) {
+            $projectCode = trim((string) ($data['project_code'] ?? ''));
+            if ($projectCode === '') {
+                $prefix = strtoupper((string) config('projects.project_code_prefix', 'PRJ'));
+                $datePart = CarbonImmutable::now('UTC')->format('Ymd');
+                do {
+                    $projectCode = $prefix.'-'.$datePart.'-'.strtoupper(substr(bin2hex(random_bytes(3)), 0, 6));
+                } while (DB::table('projects')->where('project_code', $projectCode)->exists());
+            } elseif (DB::table('projects')->where('project_code', $projectCode)->exists()) {
                 throw ValidationException::withMessages(['project_code' => 'This project ID is already in use.']);
             }
             $now = CarbonImmutable::now('UTC');
+            $priority = (string) ($data['priority'] ?? 'normal');
             $id = DB::table('projects')->insertGetId([
-                'project_code' => $data['project_code'],
-                'name' => $data['name'],
-                'client_or_partner' => $data['client_or_partner'],
-                'description' => $data['description'],
+                'project_code' => $projectCode,
+                'name' => trim((string) $data['name']),
+                'client_or_partner' => trim((string) $data['client_or_partner']),
+                'description' => trim((string) $data['description']),
                 'project_manager_employee_id' => $manager->getKey(),
                 'created_by_user_id' => $actor->getKey(),
                 'starts_on' => $data['starts_on'],
                 'ends_on' => $data['ends_on'],
                 'status' => 'planning',
+                'priority' => $priority,
                 'created_at' => $now,
                 'updated_at' => $now,
             ]);
             $this->audit->record($actor, 'projects.created', 'project', $id, null,
-                ['project_code' => $data['project_code'], 'status' => 'planning']);
+                ['project_code' => $projectCode, 'status' => 'planning', 'priority' => $priority]);
+
+            $work = app(ProjectWorkService::class);
+            foreach ($data['milestones'] ?? [] as $milestone) {
+                $work->addMilestone($actor, $id, $milestone);
+            }
+            foreach ($data['deliverables'] ?? [] as $deliverable) {
+                $work->addDeliverable($actor, $id, $deliverable);
+            }
+            $membership = app(ProjectMembershipService::class);
+            foreach ($data['members'] ?? [] as $member) {
+                $membership->assign($actor, $id, $member);
+            }
 
             return Project::query()->findOrFail($id);
         }, 3);
@@ -63,7 +84,7 @@ class ProjectCatalogService
         return DB::transaction(function () use ($actor, $id, $data): Project {
             $project = Project::query()->whereKey($id)->lockForUpdate()->firstOrFail();
             Gate::forUser($actor)->authorize('update', $project);
-            $before = $project->only(['name', 'client_or_partner', 'description', 'starts_on', 'ends_on', 'project_manager_employee_id']);
+            $before = $project->only(['name', 'client_or_partner', 'description', 'starts_on', 'ends_on', 'project_manager_employee_id', 'priority']);
             $changes = array_intersect_key($data, array_flip(array_keys($before)));
             if (array_key_exists('project_manager_employee_id', $changes)) {
                 $manager = Employee::query()->whereKey($changes['project_manager_employee_id'])
@@ -85,20 +106,28 @@ class ProjectCatalogService
             }
             if ($starts !== null && (DB::table('project_tasks')->where('project_id', $id)
                 ->whereNotNull('starts_on')->where('starts_on', '<', $starts)->exists()
+                || DB::table('project_milestones')->where('project_id', $id)
+                    ->where('due_on', '<', $starts)->exists()
+                || DB::table('project_deliverables')->where('project_id', $id)
+                    ->where('due_on', '<', $starts)->exists()
                 || DB::table('project_members')->where('project_id', $id)
                     ->whereDate('effective_from_utc', '<', $starts)->exists())) {
                 throw ValidationException::withMessages(['starts_on' => 'Existing project work starts before this date.']);
             }
             if ($ends !== null && (DB::table('project_tasks')->where('project_id', $id)
                 ->whereNotNull('due_on')->where('due_on', '>', $ends)->exists()
+                || DB::table('project_milestones')->where('project_id', $id)
+                    ->where('due_on', '>', $ends)->exists()
+                || DB::table('project_deliverables')->where('project_id', $id)
+                    ->where('due_on', '>', $ends)->exists()
                 || DB::table('project_members')->where('project_id', $id)
                     ->whereDate('effective_from_utc', '>', $ends)->exists())) {
                 throw ValidationException::withMessages(['ends_on' => 'Existing project work ends after this date.']);
             }
             if ($changes !== []) {
+                $beforeChanged = array_intersect_key($before, $changes);
                 DB::table('projects')->where('id', $id)->update([...$changes, 'updated_at' => CarbonImmutable::now('UTC')]);
-                $this->audit->record($actor, 'projects.updated', 'project', $id, null,
-                    ['fields' => array_keys($changes)]);
+                $this->audit->record($actor, 'projects.updated', 'project', $id, $beforeChanged, $changes);
             }
 
             return Project::query()->findOrFail($id);
@@ -125,8 +154,10 @@ class ProjectCatalogService
             if ($status === 'completed' && (DB::table('project_tasks')->where('project_id', $id)
                 ->where('status', '!=', 'completed')->exists()
                 || DB::table('project_milestones')->where('project_id', $id)
+                    ->where('status', '!=', 'completed')->exists()
+                || DB::table('project_deliverables')->where('project_id', $id)
                     ->where('status', '!=', 'completed')->exists())) {
-                throw new ConflictHttpException('Complete project tasks and milestones first.');
+                throw new ConflictHttpException('Complete project tasks, milestones, and deliverables first.');
             }
             $now = CarbonImmutable::now('UTC');
             if ($status !== 'active') {
