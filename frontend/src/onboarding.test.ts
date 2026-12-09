@@ -130,7 +130,7 @@ describe('candidate onboarding contracts', () => {
     expect(onboardingSectionUnlocked(5, true, { ...snapshot, emergencyContacts: { data: [] } })).toBe(false);
     expect(onboardingSectionUnlocked(6, true, { ...snapshot, education: { data: [] } })).toBe(false);
     expect(onboardingSectionUnlocked(7, true, { ...snapshot, classification: {} })).toBe(false);
-    expect(onboardingSectionUnlocked(8, true, { ...snapshot, documents: { data: [] } })).toBe(false);
+    expect(onboardingSectionUnlocked(8, true, { ...snapshot, personal: { ...snapshot.personal, photo_document_id: null }, documents: { data: snapshot.documents.data.filter((d) => d.document_type !== 'passport_photo') } })).toBe(true);
     expect(onboardingSectionBlocker(4, true, { ...snapshot, personal: { ...snapshot.personal, father_name: '' } }))
       .toContain('personal detail');
   });
@@ -138,6 +138,7 @@ describe('candidate onboarding contracts', () => {
   it('requires completed education evidence and a valid saved work classification', () => {
     const snapshot = completeCandidateSnapshot();
     expect(onboardingPersonalComplete(snapshot.personal)).toBe(true);
+    expect(onboardingPersonalComplete({ ...snapshot.personal, photo_document_id: null })).toBe(true);
     expect(onboardingAddressAndContactsComplete(snapshot.addresses, snapshot.emergencyContacts)).toBe(true);
     expect(onboardingEducationComplete(snapshot.education, snapshot.documents.data)).toBe(true);
     expect(onboardingEducationComplete(snapshot.education, snapshot.documents.data.filter((document) => document.id !== 3))).toBe(false);

@@ -714,7 +714,7 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
       <Field label="Mobile number" type="tel" maxLength={15} pattern="^\+?[0-9][0-9 ()-]{9,14}$" placeholder="e.g. 9876543210 or +91 9876543210" value={personal.mobile_number ?? ''} onChange={updateField.bind(null, 'mobile_number')} required />
       <Field label="Alternate number" type="tel" maxLength={15} pattern="^\+?[0-9][0-9 ()-]{9,14}$" placeholder="Optional backup phone" value={personal.alternate_number ?? ''} onChange={updateField.bind(null, 'alternate_number')} />
       <button className="primary-button" disabled={busy || submitted}>{busy ? 'Saving…' : 'Save personal details'}</button>
-    </form><div className="onboarding-divider"><strong>Profile photograph <span className="required-star" aria-hidden="true">*</span></strong><p>Upload a JPEG or PNG image up to 5 MB. No minimum image dimensions are required.</p>
+    </form><div className="onboarding-divider"><strong>Profile photograph (optional)</strong><p>Upload a JPEG or PNG image up to 5 MB if available. No minimum image dimensions are required.</p>
       <input aria-label="Upload profile photograph" className="onboarding-file-input" type="file" accept="image/jpeg,image/png" disabled={busy || submitted}
         onChange={(event) => { const file = event.target.files?.[0]; event.currentTarget.value = ''; void upload('passport_photo', file); }} />
       {personal.photo_document_id && <div className="document-row" style={{ marginTop: 10 }}>

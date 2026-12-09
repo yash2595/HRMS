@@ -500,11 +500,6 @@ class EmployeeOnboardingService
         if (filter_var($details->personal_email, FILTER_VALIDATE_EMAIL) === false) {
             throw ValidationException::withMessages(['personal_email' => 'Enter a valid personal email address.']);
         }
-        $photo = $employee->documents()->where('document_type', 'passport_photo')
-            ->whereIn('verification_status', ['pending', 'verified'])->orderByDesc('id')->first();
-        if ($photo === null) {
-            throw ValidationException::withMessages(['passport_photo' => 'Upload a valid profile photograph before continuing.']);
-        }
 
         $addresses = $employee->addresses()->whereNull('effective_to')->get()->keyBy('address_type');
         foreach (['current', 'permanent'] as $type) {

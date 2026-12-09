@@ -108,7 +108,7 @@ function educationRecordComplete(record: Record<string, unknown>, documents: Doc
 }
 
 export function onboardingPersonalComplete(personal: Record<string, unknown>): boolean {
-  return ['full_name', 'father_name', 'mother_name', 'date_of_birth', 'gender', 'personal_email', 'mobile_number', 'photo_document_id']
+  return ['full_name', 'father_name', 'mother_name', 'date_of_birth', 'gender', 'personal_email', 'mobile_number']
     .every((field) => hasValue(personal[field]));
 }
 
@@ -154,10 +154,8 @@ export function onboardingEmploymentComplete(
     && experience.is_complete === true && confirmation.status === 'current';
 }
 
-export function onboardingDocumentsComplete(personal: Record<string, unknown>, documents: DocumentItem[]): boolean {
-  const photoId = Number(personal.photo_document_id);
-  return Number.isInteger(photoId) && documents.some((document) => document.id === photoId
-    && document.document_type === 'passport_photo' && document.verification_status !== 'rejected');
+export function onboardingDocumentsComplete(_personal: Record<string, unknown>, _documents: DocumentItem[]): boolean {
+  return true;
 }
 
 export function youtubePlayerUrl(
@@ -251,7 +249,7 @@ export function onboardingSectionBlocker(index: number, passwordConfirmed: boole
   if (index === 2) return null;
   if (!onboardingVideoComplete(snapshot.orientation)) return 'Finish the required orientation video.';
   if (index === 3) return null;
-  if (!onboardingPersonalComplete(snapshot.personal)) return 'Complete and save every required personal detail and upload your profile photo.';
+  if (!onboardingPersonalComplete(snapshot.personal)) return 'Complete and save every required personal detail.';
   if (index === 4) return null;
   if (!onboardingAddressAndContactsComplete(snapshot.addresses, snapshot.emergencyContacts)) return 'Save both addresses and at least one complete emergency contact.';
   if (index === 5) return null;
@@ -259,7 +257,7 @@ export function onboardingSectionBlocker(index: number, passwordConfirmed: boole
   if (index === 6) return null;
   if (!onboardingEmploymentComplete(snapshot.classification, snapshot.employment, snapshot.documents.data)) return 'Save your employment category and complete any required work history.';
   if (index === 7) return null;
-  if (!onboardingDocumentsComplete(snapshot.personal, snapshot.documents.data)) return 'Upload and save your required profile photo before review.';
+  if (!onboardingDocumentsComplete(snapshot.personal, snapshot.documents.data)) return 'Complete and upload any required documents before review.';
   return null;
 }
 
