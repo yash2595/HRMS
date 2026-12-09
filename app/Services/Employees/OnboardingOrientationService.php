@@ -26,6 +26,7 @@ class OnboardingOrientationService
         private readonly EmployeeScopedAuthorization $authorization,
         private readonly WorkspaceContext $workspace,
         private readonly OrganizationAudit $audit,
+        private readonly OrientationSegmentValidator $validator = new OrientationSegmentValidator(),
     ) {}
 
     public function show(User $actor): array
@@ -44,16 +45,39 @@ class OnboardingOrientationService
         $config = $this->configuration();
         $progress = DB::table('employee_orientation_video_progress')->where('employee_id', $employee->id)
             ->where('content_version', $config['version'])->first();
+        $segRow = Schema::hasTable('orientation_watched_segments')
+            ? DB::table('orientation_watched_segments')->where('employee_id', $employee->id)
+                ->where('content_version', $config['version'])->first()
+            : null;
+        $completionRow = Schema::hasTable('orientation_completion_records')
+            ? DB::table('orientation_completion_records')->where('employee_id', $employee->id)
+                ->where('content_version', $config['version'])->first()
+            : null;
+        $segments = $segRow ? (json_decode((string) $segRow->segments_json, true) ?: []) : [];
+        $verifiedUpTo = $segRow ? (int) $segRow->verified_up_to_seconds : ($progress?->tracking_state === 'server_tracked' ? (int) $progress->watched_seconds : 0);
+        $rewind = (int) config('onboarding.orientation_resume_rewind_seconds', 5);
+        $resumeAt = max(0, $verifiedUpTo - $rewind);
+        $eval = $this->validator->evaluateCompletion($segments, $config['duration'], (int) ($segRow->total_wall_seconds ?? 0), $this->validatorConfig($config));
 
         return [
             'configured' => true, 'content_version' => $config['version'],
             'player_provider' => $config['provider'],
             'duration_seconds' => $config['duration'], 'max_playback_rate' => $config['max_rate'],
+            'min_playback_rate' => (float) config('onboarding.orientation_min_playback_rate', 0.75),
             'playback_session_id' => $progress?->tracking_state === 'server_tracked' ? $progress->playback_session_id : null,
             'next_event_sequence' => $progress?->tracking_state === 'server_tracked' ? (int) $progress->last_event_sequence + 1 : 1,
             'position_seconds' => $progress?->tracking_state === 'server_tracked' ? (int) $progress->last_position_seconds : 0,
-            'verified_position_seconds' => $progress?->tracking_state === 'server_tracked' ? (int) $progress->watched_seconds : 0,
-            'completed_at_utc' => $progress?->tracking_state === 'server_tracked' ? $progress->completed_at_utc : null,
+            'verified_position_seconds' => $verifiedUpTo,
+            'resume_at' => $resumeAt,
+            'watched_segments' => $segments,
+            'coverage_pct' => $completionRow ? (float) $completionRow->coverage_pct : $eval['coverage_pct'],
+            'remaining_ranges' => $eval['remaining_ranges'],
+            'completed_at_utc' => $completionRow?->completed_at_utc ?? ($progress?->tracking_state === 'server_tracked' ? $progress->completed_at_utc : null),
+            'captions' => [
+                ['lang' => 'en', 'label' => 'English', 'url' => route('api.v1.onboarding.orientation.captions', ['lang' => 'en'])],
+                ['lang' => 'hi', 'label' => 'Hindi', 'url' => route('api.v1.onboarding.orientation.captions', ['lang' => 'hi'])],
+            ],
+            'config' => $this->validatorConfig($config),
             'content_url' => $config['provider'] === 'youtube'
                 ? $this->youtubeEmbedUrl((string) $config['youtube_id'])
                 : route('api.v1.onboarding.orientation.content'),
@@ -648,5 +672,524 @@ class OnboardingOrientationService
         }
 
         return 'https://www.youtube.com/embed/'.$videoId.'?'.http_build_query($parameters, '', '&', PHP_QUERY_RFC3986);
+    }
+
+    /** @return array<string, mixed> */
+    public function startSession(User $actor, ?string $userAgent = null, ?string $ipAddress = null, ?string $device = null): array
+    {
+        $employee = Employee::query()->where('user_id', $actor->id)->firstOrFail();
+        Gate::forUser($actor)->authorize('viewProfile', $employee);
+        $this->assertSequenceReady($employee);
+        if (! $this->isMediaAvailable()) {
+            throw new ServiceUnavailableHttpException(null, 'Orientation content is not configured.');
+        }
+        $config = $this->configuration();
+        $vConfig = $this->validatorConfig($config);
+
+        return DB::transaction(function () use ($employee, $config, $vConfig, $userAgent, $ipAddress, $device): array {
+            $now = CarbonImmutable::now('UTC');
+            $sessionId = (string) Str::uuid();
+            $token = bin2hex(random_bytes(24));
+
+            DB::table('orientation_playback_sessions')
+                ->where('employee_id', $employee->id)
+                ->where('content_version', $config['version'])
+                ->where('status', 'active')
+                ->update([
+                    'status' => 'superseded',
+                    'superseded_by_session_id' => $sessionId,
+                    'ended_at_utc' => $now,
+                    'updated_at' => $now,
+                ]);
+
+            DB::table('orientation_playback_sessions')->insert([
+                'id' => $sessionId,
+                'employee_id' => $employee->id,
+                'content_version' => $config['version'],
+                'token_hash' => hash('sha256', $token),
+                'device' => $device ? mb_substr($device, 0, 190) : null,
+                'user_agent' => $userAgent ? mb_substr($userAgent, 0, 512) : null,
+                'ip_address' => $ipAddress ? mb_substr($ipAddress, 0, 64) : null,
+                'status' => 'active',
+                'superseded_by_session_id' => null,
+                'started_at_utc' => $now,
+                'last_heartbeat_at_utc' => $now,
+                'ended_at_utc' => null,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+
+            $segRow = DB::table('orientation_watched_segments')
+                ->where('employee_id', $employee->id)
+                ->where('content_version', $config['version'])
+                ->lockForUpdate()
+                ->first();
+
+            if ($segRow === null) {
+                DB::table('orientation_watched_segments')->insert([
+                    'employee_id' => $employee->id,
+                    'content_version' => $config['version'],
+                    'segments_json' => '[]',
+                    'last_position_seconds' => 0,
+                    'verified_up_to_seconds' => 0,
+                    'total_wall_seconds' => 0,
+                    'muted_seconds' => 0,
+                    'hidden_seconds' => 0,
+                    'max_rate_used' => 1.00,
+                    'sessions_count' => 1,
+                    'last_seq' => 0,
+                    'flags_json' => '[]',
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ]);
+                $segments = [];
+                $verifiedUpTo = 0;
+                $totalWall = 0;
+                $lastSeq = 0;
+            } else {
+                DB::table('orientation_watched_segments')->where('id', $segRow->id)->update([
+                    'sessions_count' => (int) $segRow->sessions_count + 1,
+                    'updated_at' => $now,
+                ]);
+                $segments = json_decode((string) $segRow->segments_json, true) ?: [];
+                $verifiedUpTo = (int) $segRow->verified_up_to_seconds;
+                $totalWall = (int) $segRow->total_wall_seconds;
+                $lastSeq = (int) $segRow->last_seq;
+            }
+
+            $completion = DB::table('orientation_completion_records')
+                ->where('employee_id', $employee->id)
+                ->where('content_version', $config['version'])
+                ->first();
+            $eval = $this->validator->evaluateCompletion($segments, $config['duration'], $totalWall, $vConfig);
+            $resumeAt = max(0, $verifiedUpTo - (int) config('onboarding.orientation_resume_rewind_seconds', 5));
+
+            return [
+                'session_id' => $sessionId,
+                'token' => $token,
+                'content_version' => $config['version'],
+                'duration_seconds' => $config['duration'],
+                'allowed_from' => 0,
+                'allowed_max_position' => $verifiedUpTo,
+                'verified_up_to' => $verifiedUpTo,
+                'resume_at' => $resumeAt,
+                'next_seq' => $lastSeq + 1,
+                'watched_segments' => $segments,
+                'coverage_pct' => $completion ? (float) $completion->coverage_pct : $eval['coverage_pct'],
+                'remaining_ranges' => $eval['remaining_ranges'],
+                'completed' => $completion !== null,
+                'completed_at_utc' => $completion?->completed_at_utc,
+                'config' => $vConfig,
+            ];
+        }, 3);
+    }
+
+    /** @param array<string, mixed> $input */
+    public function heartbeat(User $actor, array $input): array
+    {
+        if (array_key_exists('completed', $input)) {
+            throw ValidationException::withMessages(['orientation' => 'Completion is server-determined and cannot be set by the client.']);
+        }
+        $allowedKeys = ['session_id', 'seq', 'media_position', 'playback_rate', 'state', 'visible', 'muted', 'captions_only', 'fullscreen', 'buffered_stall', 'client_mono', 'events'];
+        if (array_diff(array_keys($input), $allowedKeys) !== []) {
+            throw ValidationException::withMessages(['orientation' => 'Provide only valid playback heartbeat fields.']);
+        }
+
+        $data = Validator::make($input, [
+            'session_id' => ['required', 'uuid'],
+            'seq' => ['required', 'integer', 'min:1', 'max:2147483647'],
+            'media_position' => ['required', 'numeric', 'min:0'],
+            'playback_rate' => ['required', 'numeric', 'min:0.1', 'max:32'],
+            'state' => ['required', Rule::in(['playing', 'paused', 'buffering', 'ended'])],
+            'visible' => ['required', 'boolean'],
+            'muted' => ['sometimes', 'boolean'],
+            'captions_only' => ['sometimes', 'boolean'],
+            'fullscreen' => ['sometimes', 'boolean'],
+            'buffered_stall' => ['sometimes', 'boolean'],
+            'client_mono' => ['sometimes', 'numeric', 'min:0'],
+            'events' => ['sometimes', 'array', 'max:25'],
+        ])->validate();
+
+        $config = $this->configuration();
+        $vConfig = $this->validatorConfig($config);
+
+        return DB::transaction(function () use ($actor, $data, $config, $vConfig): array {
+            $employee = Employee::query()->where('user_id', $actor->id)->lockForUpdate()->firstOrFail();
+            $user = User::query()->whereKey($actor->id)->lockForUpdate()->firstOrFail();
+            $this->onboarding->assertEditable($user, $employee);
+            $this->assertSequenceReady($employee);
+
+            $now = CarbonImmutable::now('UTC');
+            $sessionId = strtolower((string) $data['session_id']);
+            $session = DB::table('orientation_playback_sessions')
+                ->where('id', $sessionId)
+                ->where('employee_id', $employee->id)
+                ->lockForUpdate()
+                ->first();
+
+            if ($session === null || $session->content_version !== $config['version']) {
+                throw new ConflictHttpException('Playback session is invalid or belongs to another video version.');
+            }
+
+            $segRow = DB::table('orientation_watched_segments')
+                ->where('employee_id', $employee->id)
+                ->where('content_version', $config['version'])
+                ->lockForUpdate()
+                ->first();
+
+            if ($session->status === 'superseded') {
+                $verified = $segRow ? (int) $segRow->verified_up_to_seconds : 0;
+
+                return [
+                    'ack' => false,
+                    'action' => 'SUPERSEDED',
+                    'superseded_by' => $session->superseded_by_session_id,
+                    'verified_up_to' => $verified,
+                    'allowed_max_position' => $verified,
+                ];
+            }
+
+            $seq = (int) $data['seq'];
+            $segments = $segRow ? (json_decode((string) $segRow->segments_json, true) ?: []) : [];
+            $lastSeq = $segRow ? (int) $segRow->last_seq : 0;
+            $verifiedUpTo = $segRow ? (int) $segRow->verified_up_to_seconds : 0;
+            $totalWall = $segRow ? (int) $segRow->total_wall_seconds : 0;
+
+            if ($seq <= $lastSeq) {
+                $eval = $this->validator->evaluateCompletion($segments, $config['duration'], $totalWall, $vConfig);
+
+                return [
+                    'ack' => true,
+                    'idempotent' => true,
+                    'action' => 'CONTINUE',
+                    'verified_up_to' => $verifiedUpTo,
+                    'allowed_max_position' => $verifiedUpTo,
+                    'watched_segments' => $segments,
+                    'coverage_pct' => $eval['coverage_pct'],
+                    'remaining_ranges' => $eval['remaining_ranges'],
+                    'completed' => DB::table('orientation_completion_records')
+                        ->where('employee_id', $employee->id)
+                        ->where('content_version', $config['version'])
+                        ->exists(),
+                ];
+            }
+
+            $state = [
+                'segments' => $segments,
+                'last_position' => $segRow ? (int) $segRow->last_position_seconds : 0,
+                'verified_up_to' => $verifiedUpTo,
+                'last_heartbeat_at' => $session->last_heartbeat_at_utc
+                    ? CarbonImmutable::parse($session->last_heartbeat_at_utc, 'UTC')
+                    : CarbonImmutable::parse($session->started_at_utc, 'UTC'),
+                'total_wall_seconds' => $totalWall,
+                'muted_seconds' => $segRow ? (int) $segRow->muted_seconds : 0,
+                'hidden_seconds' => $segRow ? (int) $segRow->hidden_seconds : 0,
+                'max_rate_used' => $segRow ? (float) $segRow->max_rate_used : 1.0,
+                'flags' => $segRow && $segRow->flags_json ? (json_decode((string) $segRow->flags_json, true) ?: []) : [],
+            ];
+
+            $result = $this->validator->processHeartbeat($state, $data, $now, $vConfig);
+
+            DB::table('orientation_playback_sessions')->where('id', $sessionId)->update([
+                'last_heartbeat_at_utc' => $now,
+                'updated_at' => $now,
+            ]);
+
+            DB::table('orientation_watched_segments')->where('id', $segRow->id)->update([
+                'segments_json' => json_encode($result['segments']),
+                'last_position_seconds' => $result['last_position'],
+                'verified_up_to_seconds' => $result['verified_up_to'],
+                'total_wall_seconds' => $result['total_wall_seconds'],
+                'muted_seconds' => $result['muted_seconds'],
+                'hidden_seconds' => $result['hidden_seconds'],
+                'max_rate_used' => $result['max_rate_used'],
+                'last_seq' => $seq,
+                'flags_json' => json_encode($result['flags']),
+                'updated_at' => $now,
+            ]);
+
+            if (! empty($data['events']) && is_array($data['events'])) {
+                foreach (array_slice($data['events'], 0, 10) as $evt) {
+                    if (! is_array($evt)) {
+                        continue;
+                    }
+                    DB::table('orientation_playback_events')->insert([
+                        'session_id' => $sessionId,
+                        'employee_id' => $employee->id,
+                        'seq' => $seq,
+                        'event_type' => mb_substr((string) ($evt['type'] ?? 'HEARTBEAT'), 0, 64),
+                        'payload_json' => json_encode($evt),
+                        'created_at' => $now,
+                    ]);
+                }
+            }
+
+            $eval = $this->validator->evaluateCompletion($result['segments'], $config['duration'], $result['total_wall_seconds'], $vConfig);
+            $existingCompletion = DB::table('orientation_completion_records')
+                ->where('employee_id', $employee->id)
+                ->where('content_version', $config['version'])
+                ->first();
+
+            $completedAt = $existingCompletion?->completed_at_utc;
+            if ($existingCompletion === null && $eval['completed']) {
+                $completedAt = $now;
+                $sessionsCount = (int) ($segRow->sessions_count ?? 1);
+                $evidenceHash = hash('sha256', implode('|', [
+                    $employee->id,
+                    $config['version'],
+                    $now->toIso8601String(),
+                    $eval['coverage_pct'],
+                    $result['total_wall_seconds'],
+                    $sessionsCount,
+                ]));
+                DB::table('orientation_completion_records')->insert([
+                    'employee_id' => $employee->id,
+                    'content_version' => $config['version'],
+                    'completed_at_utc' => $now,
+                    'coverage_pct' => $eval['coverage_pct'],
+                    'total_wall_seconds' => $result['total_wall_seconds'],
+                    'max_rate_used' => $result['max_rate_used'],
+                    'sessions_count' => $sessionsCount,
+                    'evidence_hash' => $evidenceHash,
+                    'is_override' => false,
+                    'override_by_user_id' => null,
+                    'override_reason' => null,
+                    'accessibility_accommodation' => false,
+                    'created_at' => $now,
+                ]);
+            }
+
+            // Keep legacy employee_orientation_video_progress in sync for onboarding gates
+            $this->syncLegacyProgress(
+                $employee->id,
+                $config['version'],
+                $config['duration'],
+                $result['last_position'],
+                $result['verified_up_to'],
+                $sessionId,
+                $seq,
+                $now,
+                $completedAt,
+            );
+
+            return [
+                'ack' => true,
+                'action' => $result['action'],
+                'verified_up_to' => $result['verified_up_to'],
+                'allowed_max_position' => $result['allowed_max_position'],
+                'credited_seconds' => $result['credited_seconds'],
+                'watched_segments' => $result['segments'],
+                'coverage_pct' => $eval['coverage_pct'],
+                'remaining_ranges' => $eval['remaining_ranges'],
+                'wall_floor_met' => $eval['wall_floor_met'],
+                'tail_covered' => $eval['tail_covered'],
+                'flags' => $result['flags'],
+                'completed' => $completedAt !== null,
+                'completed_at_utc' => $completedAt,
+            ];
+        }, 3);
+    }
+
+    public function captionsVtt(User $actor, string $lang): string
+    {
+        $employee = Employee::query()->where('user_id', $actor->id)->firstOrFail();
+        Gate::forUser($actor)->authorize('viewProfile', $employee);
+        $lang = strtolower($lang) === 'hi' ? 'hi' : 'en';
+        $config = $this->configuration();
+
+        if (Schema::hasTable('onboarding_orientation_configs')) {
+            $active = DB::table('onboarding_orientation_configs')
+                ->where('version', $config['version'])
+                ->first();
+            if ($active && ! empty($active->captions_json)) {
+                $decoded = json_decode((string) $active->captions_json, true);
+                if (is_array($decoded) && is_string($decoded[$lang] ?? null) && trim($decoded[$lang]) !== '') {
+                    return $decoded[$lang];
+                }
+            }
+        }
+
+        if ($lang === 'hi') {
+            return "WEBVTT\n\n00:00:00.000 --> 00:00:08.000\nEmployment Express Verband LLP ओरिएंटेशन वीडियो में आपका स्वागत है।\n\n00:00:08.000 --> 00:00:18.000\nकृपया नीतियों, उपस्थिति, TCR और कार्यस्थल आचार संहिता को ध्यान से देखें।\n";
+        }
+
+        return "WEBVTT\n\n00:00:00.000 --> 00:00:08.000\nWelcome to the Employment Express Verband LLP mandatory orientation walkthrough.\n\n00:00:08.000 --> 00:00:18.000\nPlease review company policies, attendance, TCR compliance, and workplace standards.\n";
+    }
+
+    /** @param array<string, mixed> $input */
+    public function grantOverride(User $actor, int $employeeId, array $input): array
+    {
+        $this->assertOrientationManager($actor);
+        $data = Validator::make($input, [
+            'reason' => ['required', 'string', 'min:10', 'max:1000'],
+            'accessibility_accommodation' => ['sometimes', 'boolean'],
+        ])->validate();
+
+        $config = $this->configuration();
+
+        return DB::transaction(function () use ($actor, $employeeId, $data, $config): array {
+            $employee = Employee::query()->findOrFail($employeeId);
+            $now = CarbonImmutable::now('UTC');
+            $existing = DB::table('orientation_completion_records')
+                ->where('employee_id', $employee->id)
+                ->where('content_version', $config['version'])
+                ->lockForUpdate()
+                ->first();
+            if ($existing !== null) {
+                throw new ConflictHttpException('An orientation completion record already exists for this employee and video version.');
+            }
+
+            $segRow = DB::table('orientation_watched_segments')
+                ->where('employee_id', $employee->id)
+                ->where('content_version', $config['version'])
+                ->first();
+            $segments = $segRow ? (json_decode((string) $segRow->segments_json, true) ?: []) : [];
+            $coveragePct = $this->validator->evaluateCompletion($segments, $config['duration'], (int) ($segRow->total_wall_seconds ?? 0), $this->validatorConfig($config))['coverage_pct'];
+            $evidenceHash = hash('sha256', "override|{$employee->id}|{$config['version']}|{$actor->id}|{$now->toIso8601String()}");
+
+            DB::table('orientation_completion_records')->insert([
+                'employee_id' => $employee->id,
+                'content_version' => $config['version'],
+                'completed_at_utc' => $now,
+                'coverage_pct' => $coveragePct,
+                'total_wall_seconds' => (int) ($segRow->total_wall_seconds ?? 0),
+                'max_rate_used' => (float) ($segRow->max_rate_used ?? 1.0),
+                'sessions_count' => (int) ($segRow->sessions_count ?? 0),
+                'evidence_hash' => $evidenceHash,
+                'is_override' => true,
+                'override_by_user_id' => $actor->id,
+                'override_reason' => trim((string) $data['reason']),
+                'accessibility_accommodation' => (bool) ($data['accessibility_accommodation'] ?? false),
+                'created_at' => $now,
+            ]);
+
+            $this->syncLegacyProgress(
+                $employee->id,
+                $config['version'],
+                $config['duration'],
+                $config['duration'],
+                $config['duration'],
+                (string) Str::uuid(),
+                1,
+                $now,
+                $now,
+            );
+
+            $this->audit->record($actor, 'onboarding.orientation_override_granted', 'employee', $employee->id, null, [
+                'content_version' => $config['version'],
+                'reason' => trim((string) $data['reason']),
+                'accessibility_accommodation' => (bool) ($data['accessibility_accommodation'] ?? false),
+            ]);
+
+            return [
+                'employee_id' => $employee->id,
+                'content_version' => $config['version'],
+                'is_override' => true,
+                'completed_at_utc' => $now->toIso8601String(),
+                'evidence_hash' => $evidenceHash,
+            ];
+        }, 3);
+    }
+
+    public function complianceReport(User $actor): array
+    {
+        $this->assertOrientationManager($actor);
+        $config = $this->configuration();
+        $employees = Employee::query()->whereNull('archived_at')->orderBy('id')->get(['id', 'employee_number', 'full_name', 'official_email']);
+        $segmentsByEmp = DB::table('orientation_watched_segments')->where('content_version', $config['version'])->get()->keyBy('employee_id');
+        $completionsByEmp = DB::table('orientation_completion_records')->where('content_version', $config['version'])->get()->keyBy('employee_id');
+
+        return [
+            'content_version' => $config['version'],
+            'duration_seconds' => $config['duration'],
+            'employees' => $employees->map(function (Employee $emp) use ($segmentsByEmp, $completionsByEmp, $config): array {
+                $seg = $segmentsByEmp->get($emp->id);
+                $comp = $completionsByEmp->get($emp->id);
+                $segments = $seg ? (json_decode((string) $seg->segments_json, true) ?: []) : [];
+                $eval = $this->validator->evaluateCompletion($segments, $config['duration'], (int) ($seg->total_wall_seconds ?? 0), $this->validatorConfig($config));
+                $flags = $seg && $seg->flags_json ? (json_decode((string) $seg->flags_json, true) ?: []) : [];
+
+                return [
+                    'employee_id' => $emp->id,
+                    'employee_number' => $emp->employee_number,
+                    'full_name' => $emp->full_name,
+                    'official_email' => $emp->official_email,
+                    'status' => $comp ? 'COMPLETED' : ($seg ? 'IN_PROGRESS' : 'NOT_STARTED'),
+                    'coverage_pct' => $comp ? (float) $comp->coverage_pct : $eval['coverage_pct'],
+                    'sessions_count' => (int) ($seg->sessions_count ?? 0),
+                    'total_wall_seconds' => (int) ($seg->total_wall_seconds ?? 0),
+                    'flags' => $flags,
+                    'is_override' => (bool) ($comp->is_override ?? false),
+                    'completed_at_utc' => $comp?->completed_at_utc,
+                    'last_watched_at_utc' => $seg?->updated_at,
+                ];
+            })->all(),
+        ];
+    }
+
+    public function pruneOldEvents(?int $retentionDays = null): int
+    {
+        $days = max(1, $retentionDays ?? (int) config('onboarding.orientation_playback_events_retention_days', 90));
+        $cutoff = CarbonImmutable::now('UTC')->subDays($days);
+
+        return DB::table('orientation_playback_events')->where('created_at', '<', $cutoff)->delete();
+    }
+
+    /** @param array<string, mixed> $config
+     *  @return array<string, mixed> */
+    private function validatorConfig(array $config): array
+    {
+        return [
+            'duration_seconds' => $config['duration'],
+            'min_playback_rate' => (float) config('onboarding.orientation_min_playback_rate', 0.75),
+            'max_playback_rate' => $config['max_rate'],
+            'completion_coverage_pct' => (float) config('onboarding.orientation_completion_coverage_pct', 98.0),
+            'end_tail_seconds' => (int) config('onboarding.orientation_end_tail_seconds', 30),
+            'heartbeat_gap_seconds' => (int) config('onboarding.orientation_max_heartbeat_seconds', 30),
+            'hidden_pause_seconds' => (int) config('onboarding.orientation_hidden_pause_seconds', 10),
+            'muted_credit_limit_seconds' => (int) config('onboarding.orientation_muted_credit_limit_seconds', 60),
+            'tolerance' => 1.15,
+            'slack_seconds' => 2,
+        ];
+    }
+
+    private function syncLegacyProgress(
+        int $employeeId,
+        string $version,
+        int $duration,
+        int $lastPosition,
+        int $verifiedUpTo,
+        string $sessionId,
+        int $seq,
+        CarbonImmutable $now,
+        mixed $completedAt,
+    ): void {
+        $existing = DB::table('employee_orientation_video_progress')
+            ->where('employee_id', $employeeId)
+            ->where('content_version', $version)
+            ->first();
+
+        $payload = [
+            'duration_seconds' => $duration,
+            'last_position_seconds' => $lastPosition,
+            'watched_seconds' => $verifiedUpTo,
+            'playback_session_id' => $sessionId,
+            'last_event_id' => (string) Str::uuid(),
+            'last_event_sequence' => max(1, $seq),
+            'tracking_state' => 'server_tracked',
+            'last_watched_at_utc' => $now,
+            'completed_at_utc' => $completedAt,
+            'updated_at' => $now,
+        ];
+
+        if ($existing === null) {
+            DB::table('employee_orientation_video_progress')->insert($payload + [
+                'employee_id' => $employeeId,
+                'content_version' => $version,
+                'created_at' => $now,
+            ]);
+        } else {
+            DB::table('employee_orientation_video_progress')->where('id', $existing->id)->update($payload);
+        }
     }
 }

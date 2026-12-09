@@ -214,6 +214,16 @@ Route::prefix('v1')
             ->middleware('throttle:10,1')->name('api.v1.onboarding.orientation.content');
         Route::post('/onboarding/orientation/progress', [OnboardingOrientationController::class, 'progress'])
             ->middleware('throttle:90,1')->name('api.v1.onboarding.orientation.progress');
+        Route::post('/onboarding/orientation/sessions', [OnboardingOrientationController::class, 'startSession'])
+            ->middleware('throttle:30,1')->name('api.v1.onboarding.orientation.sessions');
+        Route::post('/onboarding/orientation/heartbeat', [OnboardingOrientationController::class, 'heartbeat'])
+            ->middleware('throttle:120,1')->name('api.v1.onboarding.orientation.heartbeat');
+        Route::get('/onboarding/orientation/captions/{lang}', [OnboardingOrientationController::class, 'captions'])
+            ->where('lang', 'en|hi')->name('api.v1.onboarding.orientation.captions');
+        Route::post('/onboarding/orientation/employees/{employee}/override', [OnboardingOrientationController::class, 'override'])
+            ->whereNumber('employee')->middleware('throttle:20,1')->name('api.v1.onboarding.orientation.override');
+        Route::get('/onboarding/orientation/compliance', [OnboardingOrientationController::class, 'compliance'])
+            ->name('api.v1.onboarding.orientation.compliance');
 
         Route::get('/onboarding/payroll-bank-details', [OnboardingPayrollBankController::class, 'show'])
             ->name('api.v1.onboarding.payroll-bank-details.show');
