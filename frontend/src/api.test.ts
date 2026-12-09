@@ -39,6 +39,18 @@ describe('central API client', () => {
     await expect(currentUser()).rejects.toBeInstanceOf(ApiError);
   });
 
+  it('shows a useful fallback when the server error message is blank', async () => {
+    vi.stubGlobal('document', { cookie: '' });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: false,
+      status: 503,
+      json: async () => ({ message: '   ' }),
+    }));
+    await expect(api('/api/v1/blank-error')).rejects.toMatchObject({
+      message: 'The server could not complete this request. Try again later.',
+    });
+  });
+
   it('preserves Laravel field-level validation errors for forms to display', async () => {
     vi.stubGlobal('document', { cookie: '' });
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 422, json: async () => ({
@@ -48,6 +60,19 @@ describe('central API client', () => {
     await expect(api('/api/v1/employees', { method: 'POST', body: '{}' })).rejects.toMatchObject({
       status: 422,
       errors: { official_email: ['This email is already assigned.'], office_id: ['Choose an active office.'] },
+    });
+  });
+
+  it('uses the first non-empty validation error when the summary message is blank', async () => {
+    vi.stubGlobal('document', { cookie: '' });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: false,
+      status: 422,
+      json: async () => ({ message: ' ', errors: { full_name: ['  ', 'Enter your full name.'] } }),
+    }));
+    await expect(api('/api/v1/blank-validation-message')).rejects.toMatchObject({
+      message: 'Enter your full name.',
+      errors: { full_name: ['Enter your full name.'] },
     });
   });
 
