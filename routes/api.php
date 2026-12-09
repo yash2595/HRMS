@@ -371,6 +371,8 @@ Route::prefix('v1')
             ->whereNumber('employee')->middleware('throttle:5,1')->name('api.v1.attendance.employees.activity-export');
         Route::get('/attendance/system-work/blocked-attempts', [WorkModeController::class, 'blockedAttempts'])
             ->name('api.v1.attendance.system-work.blocked-attempts');
+        Route::get('/attendance/system-work/invalid-checkins', [WorkModeController::class, 'invalidSystemWorkCheckins'])
+            ->name('api.v1.attendance.system-work.invalid-checkins');
         Route::get('/attendance/me/days/{date}/work-summary', [AttendanceWorkSummaryController::class, 'own'])
             ->name('api.v1.attendance.me.work-summary');
         Route::get('/attendance/me/work-sessions/{session}/work-summary', [AttendanceWorkSummaryController::class, 'ownSession'])
