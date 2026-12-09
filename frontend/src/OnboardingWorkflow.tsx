@@ -6,7 +6,7 @@ import { PolicyPdfReader } from './PolicyPdfReader';
 import { activationCodeSuccessNotice, activeProvisioningRows, buildEmployeeProvisioningPayload, changeProvisioningDepartment, changeProvisioningOffice, employeeEmploymentTypeOptions, provisioningDesignations, provisioningTeams } from './employeeProvisioning';
 import { formatDateOnly, formatEnumText, formatFieldLabel, formatTimestamp } from './format';
 import {
-  apiBlob, buildEmploymentClassification, loadCandidate, loadReviewDetails, loadReviewQueue,
+  apiBlob, buildEmploymentClassification, buildOnboardingAddressPayload, loadCandidate, loadReviewDetails, loadReviewQueue,
   onboardingAddressAndContactsComplete, onboardingDocumentsComplete, onboardingEducationComplete, onboardingEmploymentComplete,
   onboardingPersonalComplete, onboardingPoliciesComplete, onboardingSectionBlocker,
   onboardingSections, onboardingSectionUnlocked, onboardingVideoComplete, openDocument, parseYoutubePlaybackMessage, policyContentPath,
@@ -753,7 +753,7 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
     }
 
     if (section === 4) return <><Panel title="Current and permanent address"><p className="onboarding-required-hint">Fields marked with <span className="required-star">*</span> are required. Use the official country code (e.g. IN).</p>
-      <form className="onboarding-address-form" onSubmit={(event) => { event.preventDefault(); void perform('Addresses saved.', () => saveJson('/api/v1/onboarding/addresses-and-contacts', 'PATCH', addresses), true, () => setAddressesDraft(null)); }}>
+      <form className="onboarding-address-form" onSubmit={(event) => { event.preventDefault(); void perform('Addresses saved.', () => saveJson('/api/v1/onboarding/addresses-and-contacts', 'PATCH', buildOnboardingAddressPayload(addresses)), true, () => setAddressesDraft(null)); }}>
         <label className="onboarding-checkbox"><input type="checkbox" checked={addresses.same_as_current_address} onChange={(event) => setAddresses({ ...addresses, same_as_current_address: event.target.checked })} /> Permanent address is the same as current address</label>
         {(['current_address', ...(addresses.same_as_current_address ? [] : ['permanent_address'])] as Array<'current_address' | 'permanent_address'>).map((kind) => <fieldset key={kind} className="onboarding-fieldset"><legend>{kind === 'current_address' ? 'Current address' : 'Permanent address'}</legend>
           {Object.entries({ line_1: 'Address line 1', line_2: 'Address line 2', locality: 'Locality', city: 'City', district: 'District', state: 'State', postal_code: 'Postal code', country_code: 'Country code' }).map(([key, label]) => <Field key={`${kind}-${key}`} label={label} value={addresses[kind][key as keyof ReturnType<typeof emptyAddress>]} onChange={(value) => setAddresses({ ...addresses, [kind]: { ...addresses[kind], [key]: value } })} required={key !== 'line_2'} />)}

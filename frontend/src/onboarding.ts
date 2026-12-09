@@ -36,6 +36,42 @@ export type EmploymentClassification = {
   previous_employer_count?: number;
 };
 
+export type AddressDraft = {
+  line_1: string; line_2: string; locality: string; city: string; district: string;
+  state: string; postal_code: string; country_code: string; proof_document_id: string;
+};
+
+export function buildOnboardingAddressPayload(input: {
+  same_as_current_address: boolean;
+  current_address: AddressDraft;
+  permanent_address: AddressDraft;
+}): {
+  same_as_current_address: boolean;
+  current_address: Record<string, string | number | null>;
+  permanent_address?: Record<string, string | number | null>;
+} {
+  const normalize = (address: AddressDraft) => {
+    const proofId = Number(address.proof_document_id);
+    const line2 = address.line_2.trim();
+    return {
+      line_1: address.line_1.trim(),
+      line_2: line2 || null,
+      locality: address.locality.trim(),
+      city: address.city.trim(),
+      district: address.district.trim(),
+      state: address.state.trim(),
+      postal_code: address.postal_code.trim(),
+      country_code: address.country_code.trim().toUpperCase(),
+      proof_document_id: Number.isInteger(proofId) && proofId > 0 ? proofId : null,
+    };
+  };
+  return {
+    same_as_current_address: input.same_as_current_address,
+    current_address: normalize(input.current_address),
+    ...(input.same_as_current_address ? {} : { permanent_address: normalize(input.permanent_address) }),
+  };
+}
+
 export function buildEmploymentClassification(input: Record<string, string>): EmploymentClassification {
   if (input.employment_category === 'fresher') return { employment_category: 'fresher' };
   if (input.employment_category !== 'experienced') throw new Error('Choose fresher or experienced.');

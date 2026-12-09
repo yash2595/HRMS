@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  buildEmploymentClassification, onboardingAddressAndContactsComplete, onboardingDashboardAllowed, onboardingEducationComplete,
+  buildEmploymentClassification, buildOnboardingAddressPayload, onboardingAddressAndContactsComplete, onboardingDashboardAllowed, onboardingEducationComplete,
   onboardingEmploymentComplete, onboardingPersonalComplete, onboardingPoliciesComplete, onboardingSectionBlocker,
   onboardingSectionUnlocked, onboardingVideoComplete, parseYoutubePlaybackMessage, policyContentPath, unwrapPage, unwrapPolicies, youtubePlayerUrl,
   type CandidateSnapshot, type Orientation, type PolicyItem,
@@ -44,6 +44,28 @@ describe('candidate onboarding contracts', () => {
     expect(parseYoutubePlaybackMessage('{"event":"infoDelivery","info":{"currentTime":9.5,"playbackRate":1.5}}'))
       .toEqual({ playerState: undefined, currentTime: 9.5, playbackRate: 1.5 });
     expect(parseYoutubePlaybackMessage('{not json')).toBeNull();
+  });
+
+  it('omits permanent_address when copying current_address and normalizes postal/country/proof values', () => {
+    const empty = { line_1: '', line_2: '', locality: '', city: '', district: '', state: '', postal_code: '', country_code: 'IN', proof_document_id: '' };
+    const current = { ...empty, line_1: 'A42', line_2: '', locality: 'Sector 62', city: 'Noida', district: 'Noida', state: 'UP', postal_code: ' 201309 ', country_code: 'in' };
+    const copied = buildOnboardingAddressPayload({ same_as_current_address: true, current_address: current, permanent_address: empty });
+    expect(copied).toEqual({
+      same_as_current_address: true,
+      current_address: {
+        line_1: 'A42', line_2: null, locality: 'Sector 62', city: 'Noida', district: 'Noida',
+        state: 'UP', postal_code: '201309', country_code: 'IN', proof_document_id: null,
+      },
+    });
+    expect('permanent_address' in copied).toBe(false);
+
+    const separate = buildOnboardingAddressPayload({
+      same_as_current_address: false,
+      current_address: current,
+      permanent_address: { ...current, line_1: 'B12', proof_document_id: '15' },
+    });
+    expect(separate.permanent_address?.line_1).toBe('B12');
+    expect(separate.permanent_address?.proof_document_id).toBe(15);
   });
 
   it('sends no stale experience values for a fresher', () => {
