@@ -248,10 +248,10 @@ export function EmployeeWorkspaceDashboard({
   const isWorkdayTimerRunning = Boolean(activeSession && !activeBreak);
 
   useEffect(() => {
-    if (!isWorkdayTimerRunning) return;
+    if (!activeSession) return;
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
-  }, [isWorkdayTimerRunning, activeSession?.id]);
+  }, [activeSession]);
 
   const recordedTaskSeconds = Number(taskTimeDay.recorded_task_seconds ?? 0);
   const workdaySessions = useMemo(() => {
@@ -276,6 +276,22 @@ export function EmployeeWorkspaceDashboard({
     }, 0);
 
     return total + Math.max(0, Math.floor((endMs - startMs) / 1000) - breakSeconds);
+  }, 0), [workdaySessions, nowMs]);
+  const workdayBreakSeconds = useMemo(() => workdaySessions.reduce((total, session) => {
+    const startMs = utcMilliseconds(session.check_in_at_utc);
+    const recordedEndMs = utcMilliseconds(session.check_out_at_utc);
+    const endMs = Number.isFinite(recordedEndMs) ? Math.min(recordedEndMs, nowMs) : nowMs;
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return total;
+
+    return total + session.breaks.reduce((seconds, item) => {
+      const breakStartMs = utcMilliseconds(item.started_at_utc);
+      const recordedBreakEndMs = utcMilliseconds(item.ended_at_utc);
+      const breakEndMs = Number.isFinite(recordedBreakEndMs) ? Math.min(recordedBreakEndMs, nowMs) : nowMs;
+      if (!Number.isFinite(breakStartMs) || breakEndMs <= breakStartMs) return seconds;
+      const clippedStart = Math.max(startMs, breakStartMs);
+      const clippedEnd = Math.min(endMs, breakEndMs);
+      return seconds + Math.max(0, Math.floor((clippedEnd - clippedStart) / 1000));
+    }, 0);
   }, 0), [workdaySessions, nowMs]);
   const targetWorkdaySeconds = Math.max(28800, Number(taskTimeDay.eligible_work_seconds ?? 0) || 28800);
   const timerProgressRatio = Math.min(1, workdayElapsedSeconds / targetWorkdaySeconds);
@@ -509,11 +525,14 @@ export function EmployeeWorkspaceDashboard({
   const hasLivePresenceTotals = typeof presenceDevice?.today_active_seconds === 'number'
     && typeof presenceDevice?.today_idle_seconds === 'number';
   const liveBreakSeconds = Number(actSource.break_seconds);
-  const breakRecorded = Number.isFinite(liveBreakSeconds)
-    ? Math.round(liveBreakSeconds / 60)
-    : Number(breakSummary.recorded_minutes ?? 0);
+  const displayBreakSeconds = workdayBreakSeconds > 0
+    ? workdayBreakSeconds
+    : Number.isFinite(liveBreakSeconds) && liveBreakSeconds > 0
+      ? liveBreakSeconds
+      : Number(breakSummary.recorded_minutes ?? 0) * 60;
+  const breakRecorded = Math.round(displayBreakSeconds / 60);
   const breakAllowed = Number(breakSummary.scheduled_allowance_minutes ?? 45) || 45;
-  const breakPercent = Math.min(100, Math.round((breakRecorded / breakAllowed) * 100));
+  const breakPercent = Math.min(100, Math.round((displayBreakSeconds / (breakAllowed * 60)) * 100));
 
   const sysSec = hasLivePresenceTotals
     ? Number(presenceDevice?.today_active_seconds)
@@ -813,7 +832,7 @@ export function EmployeeWorkspaceDashboard({
           </div>
           <div className="gv" style={{ margin: '10px 0 14px' }}>
             <small>Break Time</small>
-            <b style={{ fontSize: 28 }}>{breakRecorded}m / {breakAllowed}m</b>
+            <b style={{ fontSize: 24 }}>{formatSecondsClock(displayBreakSeconds)} / {formatSecondsClock(breakAllowed * 60)}</b>
           </div>
           <span className="bar"><i style={{ width: `${breakPercent}%` }} /></span>
           <div className="etb" style={{ gridTemplateColumns: '1fr', marginTop: 18 }}>
