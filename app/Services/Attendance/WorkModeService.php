@@ -117,7 +117,29 @@ class WorkModeService
             ->whereNull('ended_at_utc')->first();
     }
 
-    public function closeStaleSystemWorkOnHeartbeatLoss(int $sessionId, int $employeeId, User $actor): void
+    public function closeAllStaleSystemWorkOnHeartbeatLoss(): int
+    {
+        $closed = 0;
+        $openIntervals = AttendanceWorkModeInterval::query()
+            ->with('employee.user')
+            ->where('mode', 'SYSTEM_WORK')
+            ->whereNull('ended_at_utc')
+            ->get();
+
+        foreach ($openIntervals as $interval) {
+            if ($this->closeStaleSystemWorkOnHeartbeatLoss(
+                (int) $interval->attendance_session_id,
+                (int) $interval->employee_id,
+                $interval->employee?->user,
+            )) {
+                $closed++;
+            }
+        }
+
+        return $closed;
+    }
+
+    public function closeStaleSystemWorkOnHeartbeatLoss(int $sessionId, int $employeeId, ?User $actor = null): bool
     {
         $open = AttendanceWorkModeInterval::query()
             ->where('attendance_session_id', $sessionId)
@@ -126,12 +148,13 @@ class WorkModeService
             ->whereNull('ended_at_utc')
             ->first();
         if ($open === null) {
-            return;
+            return false;
         }
 
         $now = CarbonImmutable::now('UTC');
         $maxAge = $this->desktopHandoffs->heartbeatMaxAgeSeconds();
         $grace = max(0, (int) config('desktop.mid_session_heartbeat_grace_seconds', 180));
+        $countGrace = (bool) config('desktop.count_grace_period_as_tracked', false);
         $latestRaw = Schema::hasTable('desktop_devices')
             ? DB::table('desktop_devices')
                 ->where('employee_id', $employeeId)
@@ -141,16 +164,18 @@ class WorkModeService
         $latestHb = $latestRaw ? CarbonImmutable::parse((string) $latestRaw, 'UTC') : null;
         $staleDeadline = $latestHb?->addSeconds($maxAge + $grace);
         if ($staleDeadline !== null && $staleDeadline->greaterThan($now)) {
-            return;
+            return false;
         }
 
-        DB::transaction(function () use ($open, $actor, $latestHb, $grace, $now): void {
+        return DB::transaction(function () use ($open, $actor, $latestHb, $grace, $countGrace, $now): bool {
             $locked = AttendanceWorkModeInterval::query()->whereKey($open->getKey())->lockForUpdate()->first();
             if ($locked === null || $locked->ended_at_utc !== null) {
-                return;
+                return false;
             }
             $startedAt = CarbonImmutable::parse($locked->started_at_utc, 'UTC');
-            $pauseAt = $latestHb ? $latestHb->addSeconds($grace) : $startedAt;
+            $pauseAt = $latestHb
+                ? ($countGrace ? $latestHb->addSeconds($grace) : $latestHb)
+                : $startedAt;
             if ($pauseAt->lessThan($startedAt)) {
                 $pauseAt = $startedAt;
             }
@@ -162,9 +187,13 @@ class WorkModeService
                 'ended_reason' => 'heartbeat_lost',
             ])->save();
 
-            $this->audit->record($actor, 'attendance.work_mode.paused_heartbeat_lost', 'attendance_work_mode_interval', (int) $locked->getKey(),
-                ['ended_at_utc' => null],
-                ['ended_at_utc' => $pauseAt->toIso8601String(), 'ended_reason' => 'heartbeat_lost']);
+            if ($actor !== null) {
+                $this->audit->record($actor, 'attendance.work_mode.paused_heartbeat_lost', 'attendance_work_mode_interval', (int) $locked->getKey(),
+                    ['ended_at_utc' => null],
+                    ['ended_at_utc' => $pauseAt->toIso8601String(), 'ended_reason' => 'heartbeat_lost']);
+            }
+
+            return true;
         }, 3);
     }
 
