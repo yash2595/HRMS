@@ -1063,12 +1063,37 @@ class ProjectFinanceService
                 ->get(['a.id', 'emp.full_name as employee_name', 'r.work_date', 'a.approved_minutes', 'a.hourly_cost_rate', 'a.allocated_cost', 'a.allocation_version'])
             : collect();
 
+        $unallocatedTcr = $this->authorization->canViewSalaryCosts($actor)
+            ? DB::table('tcr_entries as entries')
+                ->join('daily_tcr_reports as reports', 'reports.id', '=', 'entries.daily_tcr_report_id')
+                ->join('employees as emp', 'emp.id', '=', 'entries.employee_id')
+                ->where('entries.project_id', $project->getKey())->where('reports.status', 'approved')
+                ->whereNotExists(fn (Builder $q) => $q->selectRaw('1')->from('daily_tcr_reports as newer')->whereColumn('newer.supersedes_report_id', 'reports.id')->where('newer.status', 'approved'))
+                ->whereNotExists(fn (Builder $q) => $q->selectRaw('1')->from('employee_project_cost_allocations as a')
+                    ->whereColumn('a.tcr_entry_id', 'entries.id')
+                    ->whereNotExists(fn (Builder $s) => $s->selectRaw('1')->from('employee_project_cost_allocations as c')->whereColumn('c.supersedes_allocation_id', 'a.id'))
+                    ->whereNotNull('a.salary_record_id')->whereNotNull('a.tcr_report_id'))
+                ->orderByDesc('reports.work_date')->limit(100)
+                ->get(['entries.id', 'emp.full_name as employee_name', 'reports.work_date', 'entries.duration_minutes'])
+            : collect();
+
+        $unallocatedShared = $this->authorization->has($actor, 'finance.expense-allocations.manage')
+            ? DB::table('project_expenses as e')
+                ->join('expense_categories as c', 'c.id', '=', 'e.expense_category_id')
+                ->whereNull('e.project_id')->where('e.approval_status', 'approved')
+                ->whereNotExists(fn (Builder $q) => $q->selectRaw('1')->from('project_expense_allocations as a')->whereColumn('a.project_expense_id', 'e.id'))
+                ->orderByDesc('e.expense_date')->limit(50)
+                ->get(['e.id', 'c.name as category_name', 'c.allocation_method', 'e.description', 'e.expense_date', 'e.amount'])
+            : collect();
+
         return [
             'revenue_records' => $revenueRecords,
             'invoices' => $invoices,
             'payments' => $payments,
             'expenses' => $expenses,
             'employee_costs' => $employeeCosts,
+            'unallocated_tcr_entries' => $unallocatedTcr,
+            'unallocated_shared_expenses' => $unallocatedShared,
         ];
     }
 }
