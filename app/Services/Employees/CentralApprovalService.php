@@ -250,8 +250,8 @@ class CentralApprovalService
         if ($this->scope->hasPermission($actor, 'finance.approvals.review')) {
             $projects = $this->financeAuthorization->visibleProjects($actor, 'finance.approvals.review')->select('projects.id');
             $canReviewShared = $this->scope->hasPermission($actor, 'finance.organization.manage');
-            $financialQueue = function (string $table, string $requestType, string $category, string $requesterColumn, string $statusColumn, string $status) use ($actor, $projects, $canReviewShared): Builder {
-                return DB::table($table.' as source')->where('source.'.$statusColumn, $status)
+            $financialQueue = function (string $table, string $requestType, string $category, string $requesterColumn, string $statusColumn, string $pendingStatus) use ($actor, $projects, $canReviewShared): Builder {
+                return DB::table($table.' as source')
                     ->where('source.'.$requesterColumn, '!=', $actor->getKey())
                     ->where(function (Builder $scope) use ($projects, $canReviewShared): void {
                         $scope->whereIn('source.project_id', $projects);
@@ -262,10 +262,10 @@ class CentralApprovalService
                     ->whereExists(fn (Builder $approval) => $approval->selectRaw('1')->from('approval_records')
                         ->where('approval_records.request_type', $requestType)
                         ->whereColumn('approval_records.request_id', 'source.id')
-                        ->where('approval_records.decision', 'pending')
+                        ->whereIn('approval_records.decision', ['pending', 'approved', 'rejected'])
                         ->where(fn (Builder $assigned) => $assigned->whereNull('approval_records.assigned_to_user_id')
                             ->orWhere('approval_records.assigned_to_user_id', $actor->getKey())))
-                    ->selectRaw("'{$category}' AS category, source.id AS request_id, NULL AS employee_id, source.project_id, source.{$requesterColumn} AS requested_by_user_id, 'pending' AS status, source.created_at AS submitted_at_utc");
+                    ->selectRaw("'{$category}' AS category, source.id AS request_id, NULL AS employee_id, source.project_id, source.{$requesterColumn} AS requested_by_user_id, CASE WHEN source.{$statusColumn} = '{$pendingStatus}' THEN 'pending' WHEN source.{$statusColumn} = 'issued' THEN 'approved' ELSE source.{$statusColumn} END AS status, source.created_at AS submitted_at_utc");
             };
             $queries[] = $financialQueue('project_expenses', 'project_expense', 'finance_expense', 'requested_by_user_id', 'approval_status', 'pending');
             $queries[] = $financialQueue('project_invoices', 'project_invoice', 'finance_invoice', 'created_by_user_id', 'status', 'pending_approval');

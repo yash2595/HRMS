@@ -38,33 +38,16 @@ class ProjectFinanceAuthorization
             return $query->whereRaw('1 = 0');
         }
 
-        $now = CarbonImmutable::now('UTC');
-        $teamIds = DB::table('team_members')
-            ->where('employee_id', $employeeId)->where('status', 'active')
-            ->where('effective_from', '<=', $now)
-            ->where(fn ($membership) => $membership->whereNull('effective_to')->orWhere('effective_to', '>', $now))
-            ->select('team_id');
-
-        return $query->where(function (Builder $scope) use ($employeeId, $teamIds, $now): void {
-            $scope->where('project_manager_employee_id', $employeeId)
-                ->orWhereExists(function ($membership) use ($employeeId, $teamIds, $now): void {
-                    $membership->selectRaw('1')->from('project_members')
-                        ->whereColumn('project_members.project_id', 'projects.id')
-                        ->where('project_members.status', 'active')
-                        ->where('project_members.effective_from_utc', '<=', $now)
-                        ->where(fn ($period) => $period->whereNull('project_members.effective_to_utc')->orWhere('project_members.effective_to_utc', '>', $now))
-                        ->where(function ($target) use ($employeeId, $teamIds): void {
-                            $target->where('project_members.employee_id', $employeeId)
-                                ->orWhereIn('project_members.team_id', $teamIds);
-                        });
-                });
-        });
+        return $query->where('project_manager_employee_id', $employeeId);
     }
 
     public function assertProject(User $actor, int $projectId, string $permission = 'finance.project.view'): Project
     {
         $project = $this->visibleProjects($actor, $permission)->whereKey($projectId)->first();
-        abort_if($project === null, 404);
+        if ($project === null) {
+            abort_unless(Project::query()->whereKey($projectId)->exists(), 404);
+            abort(403);
+        }
 
         return $project;
     }

@@ -156,10 +156,90 @@ class ProjectWorkController extends Controller
         $data = $request->validate([
             'employee_id' => ['required', 'integer', 'min:1'],
             'team_id' => ['required', 'integer', 'min:1'],
+            'reason' => ['required', 'string', 'min:3', 'max:1000'],
         ]);
 
         return response()->json(['data' => $this->effectiveTask($work->reassign($this->actor($request),
-            (int) $project, (int) $task, (int) $data['employee_id'], (int) $data['team_id']))]);
+            (int) $project, (int) $task, (int) $data['employee_id'], (int) $data['team_id'], $data['reason']))]);
+    }
+
+    public function deliverables(Request $request, string $project, ProjectAccess $access): JsonResponse
+    {
+        $this->visibleProject($request, (int) $project, $access);
+        $data = $request->validate([
+            'status' => ['sometimes', Rule::in(['pending', 'in_progress', 'pending_review', 'completed', 'rejected'])],
+            'per_page' => ['sometimes', 'integer', 'min:1', 'max:100'],
+        ]);
+        $query = DB::table('project_deliverables')->where('project_id', (int) $project);
+        if (isset($data['status'])) {
+            $query->where('status', $data['status']);
+        }
+        $page = $query->orderBy('due_on')->orderBy('id')->paginate((int) ($data['per_page'] ?? 20));
+
+        return $this->page($page);
+    }
+
+    public function addDeliverable(Request $request, string $project, ProjectWorkService $work): JsonResponse
+    {
+        $data = $request->validate([
+            'milestone_id' => ['nullable', 'integer', 'min:1'],
+            'owner_employee_id' => ['nullable', 'integer', 'min:1'],
+            'title' => ['required', 'string', 'max:190'],
+            'description' => ['nullable', 'string', 'max:2000'],
+            'due_on' => ['required', 'date_format:Y-m-d'],
+            'attachment_url' => ['nullable', 'string', 'max:512'],
+            'status' => ['prohibited'],
+        ]);
+
+        return response()->json(['data' => $work->addDeliverable($this->actor($request), (int) $project, $data)], 201);
+    }
+
+    public function deliverableStatus(Request $request, string $project, string $deliverable, ProjectWorkService $work): JsonResponse
+    {
+        $data = $request->validate([
+            'status' => ['required', Rule::in(['pending', 'in_progress', 'pending_review', 'completed', 'rejected'])],
+        ]);
+
+        return response()->json(['data' => $work->changeDeliverableStatus($this->actor($request), (int) $project, (int) $deliverable, $data['status'])]);
+    }
+
+    public function kpis(Request $request, string $project, ProjectAccess $access): JsonResponse
+    {
+        $this->visibleProject($request, (int) $project, $access);
+        $data = $request->validate(['per_page' => ['sometimes', 'integer', 'min:1', 'max:100']]);
+        $page = DB::table('project_kpis')->where('project_id', (int) $project)
+            ->orderBy('id')->paginate((int) ($data['per_page'] ?? 20));
+
+        return $this->page($page);
+    }
+
+    public function addKpi(Request $request, string $project, ProjectWorkService $work): JsonResponse
+    {
+        $data = $request->validate([
+            'owner_employee_id' => ['nullable', 'integer', 'min:1'],
+            'name' => ['required', 'string', 'max:190'],
+            'description' => ['nullable', 'string', 'max:2000'],
+            'metric_unit' => ['sometimes', 'string', 'max:48'],
+            'target_value' => ['required', 'numeric', 'min:0.01'],
+            'actual_value' => ['sometimes', 'numeric', 'min:0'],
+            'weight_percent' => ['sometimes', 'integer', 'min:1', 'max:100'],
+            'measurement_period' => ['sometimes', 'string', 'max:64'],
+        ]);
+
+        return response()->json(['data' => $work->addKpi($this->actor($request), (int) $project, $data)], 201);
+    }
+
+    public function updateKpi(Request $request, string $project, string $kpi, ProjectWorkService $work): JsonResponse
+    {
+        $data = $request->validate([
+            'name' => ['sometimes', 'string', 'max:190'],
+            'description' => ['sometimes', 'nullable', 'string', 'max:2000'],
+            'target_value' => ['sometimes', 'numeric', 'min:0.01'],
+            'actual_value' => ['sometimes', 'numeric', 'min:0'],
+            'weight_percent' => ['sometimes', 'integer', 'min:1', 'max:100'],
+        ]);
+
+        return response()->json(['data' => $work->updateKpi($this->actor($request), (int) $project, (int) $kpi, $data)]);
     }
 
     public function history(Request $request, string $project, string $task, ProjectAccess $access): JsonResponse

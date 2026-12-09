@@ -1387,8 +1387,8 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
                         onChange={(event) => { const file = event.target.files?.[0]; event.currentTarget.value = ''; void upload('employment_experience_certificate', file, { employment_history_id: existingId }); }} />
                     </label>
                     <label className="onboarding-field" htmlFor={`${idPrefix}-salary-month`}>
-                      <span>Salary slip month</span>
-                      <input id={`${idPrefix}-salary-month`} type="month" value={salaryMonth} disabled={busy || submitted}
+                      <span>Salary slip month (MM/YYYY)</span>
+                      <input id={`${idPrefix}-salary-month`} type="text" inputMode="numeric" placeholder="MM/YYYY" value={salaryMonth} disabled={busy || submitted}
                         onChange={(event) => setEmployerSalaryMonth((current) => ({ ...current, [existingId]: event.target.value }))} />
                     </label>
                     <label className="onboarding-field" htmlFor={`${idPrefix}-salary-slip`}>
@@ -1398,8 +1398,9 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
                           const file = event.target.files?.[0];
                           event.currentTarget.value = '';
                           if (!file) return;
-                          if (!salaryMonth) { setError('Select a salary slip month before uploading.'); return; }
-                          void upload('employment_salary_slip', file, { employment_history_id: existingId, employment_evidence_period: `${salaryMonth}-01` });
+                          const monthMatch = /^(0[1-9]|1[0-2])\/(\d{4})$/.exec(salaryMonth);
+                          if (!monthMatch) { setError('Enter the salary slip month as MM/YYYY before uploading.'); return; }
+                          void upload('employment_salary_slip', file, { employment_history_id: existingId, employment_evidence_period: `${monthMatch[2]}-${monthMatch[1]}-01` });
                         }} />
                     </label>
                     <SelectField idPrefix={`${idPrefix}-other`} label="Other supporting document type" value={otherDocType}

@@ -15,6 +15,7 @@ use Illuminate\Database\Query\Builder;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -117,6 +118,7 @@ class ProjectFinanceService
             'currency' => $currency,
             'contract_value' => $contractValue,
             'approved_budget' => $budget,
+            'work_completed_percent' => max(0, min(100, (int) ($project->completion_percent ?? 0))),
             'earned_revenue' => $earnedRevenue,
             'invoiced_revenue' => FinancialDecimal::amount((string) $invoicedRevenue, true),
             'cash_received' => FinancialDecimal::amount((string) $cashReceived, true),
@@ -129,8 +131,10 @@ class ProjectFinanceService
             'profit_margin_percent' => FinancialDecimal::percent($profit, $earnedRevenue),
             'profit_margin_status' => bccomp($earnedRevenue, '0', 2) === 0 ? 'not_applicable_zero_earned_revenue' : 'available',
             'outstanding_receivables' => $this->outstandingReceivables($project, $from, $to),
+            'receivables_aging' => $this->receivablesAging($project, $from, $to),
             'budget_utilization_percent' => $budget === null || bccomp($budget, '0', 2) === 0 ? null : FinancialDecimal::percent($totalCost, $budget),
             'budget_utilization_status' => $budget === null ? 'budget_not_configured' : (bccomp($budget, '0', 2) === 0 ? 'not_applicable_zero_budget' : 'available'),
+            'over_budget' => $budget !== null && bccomp($totalCost, $budget, 2) > 0,
             'costing_complete' => $unallocatedTcrEntries === 0,
             'unallocated_approved_tcr_entries' => $unallocatedTcrEntries,
             'expense_allocations_complete' => $expenseAllocationIncompleteCount === 0,
@@ -154,20 +158,29 @@ class ProjectFinanceService
             'meta' => ['current_page' => $page->currentPage(), 'per_page' => $page->perPage(), 'total' => $page->total()]];
     }
 
-    public function updateBudget(User $actor, Project $project, ?string $budget, string $reason): Project
+    public function updateBudget(User $actor, Project $project, ?string $budget, string $reason, string|null|false $expectedRevenue = false): Project
     {
         abort_unless($this->authorization->has($actor, 'finance.revenue.manage'), 403);
         $this->authorization->assertProject($actor, (int) $project->getKey(), 'finance.revenue.manage');
         abort_if(mb_strlen(trim($reason)) < 3 || mb_strlen(trim($reason)) > 1000, 422);
         $amount = $budget === null ? null : FinancialDecimal::amount($budget, true);
+        $revenue = $expectedRevenue === false ? false : ($expectedRevenue === null ? null : FinancialDecimal::amount($expectedRevenue, true));
 
-        return DB::transaction(function () use ($actor, $project, $amount, $reason): Project {
+        return DB::transaction(function () use ($actor, $project, $amount, $revenue, $reason): Project {
             $locked = Project::query()->whereKey($project->getKey())->lockForUpdate()->firstOrFail();
-            $before = ['approved_budget' => $locked->approved_budget, 'currency' => $locked->currency];
+            $before = [
+                'approved_budget' => $locked->approved_budget,
+                'expected_revenue' => $locked->expected_revenue,
+                'currency' => $locked->currency,
+            ];
             $locked->approved_budget = $amount;
+            if ($revenue !== false) {
+                $locked->expected_revenue = $revenue;
+            }
             $locked->save();
             $this->audit->record($actor, 'finance.project_budget.updated', 'project', (int) $locked->getKey(),
-                $before + ['reason' => trim($reason)], ['approved_budget' => $amount, 'currency' => $locked->currency]);
+                $before + ['reason' => trim($reason)],
+                ['approved_budget' => $amount, 'expected_revenue' => $locked->expected_revenue, 'currency' => $locked->currency]);
 
             return $locked->refresh();
         }, 3);
@@ -178,6 +191,7 @@ class ProjectFinanceService
     {
         abort_unless($this->authorization->has($actor, 'finance.revenue.manage'), 403);
         $this->authorization->assertProject($actor, (int) $project->getKey(), 'finance.revenue.manage');
+        $this->assertPeriodUnlocked((string) ($data['recognized_on'] ?? ''));
         $amount = FinancialDecimal::amount($data['amount'] ?? null);
         $type = (string) ($data['revenue_type'] ?? '');
         abort_unless(in_array($type, ['contract_value', 'earned', 'adjustment'], true), 422);
@@ -309,8 +323,14 @@ class ProjectFinanceService
     {
         abort_unless($this->authorization->has($actor, 'finance.invoices.manage'), 403);
         $this->authorization->assertProject($actor, (int) $project->getKey(), 'finance.invoices.manage');
+        $this->assertPeriodUnlocked((string) ($data['issued_on'] ?? ''));
         $beforeTax = FinancialDecimal::amount($data['amount_before_tax'] ?? null);
-        $tax = FinancialDecimal::amount($data['tax_amount'] ?? '0', true);
+        if (array_key_exists('tax_amount', $data) && $data['tax_amount'] !== null && $data['tax_amount'] !== '') {
+            $tax = FinancialDecimal::amount($data['tax_amount'], true);
+        } else {
+            $rate = FinancialDecimal::amount((string) config('project_finance.default_tax_rate_percent', '18.00'), true);
+            $tax = FinancialDecimal::round(FinancialDecimal::divide(FinancialDecimal::multiply($beforeTax, $rate, 6), '100', 6), 2);
+        }
         abort_unless($project->currency === ($data['currency'] ?? $project->currency), 422);
 
         return DB::transaction(function () use ($actor, $project, $data, $beforeTax, $tax): ProjectInvoice {
@@ -341,6 +361,7 @@ class ProjectFinanceService
     {
         abort_unless($this->authorization->has($actor, 'finance.revenue.manage'), 403);
         $this->authorization->assertProject($actor, (int) $invoice->project_id, 'finance.revenue.manage');
+        $this->assertPeriodUnlocked((string) ($data['paid_on'] ?? ''));
         $amount = FinancialDecimal::amount($data['amount'] ?? null);
         $idempotencyKey = hash('sha256', (string) $data['idempotency_key']);
 
@@ -427,6 +448,7 @@ class ProjectFinanceService
     public function submitExpense(User $actor, ?int $projectId, array $data): ProjectExpense
     {
         abort_unless($this->authorization->has($actor, 'finance.expenses.submit'), 403);
+        $this->assertPeriodUnlocked((string) ($data['expense_date'] ?? ''));
         if ($projectId !== null) {
             $project = $this->authorization->assertProject($actor, $projectId, 'finance.expenses.submit');
         } else {
@@ -446,6 +468,10 @@ class ProjectFinanceService
         abort_unless(($category->cost_class === 'vendor') === ($vendorId !== null), 422);
         if ($vendorId !== null) {
             abort_unless(DB::table('vendors')->where('id', $vendorId)->where('status', 'active')->exists(), 422);
+            $vendorInv = isset($data['vendor_invoice_number']) ? trim((string) $data['vendor_invoice_number']) : '';
+            if ($vendorInv !== '' && DB::table('project_expenses')->where('vendor_id', $vendorId)->where('vendor_invoice_number', $vendorInv)->exists()) {
+                throw new ConflictHttpException('This vendor invoice number has already been recorded for this vendor.');
+            }
         }
 
         return DB::transaction(function () use ($actor, $project, $projectId, $data, $amount, $category, $vendorId): ProjectExpense {
@@ -561,13 +587,20 @@ class ProjectFinanceService
                 if ($lockedRequest->status !== 'pending') {
                     throw new ConflictHttpException('Revenue record is no longer pending review.');
                 }
-                if ($decision === 'approved' && $lockedRequest->revenue_type === 'adjustment' && $lockedRequest->financial_bucket === 'earned') {
+                if ($decision === 'approved' && ($lockedRequest->revenue_type === 'earned'
+                    || ($lockedRequest->revenue_type === 'adjustment' && $lockedRequest->financial_bucket === 'earned'))) {
                     $currentEarned = $this->currentEarnedRevenue((int) $lockedRequest->project_id);
                     $updatedEarned = $lockedRequest->amount_direction === 'debit'
                         ? FinancialDecimal::subtract($currentEarned, (string) $lockedRequest->amount)
                         : FinancialDecimal::add($currentEarned, (string) $lockedRequest->amount);
                     if (bccomp($updatedEarned, '0', 2) < 0) {
                         throw new ConflictHttpException('The approved adjustment would make earned revenue negative.');
+                    }
+                    $contractCap = DB::table('projects')->where('id', $lockedRequest->project_id)->value('contract_value');
+                    if (! config('project_finance.allow_earned_exceed_contract', false)
+                        && $contractCap !== null && bccomp((string) $contractCap, '0', 2) > 0
+                        && bccomp($updatedEarned, (string) $contractCap, 2) > 0) {
+                        throw new ConflictHttpException('Earned revenue cannot exceed the approved contract value.');
                     }
                 }
                 $lockedRequest->status = $decision;
@@ -765,6 +798,56 @@ class ProjectFinanceService
 
             return $result;
         }
+        if ($method === 'by_headcount') {
+            $now = CarbonImmutable::now('UTC');
+            $counts = DB::table('project_members')
+                ->whereIn('project_id', $projectIds)
+                ->whereIn('status', ['active', 'scheduled'])
+                ->where('effective_from_utc', '<=', $now)
+                ->where(fn (Builder $q) => $q->whereNull('effective_to_utc')->orWhere('effective_to_utc', '>', $now))
+                ->selectRaw('project_id, COUNT(DISTINCT employee_id) AS cnt')
+                ->groupBy('project_id')
+                ->pluck('cnt', 'project_id');
+            $totalHeadcount = (string) $counts->sum();
+            if (bccomp($totalHeadcount, '0', 0) <= 0) {
+                throw ValidationException::withMessages(['allocations' => 'Active project headcount is required for the configured allocation method.']);
+            }
+            $result = [];
+            $allocatedCents = '0';
+            foreach (array_slice($projectIds, 0, -1) as $projectId) {
+                $cnt = (string) ($counts[$projectId] ?? 0);
+                $share = bcdiv(bcmul($totalCents, $cnt, 8), $totalHeadcount, 0);
+                $result[$projectId] = FinancialDecimal::fromCents($share);
+                $allocatedCents = bcadd($allocatedCents, $share, 0);
+            }
+            $lastId = end($projectIds);
+            $result[$lastId] = FinancialDecimal::fromCents(bcsub($totalCents, $allocatedCents, 0));
+
+            return $result;
+        }
+        if ($method === 'by_revenue_share') {
+            $contracts = DB::table('projects')->whereIn('id', $projectIds)->pluck('contract_value', 'id');
+            $totalContract = '0.00';
+            foreach ($projectIds as $projectId) {
+                $val = $contracts[$projectId] ?? '0.00';
+                $totalContract = FinancialDecimal::add($totalContract, $val === null ? '0.00' : (string) $val);
+            }
+            if (bccomp($totalContract, '0', 2) <= 0) {
+                throw ValidationException::withMessages(['allocations' => 'Positive project contract value is required for revenue-share allocation.']);
+            }
+            $result = [];
+            $allocatedCents = '0';
+            foreach (array_slice($projectIds, 0, -1) as $projectId) {
+                $val = (string) ($contracts[$projectId] ?? '0.00');
+                $share = bcdiv(bcmul($totalCents, $val, 8), $totalContract, 0);
+                $result[$projectId] = FinancialDecimal::fromCents($share);
+                $allocatedCents = bcadd($allocatedCents, $share, 0);
+            }
+            $lastId = end($projectIds);
+            $result[$lastId] = FinancialDecimal::fromCents(bcsub($totalCents, $allocatedCents, 0));
+
+            return $result;
+        }
 
         throw ValidationException::withMessages(['allocation_method' => 'The configured expense allocation method is not supported.']);
     }
@@ -796,5 +879,196 @@ class ProjectFinanceService
             $this->notifications->publish((int) $reviewerId, 'finance.approval.submitted', $category, $requestType, $requestId,
                 'Finance item awaiting review', 'A finance item is awaiting review.', 'finance:'.$requestType.':'.$requestId, 'finance.approvals.review');
         }
+    }
+
+    /** @return array{bucket_0_30:string,bucket_31_60:string,bucket_61_plus:string} */
+    private function receivablesAging(Project $project, ?string $from, ?string $to): array
+    {
+        $payments = DB::table('project_invoice_payments')->select('project_invoice_id')
+            ->selectRaw("SUM(CASE WHEN entry_type = 'reversal' THEN -amount ELSE amount END) AS received")
+            ->when($to, fn (Builder $query) => $query->where('paid_on', '<=', $to))->groupBy('project_invoice_id');
+        $invoices = DB::table('project_invoices as invoices')->leftJoinSub($payments, 'payments', 'payments.project_invoice_id', '=', 'invoices.id')
+            ->where('invoices.project_id', $project->getKey())
+            ->whereNotIn('invoices.status', ['draft', 'pending_approval', 'cancelled'])
+            ->when($from, fn (Builder $query) => $query->where('invoices.issued_on', '>=', $from))
+            ->when($to, fn (Builder $query) => $query->where('invoices.issued_on', '<=', $to))
+            ->get(['invoices.issued_on', 'invoices.due_on', 'invoices.amount_before_tax', 'invoices.tax_amount', DB::raw('COALESCE(payments.received, 0) AS received')]);
+
+        $asOf = $to ? CarbonImmutable::parse($to, 'UTC') : CarbonImmutable::now('UTC');
+        $b0 = '0.00';
+        $b31 = '0.00';
+        $b61 = '0.00';
+        foreach ($invoices as $inv) {
+            $total = FinancialDecimal::add((string) $inv->amount_before_tax, (string) $inv->tax_amount);
+            $rec = FinancialDecimal::amount((string) $inv->received, true);
+            $out = FinancialDecimal::subtract($total, $rec);
+            if (bccomp($out, '0', 2) <= 0) {
+                continue;
+            }
+            $refDate = CarbonImmutable::parse((string) ($inv->due_on ?: $inv->issued_on), 'UTC');
+            $days = max(0, (int) $refDate->diffInDays($asOf, false));
+            if ($days <= 30) {
+                $b0 = FinancialDecimal::add($b0, $out);
+            } elseif ($days <= 60) {
+                $b31 = FinancialDecimal::add($b31, $out);
+            } else {
+                $b61 = FinancialDecimal::add($b61, $out);
+            }
+        }
+
+        return ['bucket_0_30' => $b0, 'bucket_31_60' => $b31, 'bucket_61_plus' => $b61];
+    }
+
+    private function assertPeriodUnlocked(string $date): void
+    {
+        if ($date === '' || ! Schema::hasTable('finance_period_locks')) {
+            return;
+        }
+        $month = substr($date, 0, 7);
+        if (DB::table('finance_period_locks')->where('period_month', $month)->exists()) {
+            throw new ConflictHttpException("Financial period {$month} is locked and closed.");
+        }
+    }
+
+    /** @return array<string, mixed> */
+    public function lockPeriod(User $actor, string $periodMonth, string $reason): array
+    {
+        abort_unless($this->authorization->has($actor, 'finance.policy.manage'), 403);
+        abort_if(mb_strlen(trim($reason)) < 3 || mb_strlen(trim($reason)) > 1000, 422);
+        $now = CarbonImmutable::now('UTC');
+
+        return DB::transaction(function () use ($actor, $periodMonth, $reason, $now): array {
+            if (DB::table('finance_period_locks')->where('period_month', $periodMonth)->exists()) {
+                throw new ConflictHttpException("Period {$periodMonth} is already locked.");
+            }
+            $id = DB::table('finance_period_locks')->insertGetId([
+                'period_month' => $periodMonth,
+                'locked_by_user_id' => $actor->getKey(),
+                'reason' => trim($reason),
+                'locked_at_utc' => $now,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+            $this->audit->record($actor, 'finance.period.locked', 'finance_period_lock', $id, null,
+                ['period_month' => $periodMonth, 'reason' => trim($reason)]);
+
+            return (array) DB::table('finance_period_locks')->where('id', $id)->first();
+        }, 3);
+    }
+
+    /** @return list<array<string, mixed>> */
+    public function listVendors(): array
+    {
+        return DB::table('vendors')->orderBy('name')->get(['id', 'vendor_code', 'name', 'contact_name', 'email', 'phone', 'status'])
+            ->map(fn (object $v): array => (array) $v)->all();
+    }
+
+    /** @param array<string, mixed> $data
+     * @return array<string, mixed>
+     */
+    public function createVendor(User $actor, array $data): array
+    {
+        abort_unless($this->authorization->has($actor, 'finance.expenses.submit') || $this->authorization->has($actor, 'finance.policy.manage'), 403);
+        $now = CarbonImmutable::now('UTC');
+        $code = strtoupper(trim((string) $data['vendor_code']));
+        if (DB::table('vendors')->where('vendor_code', $code)->exists()) {
+            throw ValidationException::withMessages(['vendor_code' => 'This vendor code is already in use.']);
+        }
+        $id = DB::table('vendors')->insertGetId([
+            'vendor_code' => $code,
+            'name' => trim((string) $data['name']),
+            'contact_name' => isset($data['contact_name']) ? trim((string) $data['contact_name']) : null,
+            'email' => isset($data['email']) ? trim((string) $data['email']) : null,
+            'phone' => isset($data['phone']) ? trim((string) $data['phone']) : null,
+            'address' => isset($data['address']) ? trim((string) $data['address']) : null,
+            'status' => 'active',
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]);
+        $this->audit->record($actor, 'finance.vendor.created', 'vendor', $id, null, ['vendor_code' => $code, 'name' => trim((string) $data['name'])]);
+
+        return (array) DB::table('vendors')->where('id', $id)->first();
+    }
+
+    public function recordVendorPayment(User $actor, ProjectExpense $expense, string $status, string $paidOn, string $reason): ProjectExpense
+    {
+        abort_unless($this->authorization->has($actor, 'finance.expenses.manage') || $this->authorization->has($actor, 'finance.revenue.manage'), 403);
+        if ($expense->project_id !== null) {
+            $this->authorization->assertProject($actor, (int) $expense->project_id, 'finance.project.view');
+        }
+        $this->assertPeriodUnlocked($paidOn);
+        abort_unless(in_array($status, ['partially_paid', 'paid'], true), 422);
+        abort_if(mb_strlen(trim($reason)) < 3 || mb_strlen(trim($reason)) > 1000, 422);
+
+        return DB::transaction(function () use ($actor, $expense, $status, $paidOn, $reason): ProjectExpense {
+            $locked = ProjectExpense::query()->whereKey($expense->getKey())->lockForUpdate()->firstOrFail();
+            if ($locked->approval_status !== 'approved') {
+                throw new ConflictHttpException('Only approved vendor expenses can be marked as paid.');
+            }
+            if ($paidOn < $locked->expense_date->toDateString()) {
+                throw ValidationException::withMessages(['paid_on' => 'Payment date cannot be earlier than the expense date.']);
+            }
+            $before = ['payment_status' => $locked->payment_status, 'paid_on' => $locked->paid_on?->toDateString()];
+            $locked->payment_status = $status;
+            $locked->paid_on = $paidOn;
+            $locked->save();
+            $this->audit->record($actor, 'finance.expense.payment_updated', 'project_expense', (int) $locked->getKey(),
+                $before + ['reason' => trim($reason)], ['payment_status' => $status, 'paid_on' => $paidOn]);
+
+            return $locked->refresh();
+        }, 3);
+    }
+
+    /** @return array<string, mixed> */
+    public function projectDetails(User $actor, Project $project, ?string $from = null, ?string $to = null): array
+    {
+        $this->authorization->assertProject($actor, (int) $project->getKey());
+
+        $revenueRecords = DB::table('project_revenue_records')->where('project_id', $project->getKey())
+            ->when($from, fn (Builder $q) => $q->where('recognized_on', '>=', $from))
+            ->when($to, fn (Builder $q) => $q->where('recognized_on', '<=', $to))
+            ->orderByDesc('recognized_on')->orderByDesc('id')->limit(100)->get();
+
+        $invoices = DB::table('project_invoices')->where('project_id', $project->getKey())
+            ->when($from, fn (Builder $q) => $q->where('issued_on', '>=', $from))
+            ->when($to, fn (Builder $q) => $q->where('issued_on', '<=', $to))
+            ->orderByDesc('issued_on')->orderByDesc('id')->limit(100)->get();
+
+        $payments = DB::table('project_invoice_payments as p')
+            ->join('project_invoices as i', 'i.id', '=', 'p.project_invoice_id')
+            ->where('i.project_id', $project->getKey())
+            ->when($from, fn (Builder $q) => $q->where('p.paid_on', '>=', $from))
+            ->when($to, fn (Builder $q) => $q->where('p.paid_on', '<=', $to))
+            ->orderByDesc('p.paid_on')->orderByDesc('p.id')->limit(100)
+            ->get(['p.id', 'p.project_invoice_id', 'i.invoice_number', 'p.paid_on', 'p.amount', 'p.entry_type', 'p.payment_reference', 'p.notes']);
+
+        $expenses = DB::table('project_expenses as e')
+            ->join('expense_categories as c', 'c.id', '=', 'e.expense_category_id')
+            ->leftJoin('vendors as v', 'v.id', '=', 'e.vendor_id')
+            ->where('e.project_id', $project->getKey())
+            ->when($from, fn (Builder $q) => $q->where('e.expense_date', '>=', $from))
+            ->when($to, fn (Builder $q) => $q->where('e.expense_date', '<=', $to))
+            ->orderByDesc('e.expense_date')->orderByDesc('e.id')->limit(100)
+            ->get(['e.id', 'e.description', 'c.name as category_name', 'c.cost_class', 'v.name as vendor_name', 'e.vendor_invoice_number', 'e.expense_date', 'e.paid_on', 'e.amount', 'e.approval_status', 'e.payment_status']);
+
+        $employeeCosts = $this->authorization->canViewSalaryCosts($actor)
+            ? DB::table('employee_project_cost_allocations as a')
+                ->join('employees as emp', 'emp.id', '=', 'a.employee_id')
+                ->join('daily_tcr_reports as r', 'r.id', '=', 'a.tcr_report_id')
+                ->where('a.project_id', $project->getKey())
+                ->whereNotExists(fn (Builder $s) => $s->selectRaw('1')->from('employee_project_cost_allocations as c')->whereColumn('c.supersedes_allocation_id', 'a.id'))
+                ->when($from, fn (Builder $q) => $q->where('r.work_date', '>=', $from))
+                ->when($to, fn (Builder $q) => $q->where('r.work_date', '<=', $to))
+                ->orderByDesc('r.work_date')->orderByDesc('a.id')->limit(100)
+                ->get(['a.id', 'emp.full_name as employee_name', 'r.work_date', 'a.approved_minutes', 'a.hourly_cost_rate', 'a.allocated_cost', 'a.allocation_version'])
+            : collect();
+
+        return [
+            'revenue_records' => $revenueRecords,
+            'invoices' => $invoices,
+            'payments' => $payments,
+            'expenses' => $expenses,
+            'employee_costs' => $employeeCosts,
+        ];
     }
 }
