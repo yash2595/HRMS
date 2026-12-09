@@ -591,8 +591,8 @@ export function App() {
     queryKey: ['employee-dashboard-desktop-presence', user?.id, workspace?.id],
     queryFn: () => api<{ data?: { connection_state?: string; work_state?: string; last_heartbeat_at_utc?: string | null; today_productivity_percent?: number | null }[] }>('/api/v1/desktop/presence?per_page=5'),
     enabled: Boolean(user && !user.initial_setup_required && role === 'Employee' && onboardingAllowed),
-    staleTime: 60_000,
-    refetchInterval: (q) => (q.state.error instanceof ApiError && q.state.error.status === 426 ? false : 60_000),
+    staleTime: 10_000,
+    refetchInterval: (q) => (q.state.error instanceof ApiError && q.state.error.status === 426 ? false : 15_000),
     refetchIntervalInBackground: false,
     retry: false,
   });
@@ -617,7 +617,7 @@ export function App() {
   const desktopOnline = livePresenceDevice?.connection_state === 'online';
   const desktopHeartbeatAt = Date.parse(livePresenceDevice?.last_heartbeat_at_utc ?? '');
   const desktopReferenceNow = Math.max(presenceNowMs, desktopPresenceQuery.dataUpdatedAt || 0);
-  const desktopHeartbeatFresh = desktopOnline && Number.isFinite(desktopHeartbeatAt) && desktopReferenceNow - desktopHeartbeatAt <= 90_000;
+  const desktopHeartbeatFresh = desktopOnline && Number.isFinite(desktopHeartbeatAt) && desktopReferenceNow - desktopHeartbeatAt <= 45_000;
   const restoredDesktopHandoff: DesktopHandoff = desktopDevicesQuery.isSuccess
     ? activeDesktopDevices.length === 0 ? { status: 'not_paired' } : {
       status: 'device_selection_required',

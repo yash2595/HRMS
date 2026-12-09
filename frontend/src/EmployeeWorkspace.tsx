@@ -161,8 +161,8 @@ export function EmployeeWorkspaceDashboard({
   const presenceQuery = useQuery({
     queryKey: ['employee-dashboard-desktop-presence', userId, workspaceId],
     queryFn: () => api<{ data?: { device_name?: string; connection_state?: string; work_state?: string; today_active_seconds?: number; today_idle_seconds?: number; today_productivity_percent?: number | null; last_heartbeat_at_utc?: string | null }[] }>('/api/v1/desktop/presence?per_page=5'),
-    staleTime: 30_000,
-    refetchInterval: activeSession ? 60_000 : false,
+    staleTime: 10_000,
+    refetchInterval: 15_000,
     refetchIntervalInBackground: false,
     retry: false,
   });
@@ -465,6 +465,8 @@ export function EmployeeWorkspaceDashboard({
   const liveAct = asRecord(activitySummary.live_activity);
   const actSource = Object.keys(liveAct).length > 0 ? liveAct : completedAct;
   const presenceDevice = presenceQuery.data?.data?.[0];
+  const hasLivePresenceTotals = typeof presenceDevice?.today_active_seconds === 'number'
+    && typeof presenceDevice?.today_idle_seconds === 'number';
   const liveBreakSeconds = Number(actSource.break_seconds);
   const breakRecorded = Number.isFinite(liveBreakSeconds)
     ? Math.round(liveBreakSeconds / 60)
@@ -472,17 +474,23 @@ export function EmployeeWorkspaceDashboard({
   const breakAllowed = Number(breakSummary.scheduled_allowance_minutes ?? 45) || 45;
   const breakPercent = Math.min(100, Math.round((breakRecorded / breakAllowed) * 100));
 
-  const sysSec = Number(actSource.system_active_seconds ?? presenceDevice?.today_active_seconds ?? (Number(actSource.active_minutes ?? 0) * 60));
-  const idleSec = Number(actSource.system_idle_seconds ?? presenceDevice?.today_idle_seconds ?? (Number(actSource.idle_minutes ?? 0) * 60));
+  const sysSec = hasLivePresenceTotals
+    ? Number(presenceDevice?.today_active_seconds)
+    : Number(actSource.system_active_seconds ?? (Number(actSource.active_minutes ?? 0) * 60));
+  const idleSec = hasLivePresenceTotals
+    ? Number(presenceDevice?.today_idle_seconds)
+    : Number(actSource.system_idle_seconds ?? (Number(actSource.idle_minutes ?? 0) * 60));
   const nonSysSec = Number(actSource.declared_non_system_seconds ?? (Number(classification.non_system_work_minutes ?? 0) * 60));
   const brkSec = Number(actSource.break_seconds ?? (Number(classification.break_minutes ?? breakRecorded ?? 0) * 60));
   const offSec = Number(actSource.offline_seconds ?? 0) + Number(actSource.unknown_or_unverified_seconds ?? 0);
   const totalBreakDownSec = sysSec + idleSec + nonSysSec + brkSec + offSec;
   const pctOf = (v: number) => (totalBreakDownSec > 0 ? Math.round((v / totalBreakDownSec) * 100) : 0);
   const fmtSecOrMin = (s: number) => (s > 0 && s < 60 ? `${s}s` : formatMinutesCompact(Math.round(s / 60)));
-  const liveProductivityPct = (sysSec + idleSec) > 0
-    ? Math.round((sysSec / (sysSec + idleSec)) * 100)
-    : (presenceDevice?.today_productivity_percent ?? null);
+  const liveProductivityPct = hasLivePresenceTotals
+    ? (presenceDevice?.today_productivity_percent ?? null)
+    : (sysSec + idleSec) > 0
+      ? Math.round((sysSec / (sysSec + idleSec)) * 100)
+      : null;
 
   // Weekly attendance bar data from real /api/v1/attendance/me/days
   const weeklyBars = useMemo(() => {
