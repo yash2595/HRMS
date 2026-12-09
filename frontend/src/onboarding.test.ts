@@ -301,6 +301,23 @@ describe('candidate onboarding contracts', () => {
           {
             qualification: '10th', course: 'Class X', institution: 'School', board_or_university: 'CBSE',
             passing_year: 2019, qualification_status: 'completed', score_type: 'percentage', score_value: 88,
+            marksheet_document_id: null, certificate_document_id: null,
+          },
+          {
+            qualification: 'Undergraduate', course: 'B.Tech', institution: 'Institute', board_or_university: 'University',
+            passing_year: 2023, qualification_status: 'completed', score_type: 'cgpa', score_value: 8.5, score_max: 10,
+            marksheet_document_id: null, certificate_document_id: null,
+          },
+        ],
+      },
+      [],
+    )).toBe(true);
+    expect(onboardingEducationComplete(
+      {
+        data: [
+          {
+            qualification: '10th', course: 'Class X', institution: 'School', board_or_university: 'CBSE',
+            passing_year: 2019, qualification_status: 'completed', score_type: 'percentage', score_value: 88,
             marksheet_document_id: 3, certificate_document_id: null,
           },
           {

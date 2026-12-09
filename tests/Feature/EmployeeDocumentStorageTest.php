@@ -1807,6 +1807,7 @@ class EmployeeDocumentStorageTest extends TestCase
     public function test_completed_education_requires_separate_evidence_and_keeps_hr_review_pending(): void
     {
         $this->cleanScanner();
+        config(['employee-documents.require_education_evidence' => true]);
         $employee = $this->owner();
         $this->draft($employee);
         $marksheet = app(EmployeeDocumentService::class)->upload($employee->user, $employee, 'education_marksheet', $this->file());

@@ -954,8 +954,8 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
                   const isCertification = slot.optionKey === 'professional_certification'
                     || draft.qualification.trim().toLowerCase().startsWith('professional certification');
                   const isSchoolMarksheetOnly = !isCertification && isSchoolMarksheetOnlyQualification(draft.qualification, slot.optionKey);
-                  const marksheetRequired = draft.qualification_status === 'completed' && !isCertification;
-                  const certRequired = draft.qualification_status === 'completed' && !isSchoolMarksheetOnly;
+                  const marksheetRequired = false;
+                  const certRequired = false;
                   const scopedCertTypeOptions = certificateTypeOptionsForQualification(slot.optionKey, draft.qualification);
                   const docQualName = draft.qualification.trim() || optionMeta?.badge || 'education';
 
@@ -1010,8 +1010,8 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
                       <div className="edu-docs-section">
                         {!isSchoolMarksheetOnly && <div className="edu-doc-box">
                           <div className="edu-doc-box-head">
-                            <strong>Certificate document{certRequired && <span className="required-star" aria-hidden="true"> *</span>}</strong>
-                            {renderDocStatus(attachedCert, draft.certificate_document_id, certRequired ? 'Required for completed qualification' : 'Optional while pursuing/discontinued', 'Certificate')}
+                            <strong>Certificate document (optional){certRequired && <span className="required-star" aria-hidden="true"> *</span>}</strong>
+                            {renderDocStatus(attachedCert, draft.certificate_document_id, 'Optional while document scanner is unavailable', 'Certificate')}
                           </div>
                           <div className="onboarding-form">
                             {scopedCertTypeOptions.length === 1 ? (
@@ -1055,11 +1055,11 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
 
                         {!isCertification && <div className="edu-doc-box">
                           <div className="edu-doc-box-head">
-                            <strong>Marksheet document{marksheetRequired && <span className="required-star" aria-hidden="true"> *</span>}</strong>
+                            <strong>Marksheet document (optional){marksheetRequired && <span className="required-star" aria-hidden="true"> *</span>}</strong>
                             {renderDocStatus(
                               attachedMarksheet,
                               draft.marksheet_document_id,
-                              marksheetRequired ? 'Required for completed qualification' : 'Optional',
+                              'Optional while document scanner is unavailable',
                               'Marksheet',
                             )}
                           </div>
@@ -1402,8 +1402,8 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
       const activeDocumentType = allDocTypes.includes(documentType) ? documentType : 'identity';
       const requiresEmployer = activeDocumentType.startsWith('employment_');
       const missingEmployerForEmploymentDoc = requiresEmployer && !employmentHistoryId;
-      return <Panel title="Required documents">
-        <p>Upload clear PDF, JPG, PNG, or WebP copies of your required documents.{isFresher ? ' Experience and relieving letters are not required for Fresher candidates.' : ''}</p>
+      return <Panel title="Supporting documents (optional)">
+        <p>Document uploads are currently optional while virus scanning is offline. When scanning is active, you can upload clear PDF, JPG, PNG, or WebP copies.{isFresher ? ' Experience and relieving letters are not required for Fresher candidates.' : ''}</p>
         <div className="onboarding-record"><strong>Uploaded evidence</strong>{documentOptions.length === 0 ? <p>No documents uploaded yet.</p> : documentOptions.map((doc: DocumentItem) => <div className="document-row" key={doc.id}>
           <span>{formatEnumText(doc.document_type)} · {formatEnumText(doc.verification_status)}</span>
           <button type="button" className="text-button" disabled={busy} onClick={() => void perform('Protected document opened.', async () => {
@@ -1411,13 +1411,13 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
           }, false)}>Open document</button>
         </div>)}</div>
         <div className="onboarding-form" style={{ marginTop: 14 }}>
-          <SelectField label="Document category" value={activeDocumentType} onChange={(val) => { setDocumentType(val); setDocUploadError(''); }} required options={allDocTypes.map((type) => [type, formatEnumText(type)])} />
+          <SelectField label="Document category" value={activeDocumentType} onChange={(val) => { setDocumentType(val); setDocUploadError(''); }} options={allDocTypes.map((type) => [type, formatEnumText(type)])} />
           {requiresEmployer && <>
-            <SelectField label="Previous employer" value={employmentHistoryId} onChange={(val) => { setEmploymentHistoryId(val); setDocUploadError(''); }} required options={employmentRecords.map((record) => [String(record.id), String(record.company_name)])} />
-            {activeDocumentType === 'employment_salary_slip' && <Field label="Salary slip period (first day of month)" type="date" value={evidencePeriod} onChange={setEvidencePeriod} required />}
+            <SelectField label="Previous employer" value={employmentHistoryId} onChange={(val) => { setEmploymentHistoryId(val); setDocUploadError(''); }} options={employmentRecords.map((record) => [String(record.id), String(record.company_name)])} />
+            {activeDocumentType === 'employment_salary_slip' && <Field label="Salary slip period (first day of month)" type="date" value={evidencePeriod} onChange={setEvidencePeriod} />}
           </>}
           <label className="onboarding-field" style={{ gridColumn: '1 / -1' }}>
-            <span>Upload selected document <span className="required-star" aria-hidden="true">*</span></span>
+            <span>Upload selected document (optional)</span>
             <input
               type="file"
               className="onboarding-file-input"

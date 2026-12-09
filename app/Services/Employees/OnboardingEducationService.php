@@ -193,9 +193,14 @@ class OnboardingEducationService
         if ($record->score_type === 'cgpa' && $record->score_max === null) {
             throw ValidationException::withMessages(['score_max' => 'Choose the maximum CGPA scale.']);
         }
+        $requireEvidence = (bool) config('employee-documents.require_education_evidence', false);
         foreach (EducationEvidenceRequirements::fields($record) as $field) {
             if ($record->getAttribute($field) === null) {
-                throw ValidationException::withMessages([$field => 'Attach the required evidence before submission.']);
+                if ($requireEvidence) {
+                    throw ValidationException::withMessages([$field => 'Attach the required evidence before submission.']);
+                }
+
+                continue;
             }
             $this->validateDocument($actor, $employee, $field, (int) $record->getAttribute($field));
         }

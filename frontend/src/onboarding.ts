@@ -587,7 +587,9 @@ function educationRecordComplete(record: Record<string, unknown>, documents: Doc
         ? [['marksheet_document_id', 'education_marksheet']]
         : [['marksheet_document_id', 'education_marksheet'], ['certificate_document_id', 'education_certificate']])
       : [];
+  // Document uploads remain optional while ClamAV scanning is offline; validate only if attached.
   return evidenceTypes.every(([field, type]) => {
+    if (!hasValue(record[field])) return true;
     const documentId = Number(record[field]);
     return Number.isInteger(documentId) && documents.some((document) => document.id === documentId
       && document.document_type === type && document.verification_status !== 'rejected');
@@ -747,7 +749,7 @@ export function onboardingSectionBlocker(index: number, passwordConfirmed: boole
   if (index === 4) return null;
   if (!onboardingAddressAndContactsComplete(snapshot.addresses, snapshot.emergencyContacts)) return 'Save both addresses and at least one complete emergency contact.';
   if (index === 5) return null;
-  if (!onboardingEducationComplete(snapshot.education, snapshot.documents.data)) return 'Save at least one complete education record and its required evidence.';
+  if (!onboardingEducationComplete(snapshot.education, snapshot.documents.data)) return 'Save at least one complete education record before continuing.';
   if (index === 6) return null;
   if (!onboardingEmploymentComplete(snapshot.classification, snapshot.employment, snapshot.documents.data)) return 'Save your employment category and complete any required work history.';
   if (index === 7) return null;

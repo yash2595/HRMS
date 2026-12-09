@@ -81,6 +81,7 @@ return [
     'decision_reason_codes' => ['hr_approved', 'document_not_issued', 'document_unavailable', 'duplicate_evidence', 'not_applicable'],
     // Fail closed until an operator installs ClamAV and keeps its signatures current.
     'skip_scanner' => filter_var(env('EEV_SKIP_CLAMAV_SCAN', false), FILTER_VALIDATE_BOOLEAN),
+    'require_education_evidence' => filter_var(env('EEV_REQUIRE_EDUCATION_EVIDENCE', false), FILTER_VALIDATE_BOOLEAN),
     'scanner_binary' => env('EMPLOYEE_DOCUMENT_SCANNER_BINARY'),
     'scanner_database' => env('EMPLOYEE_DOCUMENT_SCANNER_DATABASE'),
     'scanner_timeout' => (float) env('EMPLOYEE_DOCUMENT_SCANNER_TIMEOUT', 60),
