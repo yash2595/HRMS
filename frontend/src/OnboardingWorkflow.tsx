@@ -705,8 +705,8 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
         ['male', 'Male'], ['female', 'Female'], ['other', 'Other'], ['prefer_not_to_say', 'Prefer not to say'],
       ]} />
       <Field label="Personal email" type="email" value={personal.personal_email ?? ''} onChange={updateField.bind(null, 'personal_email')} required />
-      <Field label="Mobile number" type="tel" maxLength={15} pattern="^\+?[0-9][0-9 ()-]{9,14}$" placeholder="e.g. 9876543210 or +91 9876543210" value={personal.mobile_number ?? ''} onChange={updateField.bind(null, 'mobile_number')} required />
-      <Field label="Alternate number" type="tel" maxLength={15} pattern="^\+?[0-9][0-9 ()-]{9,14}$" placeholder="Optional backup phone" value={personal.alternate_number ?? ''} onChange={updateField.bind(null, 'alternate_number')} />
+      <Field label="Mobile number" type="tel" maxLength={10} pattern="[0-9]{10}" placeholder="10-digit mobile number" value={personal.mobile_number ?? ''} onChange={(value) => updateField('mobile_number', value.replace(/\D/g, '').slice(0, 10))} required />
+      <Field label="Alternate number" type="tel" maxLength={10} pattern="[0-9]{10}" placeholder="Optional 10-digit phone" value={personal.alternate_number ?? ''} onChange={(value) => updateField('alternate_number', value.replace(/\D/g, '').slice(0, 10))} />
       <button className="primary-button" disabled={busy || submitted}>{busy ? 'Saving…' : 'Save personal details'}</button>
     </form><div className="onboarding-divider"><strong>Profile photograph (optional)</strong><p>Upload a JPEG or PNG image up to 5 MB if available. No minimum image dimensions are required.</p>
       <input aria-label="Upload profile photograph" className="onboarding-file-input" type="file" accept="image/jpeg,image/png" disabled={busy || submitted}
@@ -1312,7 +1312,7 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
                 <Field idPrefix={idPrefix} label="Department" value={draft.department} onChange={updateDraftField('department')} required maxLength={255} />
                 <Field idPrefix={idPrefix} label="Reporting manager name" value={draft.reporting_manager_name} onChange={updateDraftField('reporting_manager_name')} required maxLength={255} />
                 <Field idPrefix={idPrefix} label="Reporting manager email" type="email" value={draft.reporting_manager_email} onChange={updateDraftField('reporting_manager_email')} required maxLength={255} />
-                <Field idPrefix={idPrefix} label="Reporting manager contact" value={draft.reporting_manager_phone} onChange={updateDraftField('reporting_manager_phone')} required maxLength={32} placeholder="e.g. +91 9876543210" />
+                <Field idPrefix={idPrefix} label="Reporting manager contact" type="tel" maxLength={10} pattern="[0-9]{10}" placeholder="10-digit contact number" value={draft.reporting_manager_phone} onChange={(value) => updateDraftField('reporting_manager_phone')(value.replace(/\D/g, '').slice(0, 10))} required />
                 <Field idPrefix={idPrefix} label="Last drawn annual CTC (INR)" type="number" min="0" step="0.01" value={draft.last_drawn_annual_ctc} onChange={updateDraftField('last_drawn_annual_ctc')} required />
                 <Field idPrefix={idPrefix} label="Last drawn monthly CTC (INR)" type="number" min="0" step="0.01" value={draft.last_drawn_monthly_ctc} onChange={updateDraftField('last_drawn_monthly_ctc')} required />
                 <Field idPrefix={idPrefix} label="Last drawn in-hand salary (INR)" type="number" min="0" step="0.01" value={draft.last_drawn_in_hand_salary} onChange={updateDraftField('last_drawn_in_hand_salary')} required />
@@ -1588,7 +1588,7 @@ function HrOnboarding({ role }: { role: string }) {
     }}>
       <Field label="Candidate full name" value={form.full_name} onChange={(value) => setForm({ ...form, full_name: value })} required maxLength={255} error={provisionErrors.full_name?.[0]} />
       <Field label="Official email" type="email" value={form.official_email} onChange={(value) => setForm({ ...form, official_email: value })} required maxLength={254} error={provisionErrors.official_email?.[0]} />
-      <Field label="Mobile number" value={form.mobile_number} onChange={(value) => setForm({ ...form, mobile_number: value })} required maxLength={32} error={provisionErrors.mobile_number?.[0]} />
+      <Field label="Mobile number" type="tel" maxLength={10} pattern="[0-9]{10}" placeholder="10-digit mobile number" value={form.mobile_number} onChange={(value) => setForm({ ...form, mobile_number: value.replace(/\D/g, '').slice(0, 10) })} required error={provisionErrors.mobile_number?.[0]} />
       <SelectField label="Department" value={form.department_id} onChange={(value) => setForm((current) => changeProvisioningDepartment(current, value))} required options={activeProvisioningRows(c.departments).map((row) => [String(row.id), String(row.name)])} error={provisionErrors.department_id?.[0]} />
       <SelectField label="Designation" value={form.designation_id} onChange={(value) => setForm({ ...form, designation_id: value })} required options={provisioningDesignations(c.designations, form.department_id).map((row) => [String(row.id), String(row.name)])} error={provisionErrors.designation_id?.[0]} />
       <SelectField label="Office" value={form.office_id} onChange={(value) => setForm((current) => changeProvisioningOffice(current, value, c.teams))} required options={activeProvisioningRows(c.offices).map((row) => [String(row.id), `${String(row.name)}${row.city ? ` · ${String(row.city)}` : ''}`])} error={provisionErrors.office_id?.[0]} />
