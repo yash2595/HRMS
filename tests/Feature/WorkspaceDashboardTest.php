@@ -72,6 +72,24 @@ class WorkspaceDashboardTest extends TestCase
         $designation = $this->designation();
         foreach (['Employee', 'Team Leader', 'Manager', 'HR', 'Admin'] as $role) {
             $user = $this->employee($designation, $role);
+            $photoDocumentId = null;
+            if ($role === 'Employee') {
+                $now = CarbonImmutable::now('UTC');
+                $photoDocumentId = DB::table('employee_documents')->insertGetId([
+                    'employee_id' => $user->employee->id,
+                    'uploaded_by_user_id' => $user->id,
+                    'document_type' => 'passport_photo',
+                    'storage_disk' => 'private',
+                    'storage_key' => 'synthetic/passport-photo.png',
+                    'original_filename' => 'passport-photo.png',
+                    'mime_type' => 'image/png',
+                    'size_bytes' => 12,
+                    'verification_status' => 'pending',
+                    'uploaded_at_utc' => $now,
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ]);
+            }
             $this->authenticate($user, $role);
             $response = $this->getJson('/api/v1/dashboard')->assertOk()
                 ->assertJsonPath('data.workspace', $role)
@@ -88,6 +106,8 @@ class WorkspaceDashboardTest extends TestCase
                 $this->assertArrayNotHasKey('gross_amount', $response->json('data.sections.salary.data'));
             }
             if ($role === 'Employee') {
+                $response->assertJsonPath('data.sections.profile.data.photo_url',
+                    "/api/v1/employees/{$user->employee->id}/documents/{$photoDocumentId}/download");
                 $response->assertJsonPath('data.sections.attendance_today.availability', 'available');
                 $response->assertJsonPath('data.sections.approved_overtime.data.minutes', 0);
                 $response->assertJsonPath('data.sections.activity_summary.data.work_date', CarbonImmutable::now('Asia/Kolkata')->toDateString())
