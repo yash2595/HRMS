@@ -53,6 +53,23 @@ class FinanceSettingsService
     /** @return list<array<string, mixed>> */
     public function expenseCategories(): array
     {
+        $configured = config('project_finance.fixed_expense_categories', []);
+        if (is_array($configured) && $configured !== []) {
+            $now = CarbonImmutable::now('UTC');
+            foreach ($configured as $fixed) {
+                DB::table('expense_categories')->insertOrIgnore([
+                    'code' => $fixed['code'],
+                    'name' => $fixed['name'],
+                    'cost_class' => 'fixed',
+                    'allocation_method' => $fixed['allocation_method'],
+                    'approval_required' => true,
+                    'status' => 'active',
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ]);
+            }
+        }
+
         return DB::table('expense_categories')->where('status', 'active')->orderBy('cost_class')->orderBy('name')
             ->get(['id', 'code', 'name', 'cost_class', 'allocation_method', 'approval_required'])->map(fn (object $row): array => [
                 'id' => (int) $row->id, 'code' => $row->code, 'name' => $row->name, 'cost_class' => $row->cost_class,
