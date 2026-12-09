@@ -39,9 +39,6 @@ function render(status) {
   document.querySelector('#status-message').textContent = status.lastMessage ?? '';
   document.querySelector('#device-uuid').textContent = status.deviceUuid ?? 'Unavailable';
   document.querySelector('#paired-device-id').textContent = status.deviceId ?? '';
-  if (document.activeElement !== document.querySelector('#idle-threshold')) {
-    document.querySelector('#idle-threshold').value = status.idleThresholdSeconds;
-  }
   if (document.activeElement !== document.querySelector('#sample-interval')) {
     document.querySelector('#sample-interval').value = status.sampleIntervalSeconds;
   }
@@ -61,7 +58,7 @@ function render(status) {
   const idleSec = Number(status.currentIdleSeconds ?? 0);
   const idleEl = document.querySelector('#idle-counter');
   idleEl.textContent = idleSec < 2 ? 'Just now (0s)' : `${idleSec}s ago`;
-  idleEl.style.color = idleSec >= Number(status.idleThresholdSeconds ?? 120) ? '#ffd089' : '#5ee0a0';
+  idleEl.style.color = idleSec >= Number(status.idleThresholdSeconds ?? 300) ? '#ffd089' : '#5ee0a0';
   document.querySelector('#server-work-state').textContent = `Server Mode: ${String(status.serverWorkState ?? 'unknown').replaceAll('_', ' ')}`;
 
   const stats = status.stats ?? {};
@@ -142,7 +139,6 @@ document.querySelector('#revoke-device').addEventListener('click', () => {
   if (window.confirm('Revoke this desktop credential? Local history will be preserved.')) run(() => window.workModeDesktop.revoke());
 });
 document.querySelector('#save-settings').addEventListener('click', () => run(() => window.workModeDesktop.setSettings({
-  idleThresholdSeconds: document.querySelector('#idle-threshold').value,
   sampleIntervalSeconds: document.querySelector('#sample-interval').value,
   ...(apiUrlInput ? { apiBaseUrl: apiUrlInput.value } : {}),
 })));
