@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  buildEmploymentClassification, buildEmploymentRecordPayload, buildOnboardingAddressPayload,
-  calculateEmploymentDuration, emptyEmployerDraft, onboardingAddressAndContactsComplete,
+  buildEducationRecordPayload, buildEmploymentClassification, buildEmploymentRecordPayload, buildOnboardingAddressPayload,
+  calculateEmploymentDuration, educationDraftFromOption, emptyEmployerDraft, formatFriendlyDocumentLabel,
+  matchEducationOptionKey, onboardingAddressAndContactsComplete,
   onboardingDashboardAllowed, onboardingEducationComplete,
   onboardingEmploymentComplete, onboardingPersonalComplete, onboardingPoliciesComplete, onboardingSectionBlocker,
   onboardingSectionUnlocked, onboardingVideoComplete, parseYoutubePlaybackMessage, policyContentPath, unwrapPage, unwrapPolicies, youtubePlayerUrl,
@@ -226,5 +227,63 @@ describe('candidate onboarding contracts', () => {
       last_drawn_annual_ctc: '1200000.50',
       last_drawn_monthly_ctc: null,
     });
+  });
+
+  it('maps education selections, builds clean payloads, and formats friendly document labels without raw IDs', () => {
+    expect(matchEducationOptionKey('10th')).toBe('tenth');
+    expect(matchEducationOptionKey('B.Tech Computer Science')).toBe('undergraduate');
+    expect(matchEducationOptionKey('MBA')).toBe('postgraduate');
+    expect(matchEducationOptionKey('PhD')).toBe('doctorate');
+    expect(matchEducationOptionKey('Professional Certification')).toBe('professional_certification');
+
+    const ugDraft = {
+      ...educationDraftFromOption('undergraduate'),
+      course: 'B.Tech CSE',
+      institution: 'State Tech Institute',
+      board_or_university: 'Technical University',
+      passing_year: '2022',
+      score_type: 'cgpa',
+      score_value: '8.75',
+      score_max: '10',
+      certificate_document_id: '42',
+      marksheet_document_id: '43',
+    };
+    const payload = buildEducationRecordPayload(ugDraft, false);
+    expect(payload).toEqual({
+      qualification: 'Undergraduate',
+      course: 'B.Tech CSE',
+      institution: 'State Tech Institute',
+      board_or_university: 'Technical University',
+      qualification_status: 'completed',
+      passing_year: 2022,
+      score_type: 'cgpa',
+      score_value: '8.75',
+      score_max: 10,
+      certificate_document_id: 42,
+      marksheet_document_id: 43,
+    });
+    expect(payload).not.toHaveProperty('optionKey');
+    expect(payload).not.toHaveProperty('certificate_type');
+
+    const pursuingPatch = buildEducationRecordPayload({
+      ...ugDraft,
+      qualification_status: 'pursuing',
+      score_type: 'percentage',
+      score_value: '78',
+    }, true);
+    expect(pursuingPatch.passing_year).toBeNull();
+    expect(pursuingPatch.score_max).toBeNull();
+
+    const label = formatFriendlyDocumentLabel({
+      id: 987,
+      document_type: 'education_certificate',
+      verification_status: 'pending',
+      size_bytes: 204800,
+      uploaded_at_utc: '2026-12-09T06:00:00Z',
+    }, 'Certificate');
+    expect(label).toContain('Certificate');
+    expect(label).toContain('200 KB');
+    expect(label).toContain('Pending verification');
+    expect(label).not.toContain('987');
   });
 });

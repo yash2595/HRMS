@@ -29,6 +29,277 @@ export type CandidateSnapshot = {
   emergencyContacts: Page<Record<string, unknown>>;
 };
 
+export type EducationQualificationOption = {
+  key: string;
+  badge: string;
+  title: string;
+  subtitle: string;
+  qualificationValue: string;
+  defaultCourse: string;
+  defaultCertificateType: string;
+  isCertification?: boolean;
+};
+
+export const EDUCATION_QUALIFICATION_OPTIONS: readonly EducationQualificationOption[] = [
+  {
+    key: 'tenth',
+    badge: '10th',
+    title: '10th / Secondary',
+    subtitle: 'Matriculation / Class X board',
+    qualificationValue: '10th',
+    defaultCourse: 'Secondary School (Class X)',
+    defaultCertificateType: '10th_passing',
+  },
+  {
+    key: 'twelfth',
+    badge: '12th',
+    title: '12th / Higher Secondary',
+    subtitle: 'Senior Secondary / Class XII / PUC',
+    qualificationValue: '12th',
+    defaultCourse: 'Higher Secondary (Class XII)',
+    defaultCertificateType: '12th_passing',
+  },
+  {
+    key: 'iti',
+    badge: 'ITI',
+    title: 'ITI Certificate',
+    subtitle: 'Industrial Training Institute trade',
+    qualificationValue: 'ITI',
+    defaultCourse: '',
+    defaultCertificateType: 'iti_certificate',
+  },
+  {
+    key: 'diploma',
+    badge: 'Diploma',
+    title: 'Diploma',
+    subtitle: 'Polytechnic or vocational diploma',
+    qualificationValue: 'Diploma',
+    defaultCourse: '',
+    defaultCertificateType: 'diploma_certificate',
+  },
+  {
+    key: 'undergraduate',
+    badge: 'UG',
+    title: 'Undergraduate / Graduation',
+    subtitle: 'B.Tech, BCA, BBA, B.Sc, B.Com, BA, etc.',
+    qualificationValue: 'Undergraduate',
+    defaultCourse: '',
+    defaultCertificateType: 'undergraduate_degree',
+  },
+  {
+    key: 'postgraduate',
+    badge: 'PG',
+    title: 'Postgraduate',
+    subtitle: 'MBA, MCA, M.Tech, M.Sc, MA, etc.',
+    qualificationValue: 'Postgraduate',
+    defaultCourse: '',
+    defaultCertificateType: 'postgraduate_degree',
+  },
+  {
+    key: 'doctorate',
+    badge: 'PhD',
+    title: 'Doctorate (PhD)',
+    subtitle: 'Doctoral or post-doctoral degree',
+    qualificationValue: 'Doctorate (PhD)',
+    defaultCourse: '',
+    defaultCertificateType: 'doctorate_certificate',
+  },
+  {
+    key: 'professional_certification',
+    badge: 'Cert',
+    title: 'Professional Certification',
+    subtitle: 'Industry, cloud, or accredited credential',
+    qualificationValue: 'Professional Certification',
+    defaultCourse: '',
+    defaultCertificateType: 'professional_certification',
+    isCertification: true,
+  },
+  {
+    key: 'other',
+    badge: 'Other',
+    title: 'Other Qualification',
+    subtitle: 'Any additional academic qualification',
+    qualificationValue: '',
+    defaultCourse: '',
+    defaultCertificateType: 'other_educational_certificate',
+  },
+];
+
+export const EDUCATION_CERTIFICATE_TYPE_OPTIONS: ReadonlyArray<[string, string]> = [
+  ['10th_passing', '10th Passing Certificate'],
+  ['12th_passing', '12th Passing Certificate'],
+  ['iti_certificate', 'ITI Certificate'],
+  ['diploma_certificate', 'Diploma Certificate'],
+  ['undergraduate_degree', 'Undergraduate Degree Certificate (B.Tech, BCA, BBA, etc.)'],
+  ['postgraduate_degree', 'Postgraduate Degree Certificate (MBA, MCA, M.Tech, etc.)'],
+  ['provisional_degree', 'Provisional Degree Certificate'],
+  ['doctorate_certificate', 'Doctorate Certificate (PhD)'],
+  ['professional_certification', 'Professional Certification'],
+  ['other_educational_certificate', 'Other Educational Certificate'],
+];
+
+export type EducationDraft = {
+  optionKey: string;
+  qualification: string;
+  course: string;
+  institution: string;
+  board_or_university: string;
+  passing_year: string;
+  score_type: string;
+  score_value: string;
+  score_max: string;
+  specialization: string;
+  qualification_status: string;
+  certificate_type: string;
+  certificate_document_id: string;
+  marksheet_document_id: string;
+};
+
+export function matchEducationOptionKey(qualification: string): string {
+  const value = qualification.trim().toLowerCase();
+  if (!value) return 'other';
+  if (value.includes('professional certification') || value === 'professional_certification') {
+    return 'professional_certification';
+  }
+  if (value.includes('phd') || value.includes('doctor')) return 'doctorate';
+  if (
+    value.includes('postgrad') || value.includes('post-grad') || value.includes('master')
+    || /\b(m\.?tech|mba|mca|m\.?sc|m\.?com|ma|pg)\b/.test(value)
+  ) {
+    return 'postgraduate';
+  }
+  if (
+    value.includes('undergrad') || value.includes('bachelor') || value.includes('graduation')
+    || /\b(b\.?tech|bca|bba|b\.?sc|b\.?com|ba|be|ug)\b/.test(value)
+  ) {
+    return 'undergraduate';
+  }
+  if (value.includes('diploma')) return 'diploma';
+  if (/\biti\b/.test(value)) return 'iti';
+  if (value.includes('12th') || value.includes('xii') || value.includes('higher secondary') || value.includes('hsc')) {
+    return 'twelfth';
+  }
+  if (value.includes('10th') || value === 'x' || value.includes('class x') || value.includes('matric') || value.includes('ssc')) {
+    return 'tenth';
+  }
+  return 'other';
+}
+
+export function defaultCertificateTypeForQualification(qualification: string, fallbackKey = 'other'): string {
+  const matchedKey = qualification.trim() ? matchEducationOptionKey(qualification) : fallbackKey;
+  return EDUCATION_QUALIFICATION_OPTIONS.find((item) => item.key === matchedKey)?.defaultCertificateType
+    ?? 'other_educational_certificate';
+}
+
+export function educationDraftFromOption(optionKey: string): EducationDraft {
+  const option = EDUCATION_QUALIFICATION_OPTIONS.find((item) => item.key === optionKey)
+    ?? EDUCATION_QUALIFICATION_OPTIONS[EDUCATION_QUALIFICATION_OPTIONS.length - 1];
+  return {
+    optionKey: option.key,
+    qualification: option.qualificationValue,
+    course: option.defaultCourse,
+    institution: '',
+    board_or_university: '',
+    passing_year: '',
+    score_type: 'percentage',
+    score_value: '',
+    score_max: '',
+    specialization: '',
+    qualification_status: 'completed',
+    certificate_type: option.defaultCertificateType,
+    certificate_document_id: '',
+    marksheet_document_id: '',
+  };
+}
+
+export function educationDraftFromRecord(record: Record<string, unknown>): EducationDraft {
+  const qualification = String(record.qualification ?? '');
+  const optionKey = matchEducationOptionKey(qualification);
+  const status = String(record.qualification_status ?? 'completed') || 'completed';
+  const scoreType = String(record.score_type ?? 'percentage') || 'percentage';
+  return {
+    optionKey,
+    qualification,
+    course: String(record.course ?? ''),
+    institution: String(record.institution ?? ''),
+    board_or_university: String(record.board_or_university ?? ''),
+    passing_year: status === 'completed' ? String(record.passing_year ?? '') : '',
+    score_type: scoreType,
+    score_value: String(record.score_value ?? ''),
+    score_max: scoreType === 'cgpa' ? String(record.score_max ?? '10') : String(record.score_max ?? ''),
+    specialization: String(record.specialization ?? ''),
+    qualification_status: status,
+    certificate_type: defaultCertificateTypeForQualification(qualification, optionKey),
+    certificate_document_id: record.certificate_document_id ? String(record.certificate_document_id) : '',
+    marksheet_document_id: record.marksheet_document_id ? String(record.marksheet_document_id) : '',
+  };
+}
+
+export function buildEducationRecordPayload(
+  draft: EducationDraft,
+  isUpdate: boolean,
+): Record<string, string | number | null> {
+  const status = draft.qualification_status || 'completed';
+  const scoreType = draft.score_type || 'percentage';
+  const payload: Record<string, string | number | null> = {};
+  const setText = (key: string, value: string, clearable: boolean) => {
+    const trimmed = value.trim();
+    if (trimmed !== '') payload[key] = trimmed;
+    else if (isUpdate && clearable) payload[key] = null;
+  };
+  const setInt = (key: string, value: string, allowSetNull: boolean) => {
+    const num = Number(value);
+    if (value.trim() !== '' && Number.isInteger(num) && num > 0) payload[key] = num;
+    else if (isUpdate && allowSetNull) payload[key] = null;
+  };
+
+  setText('qualification', draft.qualification, false);
+  setText('course', draft.course, true);
+  setText('institution', draft.institution, false);
+  setText('board_or_university', draft.board_or_university, true);
+  setText('qualification_status', status, false);
+  if (status === 'completed') {
+    setInt('passing_year', draft.passing_year, false);
+  } else if (isUpdate) {
+    payload.passing_year = null;
+  }
+  setText('score_type', scoreType, true);
+  setText('score_value', draft.score_value, true);
+  if (scoreType === 'cgpa' && draft.score_max.trim() !== '') {
+    const scale = Number(draft.score_max);
+    if (Number.isFinite(scale) && scale > 0) payload.score_max = scale;
+  } else if (isUpdate && scoreType !== 'cgpa') {
+    payload.score_max = null;
+  }
+  setText('specialization', draft.specialization, true);
+  setInt('certificate_document_id', draft.certificate_document_id, true);
+  setInt('marksheet_document_id', draft.marksheet_document_id, true);
+  return payload;
+}
+
+export function formatFriendlyDocumentLabel(doc: DocumentItem, kindLabel: string): string {
+  const statusMap: Record<string, string> = {
+    pending: 'Pending verification',
+    verified: 'Verified',
+    rejected: 'Rejected',
+  };
+  const status = statusMap[doc.verification_status] ?? doc.verification_status;
+  const parts = [kindLabel];
+  if (doc.uploaded_at_utc) {
+    const parsed = new Date(doc.uploaded_at_utc);
+    if (!Number.isNaN(parsed.getTime())) {
+      parts.push(parsed.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }));
+    }
+  }
+  if (typeof doc.size_bytes === 'number' && doc.size_bytes > 0) {
+    parts.push(doc.size_bytes >= 1024 * 1024
+      ? `${(doc.size_bytes / (1024 * 1024)).toFixed(1)} MB`
+      : `${Math.max(1, Math.round(doc.size_bytes / 1024))} KB`);
+  }
+  parts.push(status);
+  return parts.join(' · ');
+}
+
 export type EmploymentClassification = {
   employment_category: 'fresher' | 'experienced';
   declared_experience_years?: number;

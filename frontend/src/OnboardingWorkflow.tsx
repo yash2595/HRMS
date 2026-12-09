@@ -6,14 +6,15 @@ import { PolicyPdfReader } from './PolicyPdfReader';
 import { activationCodeSuccessNotice, activeProvisioningRows, buildEmployeeProvisioningPayload, changeProvisioningDepartment, changeProvisioningOffice, employeeEmploymentTypeOptions, provisioningDesignations, provisioningTeams } from './employeeProvisioning';
 import { formatDateOnly, formatEnumText, formatFieldLabel, formatTimestamp } from './format';
 import {
-  apiBlob, buildEmploymentClassification, buildEmploymentRecordPayload, buildOnboardingAddressPayload,
-  calculateEmploymentDuration, employerDraftFromRecord, formatEmploymentDurationSummary,
-  loadCandidate, loadReviewDetails, loadReviewQueue,
+  apiBlob, buildEducationRecordPayload, buildEmploymentClassification, buildEmploymentRecordPayload, buildOnboardingAddressPayload,
+  calculateEmploymentDuration, EDUCATION_CERTIFICATE_TYPE_OPTIONS, EDUCATION_QUALIFICATION_OPTIONS,
+  educationDraftFromOption, educationDraftFromRecord, employerDraftFromRecord, formatEmploymentDurationSummary,
+  formatFriendlyDocumentLabel, loadCandidate, loadReviewDetails, loadReviewQueue, matchEducationOptionKey,
   onboardingAddressAndContactsComplete, onboardingDocumentsComplete, onboardingEducationComplete, onboardingEmploymentComplete,
   onboardingPersonalComplete, onboardingPoliciesComplete, onboardingSectionBlocker,
   onboardingSections, onboardingSectionUnlocked, onboardingVideoComplete, openDocument, parseYoutubePlaybackMessage, policyContentPath,
   provisionEmployee, reviewOnboarding, saveJson, uploadDocument, youtubePlayerUrl,
-  type DocumentItem, type EmployerDraft, type Orientation,
+  type DocumentItem, type EducationDraft, type EmployerDraft, type Orientation,
 } from './onboarding';
 
 type YoutubePlayerInstance = {
@@ -164,9 +165,15 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
   const classification = classificationDraft ?? Object.fromEntries(['employment_category', 'declared_experience_years', 'declared_experience_months', 'previous_employer_count'].map((key) => [key, String(snapshot.classification[key] ?? '')]));
   const setClassification = (value: RecordValue) => setClassificationDraft(value);
   /* no client-side persistence; server refresh remains the recovery source */
-  const [education, setEducation] = useState<RecordValue>({ qualification: '', course: '', institution: '', board_or_university: '', passing_year: '', score_type: '', score_value: '', score_max: '', specialization: '', qualification_status: 'completed', certificate_document_id: '', marksheet_document_id: '' });
-  const [certificateDocType, setCertificateDocType] = useState('10th_passing');
-  const [editingEducationId, setEditingEducationId] = useState<number | null>(null);
+  const [educationStep, setEducationStep] = useState<'select' | 'details'>(() => (
+    snapshot.education.data.length > 0 ? 'details' : 'select'
+  ));
+  const [selectedEduKeys, setSelectedEduKeys] = useState<string[]>(() => {
+    const keys = snapshot.education.data.map((record) => matchEducationOptionKey(String(record.qualification ?? '')));
+    return Array.from(new Set(keys));
+  });
+  const [extraEduSlotIds, setExtraEduSlotIds] = useState<string[]>([]);
+  const [educationDrafts, setEducationDrafts] = useState<Record<string, EducationDraft>>({});
   const [employerDrafts, setEmployerDrafts] = useState<Record<string, EmployerDraft>>({});
   const [employerSalaryMonth, setEmployerSalaryMonth] = useState<Record<number, string>>({});
   const [employerOtherDocType, setEmployerOtherDocType] = useState<Record<number, string>>({});
@@ -820,54 +827,355 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
     }
 
     if (section === 5) {
-      const certificateDocs = documentOptions.filter((doc) => doc.document_type === 'education_certificate');
-      const certificateTypeOptions: Array<[string, string]> = [
-        ['10th_passing', '10th Passing Certificate'],
-        ['12th_passing', '12th Passing Certificate'],
-        ['iti_certificate', 'ITI Certificate'],
-        ['diploma_certificate', 'Diploma Certificate'],
-        ['undergraduate_degree', 'Undergraduate Degree Certificate (B.Tech, BCA, BBA, etc.)'],
-        ['postgraduate_degree', 'Postgraduate Degree Certificate (MBA, MCA, M.Tech, etc.)'],
-        ['provisional_degree', 'Provisional Degree Certificate'],
-        ['doctorate_certificate', 'Doctorate Certificate (PhD)'],
-        ['professional_certification', 'Professional Certification'],
-        ['other_educational_certificate', 'Other Educational Certificate'],
+      const savedRecords = snapshot.education.data;
+      const savedOptionKeys = new Set(
+        savedRecords.map((record) => matchEducationOptionKey(String(record.qualification ?? ''))),
+      );
+      const effectiveSelectedKeys = Array.from(new Set([...savedOptionKeys, ...selectedEduKeys]));
+      const certificateDocs = documentOptions.filter(
+        (doc) => doc.document_type === 'education_certificate' && doc.verification_status !== 'rejected',
+      );
+      const marksheetDocs = documentOptions.filter(
+        (doc) => doc.document_type === 'education_marksheet' && doc.verification_status !== 'rejected',
+      );
+
+      type EduSlot = { slotKey: string; optionKey: string; existingRecord?: Record<string, unknown>; canRemoveDraft?: boolean };
+      const eduSlots: EduSlot[] = [
+        ...savedRecords.map((record) => ({
+          slotKey: `rec:${String(record.id)}`,
+          optionKey: matchEducationOptionKey(String(record.qualification ?? '')),
+          existingRecord: record,
+        })),
+        ...effectiveSelectedKeys
+          .filter((key) => !savedOptionKeys.has(key))
+          .map((key) => ({ slotKey: `new:${key}`, optionKey: key, canRemoveDraft: true })),
+        ...extraEduSlotIds.map((id) => ({ slotKey: id, optionKey: 'other', canRemoveDraft: true })),
       ];
-      return <Panel title="Educational qualifications"><p className="onboarding-required-hint">Add each qualification and attach its certificate or marksheet. Fields marked with <span className="required-star">*</span> are required.</p>
-      {snapshot.education.data.map((record, index) => <div className="onboarding-record" key={String(record.id ?? index)}><strong>{String(record.qualification ?? 'Qualification')} · {String(record.institution ?? '')}</strong>
-        <span>{String(record.qualification_status ?? '')} · {String(record.verification_status ?? 'pending')}</span>
-        <button type="button" className="text-button" onClick={() => { setEducation(Object.fromEntries(Object.keys(education).map((key) => [key, String(record[key] ?? '')]))); setEditingEducationId(Number(record.id)); }}>Edit this record</button>
-        <button type="button" className="text-button" disabled={busy} onClick={() => void perform('Education evidence validation refreshed.', () => saveJson(`/api/v1/onboarding/education-records/${record.id}/validate`, 'POST', {}))}>Validate evidence</button>
-      </div>)}
-      <form className="onboarding-form" onSubmit={(event) => { event.preventDefault(); const payload = Object.fromEntries(Object.entries(education).filter(([, value]) => value !== '').map(([key, value]) => [key, ['passing_year', 'certificate_document_id', 'marksheet_document_id'].includes(key) ? Number(value) : value]));
-        void perform('Education record saved.', async () => { await saveJson(`/api/v1/onboarding/education-records${editingEducationId ? `/${editingEducationId}` : ''}`, editingEducationId ? 'PATCH' : 'POST', payload); setEditingEducationId(null); }); }}>
-        <Field label="Qualification" value={education.qualification} onChange={field(setEducation, education, 'qualification')} required />
-        <Field label="Course" value={education.course} onChange={field(setEducation, education, 'course')} required />
-        <Field label="Institution" value={education.institution} onChange={field(setEducation, education, 'institution')} required />
-        <Field label="Board / university" value={education.board_or_university} onChange={field(setEducation, education, 'board_or_university')} required />
-        <SelectField label="Qualification status" value={education.qualification_status} onChange={(value) => setEducation({ ...education, qualification_status: value, passing_year: value === 'completed' ? education.passing_year : '' })} options={[["completed", "Completed"], ["pursuing", "Pursuing"], ["discontinued", "Discontinued"]]} required />
-        {education.qualification_status === 'completed' && <Field label="Passing year" type="number" min="1900" max={String(new Date().getFullYear())} value={education.passing_year} onChange={field(setEducation, education, 'passing_year')} required />}
-        <SelectField label="Score type" value={education.score_type} onChange={field(setEducation, education, 'score_type')} options={[["percentage", "Percentage"], ["cgpa", "CGPA"]]} required />
-        <Field label="Score" value={education.score_value} onChange={field(setEducation, education, 'score_value')} required />
-        {education.score_type === 'cgpa' && <SelectField label="Maximum score" value={education.score_max} onChange={field(setEducation, education, 'score_max')} options={[["4", "4.0"], ["10", "10.0"]]} required />}
-        <Field label="Specialization" value={education.specialization} onChange={field(setEducation, education, 'specialization')} />
-        <SelectField label="Certificate type" value={certificateDocType} onChange={setCertificateDocType} emptyLabel="Select certificate type…" options={certificateTypeOptions} />
-        <label className="onboarding-field"><span>Upload education certificate</span><input aria-label="Upload education certificate" className="onboarding-file-input" type="file" accept="application/pdf,image/jpeg,image/png" disabled={busy || submitted} onChange={(event) => {
-          const file = event.target.files?.[0];
-          event.currentTarget.value = '';
-          void upload('education_certificate', file, {}, (doc) => setEducation((current) => ({ ...current, certificate_document_id: String(doc.id) })));
-        }} /></label>
-        {certificateDocs.length > 0 && <SelectField label="Certificate document ID" value={education.certificate_document_id} onChange={field(setEducation, education, 'certificate_document_id')} emptyLabel="Select uploaded certificate" options={certificateDocs.map((doc) => [String(doc.id), `Document ${doc.id} (${doc.verification_status})`])} />}
-        <Field label="Marksheet document ID" value={education.marksheet_document_id} onChange={field(setEducation, education, 'marksheet_document_id')} />
-        <label className="onboarding-field"><span>Upload education marksheet</span><input aria-label="Upload education marksheet" className="onboarding-file-input" type="file" accept="application/pdf,image/jpeg,image/png" disabled={busy || submitted} onChange={(event) => {
-          const file = event.target.files?.[0];
-          event.currentTarget.value = '';
-          void upload('education_marksheet', file, {}, (doc) => setEducation((current) => ({ ...current, marksheet_document_id: String(doc.id) })));
-        }} /></label>
-        <button className="primary-button" disabled={busy || submitted}>{busy ? 'Saving…' : editingEducationId ? 'Update qualification' : 'Add qualification'}</button>
-        {editingEducationId && <button type="button" className="text-button" onClick={() => setEditingEducationId(null)}>Cancel edit</button>}
-      </form>
-    </Panel>;
+
+      const toggleEduOption = (key: string) => {
+        if (savedOptionKeys.has(key)) return;
+        setSelectedEduKeys((current) => (
+          current.includes(key) ? current.filter((item) => item !== key) : [...current, key]
+        ));
+      };
+
+      const renderDocStatus = (doc: DocumentItem | undefined, attachedId: string, emptyLabel: string, kindLabel: string) => {
+        if (doc) {
+          return <div className="edu-doc-status attached">
+            <span>{formatFriendlyDocumentLabel(doc, kindLabel)}</span>
+            <button type="button" className="text-button" disabled={busy} onClick={() => void perform(`${kindLabel} opened.`, async () => {
+              const blob = await openDocument(employeeId, doc.id);
+              const url = URL.createObjectURL(blob);
+              const link = document.createElement('a');
+              link.href = url; link.target = '_blank'; link.rel = 'noopener'; link.click();
+              window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+            }, false)}>View file</button>
+          </div>;
+        }
+        if (attachedId) {
+          return <div className="edu-doc-status attached"><span>{kindLabel} attached · Ready to save</span></div>;
+        }
+        return <div className="edu-doc-status"><span>{emptyLabel}</span></div>;
+      };
+
+      return <Panel title="Educational qualifications">
+        <div className="edu-stepper" aria-label="Education onboarding progress">
+          <button type="button" className={`edu-step-chip${educationStep === 'select' ? ' active' : ' done'}`} onClick={() => setEducationStep('select')}>
+            <span className="edu-step-num">1</span>
+            <span>Select qualifications</span>
+          </button>
+          <span className="edu-step-divider" aria-hidden="true" />
+          <button
+            type="button"
+            className={`edu-step-chip${educationStep === 'details' ? ' active' : ''}`}
+            disabled={eduSlots.length === 0}
+            onClick={() => setEducationStep('details')}
+          >
+            <span className="edu-step-num">2</span>
+            <span>Qualification details ({eduSlots.length})</span>
+          </button>
+        </div>
+
+        {educationStep === 'select' ? (
+          <div className="edu-picker-step">
+            <p className="onboarding-required-hint">
+              Select all qualifications you hold (you can pick multiple such as 10th, 12th, Diploma, Undergraduate, Postgraduate, PhD, or Professional Certifications).
+            </p>
+            <div className="edu-picker-grid">
+              {EDUCATION_QUALIFICATION_OPTIONS.map((option) => {
+                const isSaved = savedOptionKeys.has(option.key);
+                const isSelected = effectiveSelectedKeys.includes(option.key);
+                return <button
+                  key={option.key}
+                  type="button"
+                  aria-pressed={isSelected}
+                  className={`edu-picker-card${isSelected ? ' selected' : ''}${isSaved ? ' saved' : ''}`}
+                  onClick={() => toggleEduOption(option.key)}
+                >
+                  <div className="edu-picker-card-top">
+                    <span className="edu-picker-badge">{option.badge}</span>
+                    <span className={`edu-picker-check${isSelected ? ' checked' : ''}`} aria-hidden="true">
+                      {isSelected ? '✓' : '+'}
+                    </span>
+                  </div>
+                  <strong>{option.title}</strong>
+                  <span className="edu-picker-sub">{option.subtitle}</span>
+                  {isSaved && <span className="edu-picker-saved-note">Saved in profile</span>}
+                </button>;
+              })}
+            </div>
+            <div className="edu-picker-footer">
+              <div className="edu-picker-summary">
+                <strong>{effectiveSelectedKeys.length} qualification{effectiveSelectedKeys.length === 1 ? '' : 's'} selected</strong>
+                <span>
+                  {effectiveSelectedKeys.length > 0
+                    ? effectiveSelectedKeys
+                      .map((key) => EDUCATION_QUALIFICATION_OPTIONS.find((item) => item.key === key)?.title ?? key)
+                      .join(' · ')
+                    : 'Choose at least one qualification to continue.'}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="primary-button"
+                disabled={effectiveSelectedKeys.length === 0}
+                onClick={() => setEducationStep('details')}
+              >
+                Continue to qualification details →
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="edu-details-step">
+            <div className="edu-details-header">
+              <p className="onboarding-required-hint">
+                Complete each selected qualification card ({savedRecords.length} of {eduSlots.length} saved). Fields marked with <span className="required-star">*</span> are required.
+              </p>
+              <div className="onboarding-actions">
+                <button type="button" className="secondary-button" onClick={() => setEducationStep('select')}>
+                  ← Change selected qualifications
+                </button>
+                <button
+                  type="button"
+                  className="text-button"
+                  onClick={() => setExtraEduSlotIds((current) => [...current, `extra:${Date.now()}:${current.length}`])}
+                >
+                  + Add another qualification
+                </button>
+              </div>
+            </div>
+
+            {eduSlots.length === 0 ? (
+              <div className="onboarding-employer-card">
+                <p className="status">No qualifications selected yet. Select your qualifications in Step 1 to generate the forms.</p>
+                <button type="button" className="primary-button" onClick={() => setEducationStep('select')}>
+                  Choose qualifications
+                </button>
+              </div>
+            ) : (
+              <div className="onboarding-employer-list">
+                {eduSlots.map((slot, index) => {
+                  const existing = slot.existingRecord;
+                  const existingId = existing ? Number(existing.id) : null;
+                  const draft = educationDrafts[slot.slotKey]
+                    ?? (existing ? educationDraftFromRecord(existing) : educationDraftFromOption(slot.optionKey));
+                  const optionMeta = EDUCATION_QUALIFICATION_OPTIONS.find((item) => item.key === slot.optionKey);
+                  const idPrefix = `edu-${index + 1}`;
+                  const updateEduField = (key: keyof EducationDraft) => (value: string) => {
+                    setEducationDrafts((current) => {
+                      const base = current[slot.slotKey]
+                        ?? (existing ? educationDraftFromRecord(existing) : educationDraftFromOption(slot.optionKey));
+                      const next: EducationDraft = { ...base, [key]: value };
+                      if (key === 'qualification_status' && value !== 'completed') {
+                        next.passing_year = '';
+                      }
+                      if (key === 'score_type' && value !== 'cgpa') {
+                        next.score_max = '';
+                      }
+                      return { ...current, [slot.slotKey]: next };
+                    });
+                  };
+                  const attachedCert = draft.certificate_document_id
+                    ? documentOptions.find((doc) => doc.id === Number(draft.certificate_document_id))
+                    : undefined;
+                  const attachedMarksheet = draft.marksheet_document_id
+                    ? documentOptions.find((doc) => doc.id === Number(draft.marksheet_document_id))
+                    : undefined;
+                  const isCertification = slot.optionKey === 'professional_certification'
+                    || draft.qualification.trim().toLowerCase().startsWith('professional certification');
+                  const marksheetRequired = draft.qualification_status === 'completed' && !isCertification;
+                  const certRequired = draft.qualification_status === 'completed';
+
+                  return <article className="onboarding-employer-card" key={slot.slotKey}>
+                    <div className="onboarding-employer-head">
+                      <div>
+                        <strong>{optionMeta?.title ?? 'Qualification'}{eduSlots.length > 1 ? ` · ${index + 1} of ${eduSlots.length}` : ''}</strong>
+                        {existing && <span> · {String(existing.course || existing.qualification || '')}</span>}
+                      </div>
+                      <span className={`onboarding-slot-badge ${existing ? 'saved' : 'pending'}`}>
+                        {existing ? `Saved · ${formatEnumText(String(existing.verification_status ?? 'pending'))}` : 'Not saved yet'}
+                      </span>
+                    </div>
+
+                    <form className="onboarding-form" onSubmit={(event) => {
+                      event.preventDefault();
+                      const payload = buildEducationRecordPayload(draft, Boolean(existingId));
+                      void perform(
+                        `${draft.qualification || 'Education'} record saved.`,
+                        async () => {
+                          await saveJson(
+                            `/api/v1/onboarding/education-records${existingId ? `/${existingId}` : ''}`,
+                            existingId ? 'PATCH' : 'POST',
+                            payload,
+                          );
+                          setEducationDrafts((current) => {
+                            const next = { ...current };
+                            delete next[slot.slotKey];
+                            return next;
+                          });
+                          if (slot.slotKey.startsWith('extra:')) {
+                            setExtraEduSlotIds((current) => current.filter((item) => item !== slot.slotKey));
+                          }
+                        },
+                      );
+                    }}>
+                      <Field idPrefix={idPrefix} label="Qualification" value={draft.qualification} onChange={updateEduField('qualification')} required maxLength={160} placeholder="e.g. 10th, B.Tech, MBA, PhD" />
+                      <Field idPrefix={idPrefix} label="Course" value={draft.course} onChange={updateEduField('course')} required maxLength={160} placeholder="e.g. Computer Science, Commerce" />
+                      <Field idPrefix={idPrefix} label="Institution" value={draft.institution} onChange={updateEduField('institution')} required maxLength={190} placeholder="School, college, or institute name" />
+                      <Field idPrefix={idPrefix} label="Board / university" value={draft.board_or_university} onChange={updateEduField('board_or_university')} required maxLength={190} placeholder="e.g. CBSE, AKTU, Mumbai University" />
+                      <SelectField idPrefix={idPrefix} label="Qualification status" value={draft.qualification_status} onChange={updateEduField('qualification_status')} options={[["completed", "Completed"], ["pursuing", "Pursuing"], ["discontinued", "Discontinued"]]} required />
+                      {draft.qualification_status === 'completed' && (
+                        <Field idPrefix={idPrefix} label="Passing year" type="number" min="1900" max={String(new Date().getFullYear())} value={draft.passing_year} onChange={updateEduField('passing_year')} required />
+                      )}
+                      <SelectField idPrefix={idPrefix} label="Score type" value={draft.score_type} onChange={updateEduField('score_type')} options={[["percentage", "Percentage"], ["cgpa", "CGPA"]]} required />
+                      <Field idPrefix={idPrefix} label="Score" type="number" min="0" max={draft.score_type === 'cgpa' ? (draft.score_max || '10') : '100'} step="0.01" value={draft.score_value} onChange={updateEduField('score_value')} required />
+                      {draft.score_type === 'cgpa' && (
+                        <SelectField idPrefix={idPrefix} label="Maximum score" value={draft.score_max} onChange={updateEduField('score_max')} options={[["4", "4.0"], ["10", "10.0"]]} required />
+                      )}
+                      <Field idPrefix={idPrefix} label="Specialization" value={draft.specialization} onChange={updateEduField('specialization')} maxLength={160} placeholder="Optional specialization or major" />
+
+                      <div className="edu-docs-section">
+                        <div className="edu-doc-box">
+                          <div className="edu-doc-box-head">
+                            <strong>Certificate document{certRequired && <span className="required-star" aria-hidden="true"> *</span>}</strong>
+                            {renderDocStatus(attachedCert, draft.certificate_document_id, certRequired ? 'Required for completed qualification' : 'Optional while pursuing/discontinued', 'Certificate')}
+                          </div>
+                          <div className="onboarding-form">
+                            <SelectField idPrefix={idPrefix} label="Certificate type" value={draft.certificate_type} onChange={updateEduField('certificate_type')} emptyLabel="Select certificate type…" options={[...EDUCATION_CERTIFICATE_TYPE_OPTIONS]} />
+                            <label className="onboarding-field" htmlFor={`${idPrefix}-upload-cert`}>
+                              <span>Upload education certificate</span>
+                              <input
+                                id={`${idPrefix}-upload-cert`}
+                                aria-label={`Upload education certificate for ${draft.qualification || `qualification ${index + 1}`}`}
+                                className="onboarding-file-input"
+                                type="file"
+                                accept="application/pdf,image/jpeg,image/png"
+                                disabled={busy || submitted}
+                                onChange={(event) => {
+                                  const file = event.target.files?.[0];
+                                  event.currentTarget.value = '';
+                                  void upload('education_certificate', file, {}, (doc) => {
+                                    updateEduField('certificate_document_id')(String(doc.id));
+                                  });
+                                }}
+                              />
+                            </label>
+                            {certificateDocs.length > 0 && (
+                              <SelectField
+                                idPrefix={`${idPrefix}-reuse-cert`}
+                                label="Or use an uploaded certificate"
+                                value={draft.certificate_document_id}
+                                onChange={updateEduField('certificate_document_id')}
+                                emptyLabel="Select an uploaded certificate"
+                                options={certificateDocs.map((doc) => [String(doc.id), formatFriendlyDocumentLabel(doc, 'Certificate')])}
+                              />
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="edu-doc-box">
+                          <div className="edu-doc-box-head">
+                            <strong>Marksheet document{marksheetRequired && <span className="required-star" aria-hidden="true"> *</span>}</strong>
+                            {renderDocStatus(
+                              attachedMarksheet,
+                              draft.marksheet_document_id,
+                              isCertification ? 'Not required for Professional Certification' : marksheetRequired ? 'Required for completed qualification' : 'Optional',
+                              'Marksheet',
+                            )}
+                          </div>
+                          <div className="onboarding-form">
+                            <label className="onboarding-field" htmlFor={`${idPrefix}-upload-marksheet`}>
+                              <span>Upload education marksheet</span>
+                              <input
+                                id={`${idPrefix}-upload-marksheet`}
+                                aria-label={`Upload education marksheet for ${draft.qualification || `qualification ${index + 1}`}`}
+                                className="onboarding-file-input"
+                                type="file"
+                                accept="application/pdf,image/jpeg,image/png"
+                                disabled={busy || submitted}
+                                onChange={(event) => {
+                                  const file = event.target.files?.[0];
+                                  event.currentTarget.value = '';
+                                  void upload('education_marksheet', file, {}, (doc) => {
+                                    updateEduField('marksheet_document_id')(String(doc.id));
+                                  });
+                                }}
+                              />
+                            </label>
+                            {marksheetDocs.length > 0 && (
+                              <SelectField
+                                idPrefix={`${idPrefix}-reuse-marksheet`}
+                                label="Or use an uploaded marksheet"
+                                value={draft.marksheet_document_id}
+                                onChange={updateEduField('marksheet_document_id')}
+                                emptyLabel="Select an uploaded marksheet"
+                                options={marksheetDocs.map((doc) => [String(doc.id), formatFriendlyDocumentLabel(doc, 'Marksheet')])}
+                              />
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="onboarding-actions">
+                        <button className="primary-button" disabled={busy || submitted}>
+                          {busy ? 'Saving…' : existingId ? 'Update qualification' : 'Save qualification'}
+                        </button>
+                        {existingId && (
+                          <button
+                            type="button"
+                            className="secondary-button"
+                            disabled={busy}
+                            onClick={() => void perform('Education evidence validation refreshed.', () => saveJson(`/api/v1/onboarding/education-records/${existingId}/validate`, 'POST', {}))}
+                          >
+                            Validate evidence
+                          </button>
+                        )}
+                        {!existingId && slot.canRemoveDraft && (
+                          <button
+                            type="button"
+                            className="text-button"
+                            onClick={() => {
+                              setSelectedEduKeys((current) => current.filter((item) => item !== slot.optionKey));
+                              setExtraEduSlotIds((current) => current.filter((item) => item !== slot.slotKey));
+                              setEducationDrafts((current) => {
+                                const next = { ...current };
+                                delete next[slot.slotKey];
+                                return next;
+                              });
+                            }}
+                          >
+                            Remove form
+                          </button>
+                        )}
+                      </div>
+                    </form>
+                  </article>;
+                })}
+              </div>
+            )}
+          </div>
+        )}
+      </Panel>;
     }
 
     if (section === 6) {
