@@ -109,7 +109,6 @@ export function OrientationVideoPlayer({
   const [attentionPrompt, setAttentionPrompt] = useState(false);
   const mutedElapsedRef = useRef(0);
   const lastInteractionRef = useRef(0);
-  const hiddenTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     lastInteractionRef.current = Date.now();
@@ -164,7 +163,7 @@ export function OrientationVideoPlayer({
       media_position: Math.floor(el.currentTime || 0),
       playback_rate: rate,
       state: overrideState ?? (stalled ? 'buffering' : el.paused ? 'paused' : 'playing'),
-      visible: document.visibilityState === 'visible',
+      visible: document.visibilityState === 'visible' && document.hasFocus(),
       muted: el.muted,
       captions_only: captionsOnly,
       fullscreen: Boolean(document.fullscreenElement),
@@ -264,31 +263,27 @@ export function OrientationVideoPlayer({
       navigator.sendBeacon('/api/v1/onboarding/orientation/heartbeat', new Blob([JSON.stringify(payload)], { type: 'application/json' }));
     };
 
+    const pauseOnFocusLoss = () => {
+      const el = videoRef.current;
+      if (!el || el.paused) return;
+      el.pause();
+      setStatusNotice('Playback paused because you switched tabs or apps. Resume the video to continue.');
+      void sendHeartbeat('paused');
+    };
     const onVisibility = () => {
-      if (document.visibilityState === 'hidden') {
-        hiddenTimerRef.current = window.setTimeout(() => {
-          const el = videoRef.current;
-          if (el && !el.paused) {
-            el.pause();
-            setStatusNotice('Playback paused because the tab was hidden for over 10 seconds.');
-            void sendHeartbeat('paused');
-          }
-        }, 10_000);
-      } else if (hiddenTimerRef.current !== null) {
-        window.clearTimeout(hiddenTimerRef.current);
-        hiddenTimerRef.current = null;
-      }
+      if (document.visibilityState === 'hidden') pauseOnFocusLoss();
     };
 
     const onFsChange = () => setFullscreen(Boolean(document.fullscreenElement));
     window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('blur', pauseOnFocusLoss);
     document.addEventListener('visibilitychange', onVisibility);
     document.addEventListener('fullscreenchange', onFsChange);
     return () => {
       window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('blur', pauseOnFocusLoss);
       document.removeEventListener('visibilitychange', onVisibility);
       document.removeEventListener('fullscreenchange', onFsChange);
-      if (hiddenTimerRef.current !== null) window.clearTimeout(hiddenTimerRef.current);
     };
   }, [sessionId, captionsOnly, sendHeartbeat]);
 
