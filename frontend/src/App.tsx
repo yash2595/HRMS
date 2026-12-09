@@ -734,14 +734,20 @@ export function App() {
       : await onboardingStatus();
     queryClient.setQueryData(['onboarding'], onboarding);
     if (['not_required', 'approved'].includes(onboarding.stage)) {
-      setDesktopHandoff(response.desktop_companion ?? null);
-      if (!response.desktop_companion) {
-        void issueDesktopHandoff(getLastDesktopDeviceId())
+      const loginHandoff = response.desktop_companion ?? null;
+      const rememberedDeviceId = getLastDesktopDeviceId();
+      const rememberedDeviceIsAvailable = loginHandoff?.status === 'device_selection_required'
+        && loginHandoff.devices?.some((device) => device.id === rememberedDeviceId);
+      setDesktopHandoff(rememberedDeviceIsAvailable ? { status: 'checking' } : loginHandoff);
+      if (!loginHandoff || rememberedDeviceIsAvailable) {
+        void issueDesktopHandoff(rememberedDeviceId)
           .then((handoff) => {
             if (queryClient.getQueryData<CurrentUser>(['me'])?.id === authenticatedUser.id) setDesktopHandoff(handoff);
           })
           .catch(() => {
-            if (queryClient.getQueryData<CurrentUser>(['me'])?.id === authenticatedUser.id) setDesktopHandoff({ status: 'unavailable' });
+            if (queryClient.getQueryData<CurrentUser>(['me'])?.id === authenticatedUser.id) {
+              setDesktopHandoff(loginHandoff ?? { status: 'unavailable' });
+            }
           });
       }
     } else {

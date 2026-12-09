@@ -5,7 +5,7 @@ const { app, BrowserWindow, ipcMain, Menu, nativeImage, powerMonitor, safeStorag
 const { autoUpdater } = require('electron-updater');
 const { ActivityEngine } = require('./activity-engine.cjs');
 const { ActivityStore } = require('./activity-store.cjs');
-const { classifyInactivity } = require('./activity-classifier.cjs');
+const { DEFAULT_IDLE_THRESHOLD_SECONDS, classifyInactivity } = require('./activity-classifier.cjs');
 const { CredentialStore } = require('./credential-store.cjs');
 const { DesktopApiClient } = require('./desktop-api-client.cjs');
 const { DEVICE_UUID, loadOrCreateDeviceUuid, saveDeviceUuid } = require('./device-identity.cjs');
@@ -54,7 +54,7 @@ let heartbeatRetryCapMs = INITIAL_HEARTBEAT_RETRY_MS;
 let collectionPaused = false;
 let networkState = 'offline';
 let lastMessage = '';
-let idleThresholdSeconds = 120;
+const idleThresholdSeconds = DEFAULT_IDLE_THRESHOLD_SECONDS;
 let sampleIntervalSeconds = 2;
 let configuredApiBaseUrl = '';
 let lastIdleSeconds = 0;
@@ -722,11 +722,9 @@ function registerIpc() {
   });
   ipcMain.handle('desktop:set-settings', (event, settings) => {
     if (!isTrustedRenderer(event)) throw new Error('Untrusted renderer.');
-    const threshold = Number(settings?.idleThresholdSeconds);
     const sampleInterval = Number(settings?.sampleIntervalSeconds);
-    if (!Number.isInteger(threshold) || threshold < 15 || threshold > 7200
-      || !Number.isInteger(sampleInterval) || sampleInterval < 2 || sampleInterval > 60) {
-      throw new Error('Choose an idle threshold from 15 to 7200 seconds and a sample interval from 2 to 60 seconds.');
+    if (!Number.isInteger(sampleInterval) || sampleInterval < 2 || sampleInterval > 60) {
+      throw new Error('Choose a sampling interval from 2 to 60 seconds.');
     }
     if (!app.isPackaged && typeof settings?.apiBaseUrl === 'string' && settings.apiBaseUrl.trim()) {
       const nextUrl = settings.apiBaseUrl.trim();
@@ -736,7 +734,6 @@ function registerIpc() {
         apiClient = undefined;
       }
     }
-    idleThresholdSeconds = threshold;
     sampleIntervalSeconds = sampleInterval;
     fs.writeFileSync(settingsPath, JSON.stringify({
       idleThresholdSeconds,
@@ -766,7 +763,6 @@ if (protocolRegistration.primary) {
     settingsPath = path.join(userData, 'desktop-settings.json');
     try {
       const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
-      if (Number.isInteger(settings.idleThresholdSeconds) && settings.idleThresholdSeconds >= 15 && settings.idleThresholdSeconds <= 7200) idleThresholdSeconds = settings.idleThresholdSeconds;
       if (Number.isInteger(settings.sampleIntervalSeconds) && settings.sampleIntervalSeconds >= 2 && settings.sampleIntervalSeconds <= 60) sampleIntervalSeconds = settings.sampleIntervalSeconds;
       if (typeof settings.apiBaseUrl === 'string' && settings.apiBaseUrl.trim()) configuredApiBaseUrl = settings.apiBaseUrl.trim();
     } catch {}

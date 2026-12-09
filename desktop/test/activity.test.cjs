@@ -6,7 +6,7 @@ const { DatabaseSync } = require('node:sqlite');
 const test = require('node:test');
 const { ActivityEngine } = require('../src/activity-engine.cjs');
 const { ActivityStore } = require('../src/activity-store.cjs');
-const { classifyInactivity } = require('../src/activity-classifier.cjs');
+const { DEFAULT_IDLE_THRESHOLD_SECONDS, classifyInactivity } = require('../src/activity-classifier.cjs');
 
 function fixture() {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'eev-work-mode-'));
@@ -55,6 +55,9 @@ function authorize(engine, sessionId, workMode = 'SYSTEM_WORK', connected = true
 }
 
 test('idle threshold separates active, idle, locked, suspended and unknown telemetry', () => {
+  assert.equal(DEFAULT_IDLE_THRESHOLD_SECONDS, 300);
+  assert.equal(classifyInactivity(299), 'active');
+  assert.equal(classifyInactivity(300), 'idle');
   assert.equal(classifyInactivity(299, 300), 'active');
   assert.equal(classifyInactivity(300, 300), 'idle');
   assert.equal(classifyInactivity(0, 300, { screenLocked: true }), 'unknown');
