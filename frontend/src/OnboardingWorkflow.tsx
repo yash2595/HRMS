@@ -810,8 +810,8 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
         {snapshot.emergencyContacts.data.map((item, index) => <div className="onboarding-record" key={String(item.id ?? index)}><strong>{String(item.contact_name ?? 'Contact')}</strong><span>{String(item.relationship ?? '')} · {String(item.phone_number ?? '')}</span></div>)}
         <Field label="Contact name" value={contact.contact_name} onChange={field(setContact, contact, 'contact_name')} required />
         <Field label="Relationship" value={contact.relationship} onChange={field(setContact, contact, 'relationship')} required />
-        <Field label="Phone number" value={contact.phone_number} onChange={field(setContact, contact, 'phone_number')} required />
-        <Field label="Alternate phone" value={contact.alternate_phone_number} onChange={field(setContact, contact, 'alternate_phone_number')} />
+        <Field label="Phone number" type="tel" maxLength={10} pattern="[0-9]{10}" placeholder="10-digit phone number" value={contact.phone_number} onChange={(value) => setContact({ ...contact, phone_number: value.replace(/\D/g, '').slice(0, 10) })} required />
+        <Field label="Alternate phone" type="tel" maxLength={10} pattern="[0-9]{10}" placeholder="Optional 10-digit phone" value={contact.alternate_phone_number} onChange={(value) => setContact({ ...contact, alternate_phone_number: value.replace(/\D/g, '').slice(0, 10) })} />
         <SelectField label="Primary contact" value={contact.is_primary} onChange={field(setContact, contact, 'is_primary')} required options={[["true", "Yes"], ["false", "No"]]} />
         <button className="primary-button" disabled={busy || submitted}>Save emergency contact</button>
       </form>
