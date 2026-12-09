@@ -175,6 +175,7 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
   });
   const [extraEduSlotIds, setExtraEduSlotIds] = useState<string[]>([]);
   const [educationDrafts, setEducationDrafts] = useState<Record<string, EducationDraft>>({});
+  const [savingSlotKey, setSavingSlotKey] = useState<string | null>(null);
   const [employerDrafts, setEmployerDrafts] = useState<Record<string, EmployerDraft>>({});
   const [employerSalaryMonth, setEmployerSalaryMonth] = useState<Record<number, string>>({});
   const [employerOtherDocType, setEmployerOtherDocType] = useState<Record<number, string>>({});
@@ -973,21 +974,26 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
                     <form className="onboarding-form" onSubmit={(event) => {
                       event.preventDefault();
                       const payload = buildEducationRecordPayload(draft, Boolean(existingId));
+                      setSavingSlotKey(`edu:${slot.slotKey}`);
                       void perform(
                         `${draft.qualification || 'Education'} record saved.`,
                         async () => {
-                          await saveJson(
-                            `/api/v1/onboarding/education-records${existingId ? `/${existingId}` : ''}`,
-                            existingId ? 'PATCH' : 'POST',
-                            payload,
-                          );
-                          setEducationDrafts((current) => {
-                            const next = { ...current };
-                            delete next[slot.slotKey];
-                            return next;
-                          });
-                          if (slot.slotKey.startsWith('extra:')) {
-                            setExtraEduSlotIds((current) => current.filter((item) => item !== slot.slotKey));
+                          try {
+                            await saveJson(
+                              `/api/v1/onboarding/education-records${existingId ? `/${existingId}` : ''}`,
+                              existingId ? 'PATCH' : 'POST',
+                              payload,
+                            );
+                            setEducationDrafts((current) => {
+                              const next = { ...current };
+                              delete next[slot.slotKey];
+                              return next;
+                            });
+                            if (slot.slotKey.startsWith('extra:')) {
+                              setExtraEduSlotIds((current) => current.filter((item) => item !== slot.slotKey));
+                            }
+                          } finally {
+                            setSavingSlotKey((current) => (current === `edu:${slot.slotKey}` ? null : current));
                           }
                         },
                       );
@@ -1098,7 +1104,7 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
 
                       <div className="onboarding-actions">
                         <button className="primary-button" disabled={busy || submitted}>
-                          {busy ? 'Saving…' : existingId ? 'Update qualification' : 'Save qualification'}
+                          {busy && savingSlotKey === `edu:${slot.slotKey}` ? 'Saving…' : existingId ? 'Update qualification' : 'Save qualification'}
                         </button>
                         {existingId && (
                           <button
@@ -1279,9 +1285,16 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
                   setError(computedDuration.error);
                   return;
                 }
+                setSavingSlotKey(`emp:${slotKey}`);
                 void perform(
                   `Previous organisation ${index + 1} saved.`,
-                  () => saveOrganisationSlot(slotKey, existingId, draft),
+                  async () => {
+                    try {
+                      await saveOrganisationSlot(slotKey, existingId, draft);
+                    } finally {
+                      setSavingSlotKey((current) => (current === `emp:${slotKey}` ? null : current));
+                    }
+                  },
                 );
               }}>
                 <Field idPrefix={idPrefix} label="Company name" value={draft.company_name} onChange={updateDraftField('company_name')} required maxLength={255} />
@@ -1304,7 +1317,7 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
                 <Field idPrefix={idPrefix} label="Last drawn monthly CTC (INR)" type="number" min="0" step="0.01" value={draft.last_drawn_monthly_ctc} onChange={updateDraftField('last_drawn_monthly_ctc')} required />
                 <Field idPrefix={idPrefix} label="Last drawn in-hand salary (INR)" type="number" min="0" step="0.01" value={draft.last_drawn_in_hand_salary} onChange={updateDraftField('last_drawn_in_hand_salary')} required />
                 <div className="onboarding-actions">
-                  <button className="primary-button" disabled={busy || submitted}>{busy ? 'Saving…' : existing ? `Update organisation ${index + 1}` : `Save organisation ${index + 1}`}</button>
+                  <button className="primary-button" disabled={busy || submitted}>{busy && savingSlotKey === `emp:${slotKey}` ? 'Saving…' : existing ? `Update organisation ${index + 1}` : `Save organisation ${index + 1}`}</button>
                   {existingId && <button type="button" className="text-button" disabled={busy || submitted} onClick={() => void perform(`Organisation ${index + 1} removed.`, async () => {
                     await saveJson(`/api/v1/onboarding/employment-history/${existingId}`, 'DELETE');
                     setEmployerDrafts((current) => {
