@@ -10,8 +10,8 @@ function resolveDesktopHeaderLabel(connected: boolean, state: DesktopReadinessSt
   return 'Disconnected';
 }
 
-function isClockInDisabled(activityMode: 'SYSTEM_WORK' | 'NON_SYSTEM_WORK', desktopReady: boolean): boolean {
-  return activityMode === 'SYSTEM_WORK' && !desktopReady;
+function isClockInDisabled(desktopReady: boolean): boolean {
+  return !desktopReady;
 }
 
 describe('Desktop Sync UI State & Clock-in Guard', () => {
@@ -22,10 +22,8 @@ describe('Desktop Sync UI State & Clock-in Guard', () => {
     expect(resolveDesktopHeaderLabel(false, 'not_registered')).toBe('Not Registered');
   });
 
-  it('disables Clock in for SYSTEM_WORK when desktop is not ready and enables it when connected or NON_SYSTEM_WORK', () => {
-    expect(isClockInDisabled('SYSTEM_WORK', false)).toBe(true);
-    expect(isClockInDisabled('SYSTEM_WORK', true)).toBe(false);
-    expect(isClockInDisabled('NON_SYSTEM_WORK', false)).toBe(false);
-    expect(isClockInDisabled('NON_SYSTEM_WORK', true)).toBe(false);
+  it('requires a ready desktop before clock-in for either work mode', () => {
+    expect(isClockInDisabled(false)).toBe(true);
+    expect(isClockInDisabled(true)).toBe(false);
   });
 });

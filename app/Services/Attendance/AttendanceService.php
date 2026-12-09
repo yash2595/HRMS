@@ -43,9 +43,11 @@ class AttendanceService
             throw ValidationException::withMessages(['office_id' => 'An office is required only for office work sessions.']);
         }
         $activityMode = (string) ($data['activity_mode'] ?? 'NON_SYSTEM_WORK');
-        if ($activityMode === 'SYSTEM_WORK') {
-            app(DesktopSessionHandoffService::class)->assertDesktopReadyForSystemWork($actor, $request, 'attendance_check_in');
-        }
+        app(DesktopSessionHandoffService::class)->assertDesktopReadyForAttendance(
+            $actor,
+            $request,
+            'attendance_check_in:'.$activityMode,
+        );
 
         return DB::transaction(function () use ($actor, $request, $data, $workMode, $officeId): AttendanceSession {
             $employee = $this->lockedActiveEmployee($actor);

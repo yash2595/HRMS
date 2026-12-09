@@ -100,7 +100,7 @@ class DesktopSessionHandoffService
                 'connected' => false,
                 'state' => 'not_registered',
                 'code' => 'DESKTOP_NOT_CONNECTED',
-                'message' => 'Connect EEV Workforce Desktop to clock in for System Work, or choose Non-System Work.',
+                'message' => 'EEV Workforce Desktop is required to clock in. Install and pair the desktop companion, then open it and connect this browser session.',
                 'last_heartbeat_at_utc' => null,
                 'max_age_seconds' => $maxAge,
             ];
@@ -117,7 +117,7 @@ class DesktopSessionHandoffService
                 'connected' => false,
                 'state' => 'stale',
                 'code' => 'DESKTOP_HEARTBEAT_STALE',
-                'message' => 'EEV Workforce Desktop heartbeat is stale or missing. Open the desktop companion or choose Non-System Work.',
+                'message' => 'EEV Workforce Desktop is required to clock in. Open the desktop companion and wait for a fresh heartbeat.',
                 'last_heartbeat_at_utc' => $latestHeartbeatIso,
                 'max_age_seconds' => $maxAge,
             ];
@@ -134,7 +134,7 @@ class DesktopSessionHandoffService
                 'connected' => false,
                 'state' => 'expired_link',
                 'code' => 'DESKTOP_SESSION_EXPIRED',
-                'message' => 'Desktop session link expired or is not linked to this browser. Click Check desktop availability to link it, or choose Non-System Work.',
+                'message' => 'EEV Workforce Desktop is required to clock in. Reconnect the desktop companion to this browser session, then retry.',
                 'last_heartbeat_at_utc' => $latestHeartbeatIso,
                 'max_age_seconds' => $maxAge,
             ];
@@ -153,10 +153,21 @@ class DesktopSessionHandoffService
     /** @return array{connected: bool, state: string, code: ?string, message: string, last_heartbeat_at_utc: ?string, max_age_seconds: int} */
     public function assertDesktopReadyForSystemWork(User $actor, Request $request, string $context = 'system_work'): array
     {
+        return $this->assertDesktopReady($actor, $request, $context, 'attendance.system_work.blocked');
+    }
+
+    public function assertDesktopReadyForAttendance(User $actor, Request $request, string $context = 'attendance_check_in'): array
+    {
+        return $this->assertDesktopReady($actor, $request, $context, 'attendance.desktop_required.blocked');
+    }
+
+    /** @return array{connected: bool, state: string, code: ?string, message: string, last_heartbeat_at_utc: ?string, max_age_seconds: int} */
+    private function assertDesktopReady(User $actor, Request $request, string $context, string $auditAction): array
+    {
         $status = $this->desktopReadinessStatus($actor, $request);
         if (! $status['connected']) {
             if (Schema::hasTable('audit_logs')) {
-                $this->audit->record($actor, 'attendance.system_work.blocked', 'attendance_session', null, null, [
+                $this->audit->record($actor, $auditAction, 'attendance_session', null, null, [
                     'context' => $context,
                     'error_code' => $status['code'],
                     'desktop_state' => $status['state'],
