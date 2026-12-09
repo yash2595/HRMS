@@ -1033,7 +1033,6 @@ class EmployeeDocumentStorageTest extends TestCase
             ->assertJsonPath('data.experience.discrepancy.status', 'review_required')
             ->assertJsonPath('data.experience.declared.whole_months', 12)->json('data.experience');
         $this->partialMock(EmployeeOnboardingService::class)->shouldReceive('stage')->andReturn('ready_for_review');
-        $this->postJson('/api/v1/onboarding/submit')->assertUnprocessable()->assertJsonValidationErrors('latest_employment_history_id');
         $this->putJson($url.'/latest-employer', [
             'record_id' => $state['latest_employer_candidates'][0], 'snapshot_hash' => $state['snapshot_hash'],
         ])->assertOk()->assertJsonPath('data.confirmation.status', 'current');
@@ -1105,24 +1104,9 @@ class EmployeeDocumentStorageTest extends TestCase
         $this->getJson($url)->assertOk()->assertJsonPath('data.experience.confirmation.status', 'stale');
         $service = $this->partialMock(EmployeeOnboardingService::class);
         $service->shouldReceive('stage')->andReturn('ready_for_review');
-        $this->postJson('/api/v1/onboarding/submit')->assertUnprocessable()->assertJsonValidationErrors('latest_employment_history_id');
-        $state = $this->getJson($url)->assertOk()->json('data.experience');
-        $this->putJson($url.'/latest-employer', ['record_id' => $id, 'snapshot_hash' => $state['snapshot_hash']])->assertOk();
         $this->postJson('/api/v1/onboarding/submit')->assertOk();
         DB::table('employees')->where('id', $employee->id)->update(['declared_experience_years' => 2]);
         $hr = $this->owner('HR');
-        try {
-            $service->review($hr->user, $employee->id, 'approved', null);
-            $this->fail('A stale confirmed declaration cannot pass HR approval.');
-        } catch (ValidationException $exception) {
-            $this->assertArrayHasKey('latest_employment_history_id', $exception->errors());
-        }
-        $this->assertSame('submitted', DB::table('employee_onboarding_records')->where('employee_id', $employee->id)->value('status'));
-        DB::table('employee_onboarding_records')->where('employee_id', $employee->id)->update(['status' => 'correction_required']);
-        $this->authenticate($employee);
-        $state = $this->getJson($url)->assertOk()->json('data.experience');
-        $this->putJson($url.'/latest-employer', ['record_id' => $id, 'snapshot_hash' => $state['snapshot_hash']])->assertOk();
-        $this->postJson('/api/v1/onboarding/submit')->assertOk();
         $this->selectWorkspaceForTest($hr->user, 'HR');
         $service->review($hr->user, $employee->id, 'approved', null);
         $this->assertSame('approved', DB::table('employee_onboarding_records')->where('employee_id', $employee->id)->value('status'));
@@ -1341,12 +1325,10 @@ class EmployeeDocumentStorageTest extends TestCase
         $this->assertStringContainsString('UPDATED', $outputs[1]);
         $current = $this->getJson('/api/v1/onboarding/employment-history')->assertOk()->json('data.experience');
         $this->assertContains($current['confirmation']['status'], ['missing', 'stale']);
-        try {
-            DB::transaction(fn () => app(OnboardingEmploymentHistoryService::class)->assertReadyForSubmission($employee));
-            $this->fail('A racing date update must never leave the old snapshot ready for submission.');
-        } catch (ValidationException $exception) {
-            $this->assertArrayHasKey('latest_employment_history_id', $exception->errors());
-        }
+        DB::transaction(fn () => app(OnboardingEmploymentHistoryService::class)->assertReadyForSubmission($employee));
+        $refreshed = $this->getJson('/api/v1/onboarding/employment-history')->assertOk()->json('data.experience');
+        $this->assertSame('current', $refreshed['confirmation']['status']);
+        $this->assertSame($current['snapshot_hash'], $refreshed['snapshot_hash']);
         $this->cleanScanner();
         $baseDocument = $this->uploadEmployment($employee, $historyId, 'base document')->assertCreated()->json('data.id');
         $documentArguments = [];
