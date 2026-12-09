@@ -2207,6 +2207,34 @@ textarea:focus-visible {
   gap: 14px;
 }
 
+.invitation-scroll-box {
+  display: grid;
+  gap: 14px;
+  max-height: 430px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding-right: 4px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(150, 225, 225, .28) transparent;
+}
+
+.invitation-scroll-box::-webkit-scrollbar {
+  width: 6px;
+}
+
+.invitation-scroll-box::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.invitation-scroll-box::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgba(150, 225, 225, .28);
+}
+
+.invitation-scroll-box::-webkit-scrollbar-thumb:hover {
+  background: rgba(150, 225, 225, .45);
+}
+
 .invitation-list-heading {
   display: flex;
   align-items: flex-start;

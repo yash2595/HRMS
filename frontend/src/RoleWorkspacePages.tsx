@@ -1794,11 +1794,20 @@ export function EmployeeProvisioning({ workspace = 'HR' }: { workspace?: 'HR' | 
   });
   const emptyForm = { full_name: '', official_email: '', mobile_number: '', department_id: '', designation_id: '', office_id: '', reporting_manager_employee_id: '', team_id: '', joining_date: '', pre_onboarding_date: '', employment_type: '', role: 'Employee' };
   const [form, setForm] = useState(emptyForm);
-  const [pendingRecovery, setPendingRecovery] = useState<{ invitationId: number; employeeId: number; email: string } | null>(null);
   const [activationCodes, setActivationCodes] = useState<Record<string, string>>({});
   const [invitationNotice, setInvitationNotice] = useState('');
   const [invitationError, setInvitationError] = useState('');
   const submissionLock = useRef(false);
+  const cachePendingInvitation = (entry: Row, replaceId?: number) => {
+    client.setQueryData<PagePayload>(['employee-invitations', 'pending'], (current) => {
+      const existing = rows(current?.data);
+      const filtered = existing.filter((item) => {
+        const itemId = Number(item.id ?? 0);
+        return itemId !== Number(entry.id ?? 0) && (replaceId === undefined || itemId !== replaceId);
+      });
+      return { ...(current ?? {}), data: [entry, ...filtered] };
+    });
+  };
   const refreshProvisioning = () => Promise.all([
     client.invalidateQueries({ queryKey: ['role-dashboard'] }),
     client.invalidateQueries({ queryKey: ['employee-invitations'] }),
@@ -1809,12 +1818,20 @@ export function EmployeeProvisioning({ workspace = 'HR' }: { workspace?: 'HR' | 
     onSuccess: (response) => {
       const created = response?.data && typeof response.data === 'object' ? response.data as Row : null;
       const empNumber = typeof created?.employee_number === 'string' ? created.employee_number : '';
-      const empEmail = typeof created?.official_email === 'string' ? created.official_email : '';
+      const empEmail = typeof created?.official_email === 'string' ? created.official_email : form.official_email.trim();
       const invitationId = Number(created?.invitation_id ?? 0);
       const activationCode = typeof created?.activation_code === 'string' ? created.activation_code : '';
-      if (invitationId && activationCode) setActivationCodes((current) => ({ ...current, [String(invitationId)]: activationCode }));
+      if (invitationId) {
+        if (activationCode) setActivationCodes((current) => ({ ...current, [String(invitationId)]: activationCode }));
+        cachePendingInvitation({
+          id: invitationId,
+          employee_name: form.full_name.trim() || 'Employee',
+          employee_number: empNumber || null,
+          recipient_email: empEmail,
+          expires_at: created?.expires_at ?? null,
+        });
+      }
       setForm(emptyForm);
-      setPendingRecovery(null);
       setInvitationError('');
       setInvitationNotice(activationCode
         ? activationCodeSuccessNotice(empEmail, 'below')
@@ -1828,11 +1845,14 @@ export function EmployeeProvisioning({ workspace = 'HR' }: { workspace?: 'HR' | 
         const invitationId = Number(error.data.invitation_id);
         const activationCode = typeof error.data.activation_code === 'string' ? error.data.activation_code : '';
         const email = form.official_email.trim();
+        const empNumber = typeof error.data.employee_number === 'string' ? error.data.employee_number : null;
         if (invitationId && activationCode) setActivationCodes((current) => ({ ...current, [String(invitationId)]: activationCode }));
-        setPendingRecovery({
-          invitationId,
-          employeeId: Number(error.data.employee_id ?? 0),
-          email,
+        cachePendingInvitation({
+          id: invitationId,
+          employee_name: form.full_name.trim() || 'Employee',
+          employee_number: empNumber,
+          recipient_email: email,
+          expires_at: null,
         });
         setInvitationError('');
         if (activationCode) {
@@ -1845,7 +1865,6 @@ export function EmployeeProvisioning({ workspace = 'HR' }: { workspace?: 'HR' | 
         void refreshProvisioning();
       } else {
         setInvitationNotice('');
-        setPendingRecovery(null);
       }
     },
   });
@@ -1861,7 +1880,13 @@ export function EmployeeProvisioning({ workspace = 'HR' }: { workspace?: 'HR' | 
         if (nextInvitationId && activationCode) next[String(nextInvitationId)] = activationCode;
         return next;
       });
-      setPendingRecovery(null);
+      client.setQueryData<PagePayload>(['employee-invitations', 'pending'], (current) => ({
+        ...(current ?? {}),
+        data: rows(current?.data).map((item) => Number(item.id ?? 0) === oldInvitationId
+          ? { ...item, id: nextInvitationId, expires_at: issued?.expires_at ?? item.expires_at ?? null }
+          : item),
+      }));
+      save.reset();
       setInvitationError('');
       setInvitationNotice('Invitation reissued. The new activation code is shown in its pending row; the previous code no longer works.');
       void refreshProvisioning();
@@ -1876,9 +1901,10 @@ export function EmployeeProvisioning({ workspace = 'HR' }: { workspace?: 'HR' | 
           if (nextId && activationCode) next[String(nextId)] = activationCode;
           return next;
         });
-        setPendingRecovery((current) => current && current.invitationId === oldInvitationId
-          ? { ...current, invitationId: nextId }
-          : { invitationId: nextId, employeeId: Number(error.data?.employee_id ?? 0), email: current?.email ?? '' });
+        client.setQueryData<PagePayload>(['employee-invitations', 'pending'], (current) => ({
+          ...(current ?? {}),
+          data: rows(current?.data).map((item) => Number(item.id ?? 0) === oldInvitationId ? { ...item, id: nextId } : item),
+        }));
         void client.invalidateQueries({ queryKey: ['employee-invitations'] });
         if (activationCode) {
           save.reset();
@@ -1899,7 +1925,10 @@ export function EmployeeProvisioning({ workspace = 'HR' }: { workspace?: 'HR' | 
         delete next[String(invitationId)];
         return next;
       });
-      setPendingRecovery((current) => (current?.invitationId === invitationId ? null : current));
+      client.setQueryData<PagePayload>(['employee-invitations', 'pending'], (current) => ({
+        ...(current ?? {}),
+        data: rows(current?.data).filter((item) => Number(item.id ?? 0) !== invitationId),
+      }));
       save.reset();
       setInvitationError('');
       setInvitationNotice('Pending invitation cancelled.');
@@ -1911,7 +1940,6 @@ export function EmployeeProvisioning({ workspace = 'HR' }: { workspace?: 'HR' | 
     },
   });
   const pendingInvitations = rows(invitations.data?.data);
-  const pendingRecoveryCode = pendingRecovery ? activationCodes[String(pendingRecovery.invitationId)] : undefined;
   const lists = sources.map((query) => rows(query.data?.data));
   const departmentId = form.department_id;
   const matchingDesignations = provisioningDesignations(lists[1], departmentId);
@@ -1922,7 +1950,7 @@ export function EmployeeProvisioning({ workspace = 'HR' }: { workspace?: 'HR' | 
     {sources.some((query) => query.isError) && <div className="role-action-row"><p role="alert" className="status error">Required organization or reporting data could not be loaded; employee creation is unavailable.</p><button type="button" className="secondary-button" onClick={() => { sources.forEach((query) => { if (query.isError) void query.refetch(); }); }}>Retry</button></div>}
     {workspace === 'Admin' && form.department_id && matchingDesignations.length === 0 && <details className="provision-catalog-help" open><summary>Add the missing staff designation here</summary><p>The review database contains only the bootstrap administrator title in this department. Create the correct department and job title below; your employee form stays filled.</p>
       <OrganizationStaffCatalog preferredDepartmentId={form.department_id} onDepartmentCreated={(id) => setForm((current) => ({ ...current, department_id: id, designation_id: '' }))} onDesignationCreated={(id) => setForm((current) => ({ ...current, designation_id: id }))} /></details>}
-    <form className="role-form role-provision-form" onSubmit={(event) => { event.preventDefault(); if (submissionLock.current || save.isPending) return; setPendingRecovery(null); setInvitationNotice(''); setInvitationError(''); submissionLock.current = true; save.mutate(undefined, { onSettled: () => { submissionLock.current = false; } }); }}>
+    <form className="role-form role-provision-form" onSubmit={(event) => { event.preventDefault(); if (submissionLock.current || save.isPending) return; setInvitationNotice(''); setInvitationError(''); submissionLock.current = true; save.mutate(undefined, { onSettled: () => { submissionLock.current = false; } }); }}>
       {workspace === 'Admin' && <label>Account workspace<select value={form.role} onChange={(event) => setForm((current) => ({ ...current, role: event.target.value, department_id: '', designation_id: '', team_id: '' }))}><option value="Employee">Employee</option><option value="HR">HR</option></select>{fieldError('role') && <span role="alert" className="field-error">{fieldError('role')}</span>}</label>}
       <label>Full name<input required maxLength={255} value={form.full_name} onChange={(e) => setForm((s) => ({ ...s, full_name: e.target.value }))} />{fieldError('full_name') && <span role="alert" className="field-error">{fieldError('full_name')}</span>}</label>
       <label>Official email<input required type="email" maxLength={254} value={form.official_email} onChange={(e) => setForm((s) => ({ ...s, official_email: e.target.value }))} />{fieldError('official_email') && <span role="alert" className="field-error">{fieldError('official_email')}</span>}</label>
@@ -1939,23 +1967,9 @@ export function EmployeeProvisioning({ workspace = 'HR' }: { workspace?: 'HR' | 
       <button className="primary-button" disabled={sources.some((query) => query.isPending || query.isError) || save.isPending}>{save.isPending ? 'Creating employee & sending invitation…' : 'Create and send invitation'}</button>
     </form>
     {save.isPending && <p role="status">Provisioning employee and sending invitation email…</p>}
-    {save.isError && !pendingRecoveryCode && <p role="alert" className="status error">{save.error instanceof ApiError ? save.error.message : 'Employee could not be provisioned.'}</p>}
+    {save.isError && <p role="alert" className="status error">{save.error instanceof ApiError ? save.error.message : 'Employee could not be provisioned.'}</p>}
     {invitationError && <p role="alert" className="status error">{invitationError}</p>}
     {invitationNotice && <p role="status" className="success-notice">{invitationNotice}</p>}
-    {pendingRecovery && <section className="invitation-code-card invitation-recovery-card" aria-label="Pending activation recovery">
-      <div>
-        <h4>{pendingRecoveryCode ? 'Share one-time activation code' : 'Pending invitation delivery'}</h4>
-        <p>Account created{pendingRecovery.email ? ` for ${pendingRecovery.email}` : ''}. {pendingRecoveryCode ? 'Share this one-time code with the employee or reissue to generate a fresh code.' : 'Reissue to create a fresh activation code; any previous code will stop working.'}</p>
-      </div>
-      {pendingRecoveryCode && <div className="invitation-code-line">
-        <code aria-label="Recovery activation code">{pendingRecoveryCode}</code>
-        <button className="secondary-button" type="button" onClick={() => { void navigator.clipboard?.writeText(pendingRecoveryCode); setInvitationNotice(`Activation code copied for ${pendingRecovery.email || 'pending employee'}.`); }}>Copy code</button>
-      </div>}
-      <div className="role-action-row">
-        <button className="secondary-button" type="button" disabled={reissueInvitation.isPending || cancelInvitation.isPending} onClick={() => reissueInvitation.mutate(pendingRecovery.invitationId)}>{reissueInvitation.isPending ? 'Reissuing…' : 'Reissue invitation'}</button>
-        <button className="text-button" type="button" disabled={reissueInvitation.isPending || cancelInvitation.isPending} onClick={() => cancelInvitation.mutate(pendingRecovery.invitationId)}>Cancel invitation</button>
-      </div>
-    </section>}
     {save.data && !invitationNotice && <p role="status">Employee provisioned. {((save.data.data as Row | undefined)?.invitation_delivery_status === 'sent') ? 'Invitation email delivery succeeded.' : 'The server did not confirm invitation delivery.'}</p>}
     <div className="role-lifecycle-list invitation-list">
       <div className="invitation-list-heading">
@@ -1965,7 +1979,7 @@ export function EmployeeProvisioning({ workspace = 'HR' }: { workspace?: 'HR' | 
         </div>
         {pendingInvitations.length > 0 && <span className="invitation-list-count">{pendingInvitations.length} awaiting activation</span>}
       </div>
-      {invitations.isPending ? <p role="status">Loading pending invitations…</p> : invitations.isError ? <p role="alert" className="status error">Pending invitations are unavailable for this workspace.</p> : pendingInvitations.length === 0 ? <p className="status">No pending employee invitations.</p> : pendingInvitations.map((row, index) => {
+      {invitations.isPending ? <p role="status">Loading pending invitations…</p> : invitations.isError ? <p role="alert" className="status error">Pending invitations are unavailable for this workspace.</p> : pendingInvitations.length === 0 ? <p className="status">No pending employee invitations.</p> : <div className="invitation-scroll-box">{pendingInvitations.map((row, index) => {
         const invitationId = Number(row.id ?? 0);
         const identity = employeeInvitationIdentity(row);
         const activationCode = activationCodes[String(invitationId)];
@@ -1987,7 +2001,7 @@ export function EmployeeProvisioning({ workspace = 'HR' }: { workspace?: 'HR' | 
             <button className="text-button" type="button" disabled={!invitationId || reissueInvitation.isPending || cancelInvitation.isPending} onClick={() => cancelInvitation.mutate(invitationId)}>Cancel invitation</button>
           </div>
         </article>;
-      })}
+      })}</div>}
     </div>
   </section>;
 }
