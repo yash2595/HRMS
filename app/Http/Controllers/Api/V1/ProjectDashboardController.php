@@ -202,18 +202,53 @@ class ProjectDashboardController extends Controller
             ];
         });
 
-        $deliverables = $projectIds === [] ? [] : DB::table('project_milestones')
+        $deliverables = $projectIds === [] ? [] : (Schema::hasTable('project_deliverables')
+            ? DB::table('project_deliverables')
+                ->whereIn('project_id', $projectIds)
+                ->orderBy('due_on')->orderBy('id')
+                ->limit(100)
+                ->get(['id', 'project_id', 'milestone_id', 'owner_employee_id', 'title', 'description', 'due_on', 'status'])
+                ->map(static fn (object $d): array => [
+                    'id' => (int) $d->id,
+                    'project_id' => (int) $d->project_id,
+                    'milestone_id' => $d->milestone_id === null ? null : (int) $d->milestone_id,
+                    'owner_employee_id' => $d->owner_employee_id === null ? null : (int) $d->owner_employee_id,
+                    'title' => $d->title,
+                    'description' => $d->description,
+                    'due_on' => $d->due_on,
+                    'status' => $d->status,
+                ])->all()
+            : DB::table('project_milestones')
+                ->whereIn('project_id', $projectIds)
+                ->orderBy('due_on')->orderBy('id')
+                ->limit(100)
+                ->get(['id', 'project_id', 'title', 'description', 'due_on', 'status'])
+                ->map(static fn (object $m): array => [
+                    'id' => (int) $m->id,
+                    'project_id' => (int) $m->project_id,
+                    'title' => $m->title,
+                    'description' => $m->description,
+                    'due_on' => $m->due_on,
+                    'status' => $m->status,
+                ])->all());
+
+        $kpis = ($projectIds === [] || ! Schema::hasTable('project_kpis')) ? [] : DB::table('project_kpis')
             ->whereIn('project_id', $projectIds)
-            ->orderBy('due_on')->orderBy('id')
+            ->where(fn (Builder $q) => $q->whereNull('owner_employee_id')->orWhere('owner_employee_id', $employeeId))
+            ->orderBy('id')
             ->limit(100)
-            ->get(['id', 'project_id', 'title', 'description', 'due_on', 'status'])
-            ->map(static fn (object $m): array => [
-                'id' => (int) $m->id,
-                'project_id' => (int) $m->project_id,
-                'title' => $m->title,
-                'description' => $m->description,
-                'due_on' => $m->due_on,
-                'status' => $m->status,
+            ->get(['id', 'project_id', 'owner_employee_id', 'name', 'metric_unit', 'target_value', 'actual_value', 'weight_percent', 'measurement_period', 'achievement_percent'])
+            ->map(static fn (object $k): array => [
+                'id' => (int) $k->id,
+                'project_id' => (int) $k->project_id,
+                'owner_employee_id' => $k->owner_employee_id === null ? null : (int) $k->owner_employee_id,
+                'name' => $k->name,
+                'metric_unit' => $k->metric_unit,
+                'target_value' => (float) $k->target_value,
+                'actual_value' => (float) $k->actual_value,
+                'weight_percent' => (int) $k->weight_percent,
+                'measurement_period' => $k->measurement_period,
+                'achievement_percent' => (float) $k->achievement_percent,
             ])->all();
 
         $rm = $reportingManagerId ? $people->get($reportingManagerId) : null;
@@ -237,6 +272,7 @@ class ProjectDashboardController extends Controller
                 'projects' => $projectRows,
                 'pending_tasks' => $tasks,
                 'deliverables' => $deliverables,
+                'kpis' => $kpis,
             ],
             'meta' => [
                 'current_page' => $memberships->currentPage(),
@@ -319,9 +355,15 @@ class ProjectDashboardController extends Controller
             ->select(['changes.entity_id as task_id', 'tasks.project_id', 'changes.occurred_at_utc'])
             ->orderByDesc('changes.id')->limit(100)->get();
 
+        $projectKpis = ($ids === [] || ! Schema::hasTable('project_kpis')) ? collect() : DB::table('project_kpis')
+            ->whereIn('project_id', $ids)->orderBy('id')->limit(200)->get();
+        $projectDeliverables = ($ids === [] || ! Schema::hasTable('project_deliverables')) ? collect() : DB::table('project_deliverables')
+            ->whereIn('project_id', $ids)->orderBy('due_on')->orderBy('id')->limit(200)->get();
+
         return response()->json(['data' => ['projects' => $projects->items(), 'allocations' => $allocationSummary,
             'workloads' => $workloads, 'pending_reviews' => $pendingReviews,
-            'deliverables' => $deliverables, 'recent_reassignments' => $reassignments],
+            'deliverables' => $deliverables, 'project_deliverables' => $projectDeliverables,
+            'project_kpis' => $projectKpis, 'recent_reassignments' => $reassignments],
             'meta' => ['current_page' => $projects->currentPage(), 'per_page' => $projects->perPage(),
                 'total' => $projects->total()]]);
     }

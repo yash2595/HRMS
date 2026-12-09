@@ -154,20 +154,29 @@ class ProjectFinanceService
             'meta' => ['current_page' => $page->currentPage(), 'per_page' => $page->perPage(), 'total' => $page->total()]];
     }
 
-    public function updateBudget(User $actor, Project $project, ?string $budget, string $reason): Project
+    public function updateBudget(User $actor, Project $project, ?string $budget, string $reason, string|null|false $expectedRevenue = false): Project
     {
         abort_unless($this->authorization->has($actor, 'finance.revenue.manage'), 403);
         $this->authorization->assertProject($actor, (int) $project->getKey(), 'finance.revenue.manage');
         abort_if(mb_strlen(trim($reason)) < 3 || mb_strlen(trim($reason)) > 1000, 422);
         $amount = $budget === null ? null : FinancialDecimal::amount($budget, true);
+        $revenue = $expectedRevenue === false ? false : ($expectedRevenue === null ? null : FinancialDecimal::amount($expectedRevenue, true));
 
-        return DB::transaction(function () use ($actor, $project, $amount, $reason): Project {
+        return DB::transaction(function () use ($actor, $project, $amount, $revenue, $reason): Project {
             $locked = Project::query()->whereKey($project->getKey())->lockForUpdate()->firstOrFail();
-            $before = ['approved_budget' => $locked->approved_budget, 'currency' => $locked->currency];
+            $before = [
+                'approved_budget' => $locked->approved_budget,
+                'expected_revenue' => $locked->expected_revenue,
+                'currency' => $locked->currency,
+            ];
             $locked->approved_budget = $amount;
+            if ($revenue !== false) {
+                $locked->expected_revenue = $revenue;
+            }
             $locked->save();
             $this->audit->record($actor, 'finance.project_budget.updated', 'project', (int) $locked->getKey(),
-                $before + ['reason' => trim($reason)], ['approved_budget' => $amount, 'currency' => $locked->currency]);
+                $before + ['reason' => trim($reason)],
+                ['approved_budget' => $amount, 'expected_revenue' => $locked->expected_revenue, 'currency' => $locked->currency]);
 
             return $locked->refresh();
         }, 3);

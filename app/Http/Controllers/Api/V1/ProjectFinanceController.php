@@ -41,12 +41,21 @@ class ProjectFinanceController extends Controller
     {
         $data = $request->validate([
             'approved_budget' => ['present', 'nullable', 'string', 'regex:/^(?:0|[1-9]\d{0,13})(?:\.\d{1,2})?$/D'],
+            'expected_revenue' => ['sometimes', 'nullable', 'string', 'regex:/^(?:0|[1-9]\d{0,13})(?:\.\d{1,2})?$/D'],
             'reason' => ['required', 'string', 'min:3', 'max:1000'],
         ]);
         $actor = $this->actor($request);
         $model = $authorization->assertProject($actor, (int) $project, 'finance.revenue.manage');
 
-        return response()->json(['data' => $finance->updateBudget($actor, $model, $data['approved_budget'], $data['reason'])]);
+        return response()->json([
+            'data' => $finance->updateBudget(
+                $actor,
+                $model,
+                $data['approved_budget'],
+                $data['reason'],
+                array_key_exists('expected_revenue', $data) ? $data['expected_revenue'] : false,
+            ),
+        ]);
     }
 
     public function submitRevenue(Request $request, string $project, ProjectFinanceService $finance, ProjectFinanceAuthorization $authorization): JsonResponse

@@ -708,6 +708,18 @@ Route::prefix('v1')
             ->middleware('throttle:20,1')->name('api.v1.projects.milestones.store');
         Route::post('/projects/{project}/milestones/{milestone}/status', [ProjectWorkController::class, 'milestoneStatus'])
             ->whereNumber(['project', 'milestone'])->middleware('throttle:20,1')->name('api.v1.projects.milestones.status');
+        Route::get('/projects/{project}/deliverables', [ProjectWorkController::class, 'deliverables'])->whereNumber('project')
+            ->name('api.v1.projects.deliverables.index');
+        Route::post('/projects/{project}/deliverables', [ProjectWorkController::class, 'addDeliverable'])->whereNumber('project')
+            ->middleware('throttle:20,1')->name('api.v1.projects.deliverables.store');
+        Route::post('/projects/{project}/deliverables/{deliverable}/status', [ProjectWorkController::class, 'deliverableStatus'])
+            ->whereNumber(['project', 'deliverable'])->middleware('throttle:20,1')->name('api.v1.projects.deliverables.status');
+        Route::get('/projects/{project}/kpis', [ProjectWorkController::class, 'kpis'])->whereNumber('project')
+            ->name('api.v1.projects.kpis.index');
+        Route::post('/projects/{project}/kpis', [ProjectWorkController::class, 'addKpi'])->whereNumber('project')
+            ->middleware('throttle:20,1')->name('api.v1.projects.kpis.store');
+        Route::patch('/projects/{project}/kpis/{kpi}', [ProjectWorkController::class, 'updateKpi'])
+            ->whereNumber(['project', 'kpi'])->middleware('throttle:20,1')->name('api.v1.projects.kpis.update');
         Route::get('/projects/{project}/tasks', [ProjectWorkController::class, 'tasks'])->whereNumber('project')
             ->middleware('throttle:60,1')->name('api.v1.projects.tasks.index');
         Route::post('/projects/{project}/tasks', [ProjectWorkController::class, 'addTask'])->whereNumber('project')
