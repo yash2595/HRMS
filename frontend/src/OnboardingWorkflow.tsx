@@ -165,6 +165,7 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
   const setClassification = (value: RecordValue) => setClassificationDraft(value);
   /* no client-side persistence; server refresh remains the recovery source */
   const [education, setEducation] = useState<RecordValue>({ qualification: '', course: '', institution: '', board_or_university: '', passing_year: '', score_type: '', score_value: '', score_max: '', specialization: '', qualification_status: 'completed', certificate_document_id: '', marksheet_document_id: '' });
+  const [certificateDocType, setCertificateDocType] = useState('10th_passing');
   const [editingEducationId, setEditingEducationId] = useState<number | null>(null);
   const [employerDrafts, setEmployerDrafts] = useState<Record<string, EmployerDraft>>({});
   const [employerSalaryMonth, setEmployerSalaryMonth] = useState<Record<number, string>>({});
@@ -818,7 +819,21 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
     </Panel></>;
     }
 
-    if (section === 5) return <Panel title="Educational qualifications"><p className="onboarding-required-hint">Add each qualification and attach its certificate or marksheet. Fields marked with <span className="required-star">*</span> are required.</p>
+    if (section === 5) {
+      const certificateDocs = documentOptions.filter((doc) => doc.document_type === 'education_certificate');
+      const certificateTypeOptions: Array<[string, string]> = [
+        ['10th_passing', '10th Passing Certificate'],
+        ['12th_passing', '12th Passing Certificate'],
+        ['iti_certificate', 'ITI Certificate'],
+        ['diploma_certificate', 'Diploma Certificate'],
+        ['undergraduate_degree', 'Undergraduate Degree Certificate (B.Tech, BCA, BBA, etc.)'],
+        ['postgraduate_degree', 'Postgraduate Degree Certificate (MBA, MCA, M.Tech, etc.)'],
+        ['provisional_degree', 'Provisional Degree Certificate'],
+        ['doctorate_certificate', 'Doctorate Certificate (PhD)'],
+        ['professional_certification', 'Professional Certification'],
+        ['other_educational_certificate', 'Other Educational Certificate'],
+      ];
+      return <Panel title="Educational qualifications"><p className="onboarding-required-hint">Add each qualification and attach its certificate or marksheet. Fields marked with <span className="required-star">*</span> are required.</p>
       {snapshot.education.data.map((record, index) => <div className="onboarding-record" key={String(record.id ?? index)}><strong>{String(record.qualification ?? 'Qualification')} · {String(record.institution ?? '')}</strong>
         <span>{String(record.qualification_status ?? '')} · {String(record.verification_status ?? 'pending')}</span>
         <button type="button" className="text-button" onClick={() => { setEducation(Object.fromEntries(Object.keys(education).map((key) => [key, String(record[key] ?? '')]))); setEditingEducationId(Number(record.id)); }}>Edit this record</button>
@@ -836,14 +851,24 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
         <Field label="Score" value={education.score_value} onChange={field(setEducation, education, 'score_value')} required />
         {education.score_type === 'cgpa' && <SelectField label="Maximum score" value={education.score_max} onChange={field(setEducation, education, 'score_max')} options={[["4", "4.0"], ["10", "10.0"]]} required />}
         <Field label="Specialization" value={education.specialization} onChange={field(setEducation, education, 'specialization')} />
-        <SelectField label="Certificate document ID" value={education.certificate_document_id} onChange={field(setEducation, education, 'certificate_document_id')} options={documentOptions.filter((doc) => doc.document_type === 'education_certificate').map((doc) => [String(doc.id), `Document ${doc.id} (${doc.verification_status})`])} />
-        <label className="onboarding-field"><span>Upload education certificate</span><input aria-label="Upload education certificate" className="onboarding-file-input" type="file" accept="application/pdf,image/jpeg,image/png" disabled={busy || submitted} onChange={(event) => { const file = event.target.files?.[0]; event.currentTarget.value = ''; void upload('education_certificate', file); }} /></label>
+        <SelectField label="Certificate type" value={certificateDocType} onChange={setCertificateDocType} emptyLabel="Select certificate type…" options={certificateTypeOptions} />
+        <label className="onboarding-field"><span>Upload education certificate</span><input aria-label="Upload education certificate" className="onboarding-file-input" type="file" accept="application/pdf,image/jpeg,image/png" disabled={busy || submitted} onChange={(event) => {
+          const file = event.target.files?.[0];
+          event.currentTarget.value = '';
+          void upload('education_certificate', file, {}, (doc) => setEducation((current) => ({ ...current, certificate_document_id: String(doc.id) })));
+        }} /></label>
+        {certificateDocs.length > 0 && <SelectField label="Certificate document ID" value={education.certificate_document_id} onChange={field(setEducation, education, 'certificate_document_id')} emptyLabel="Select uploaded certificate" options={certificateDocs.map((doc) => [String(doc.id), `Document ${doc.id} (${doc.verification_status})`])} />}
         <Field label="Marksheet document ID" value={education.marksheet_document_id} onChange={field(setEducation, education, 'marksheet_document_id')} />
-        <label className="onboarding-field"><span>Upload education marksheet</span><input aria-label="Upload education marksheet" className="onboarding-file-input" type="file" accept="application/pdf,image/jpeg,image/png" disabled={busy || submitted} onChange={(event) => { const file = event.target.files?.[0]; event.currentTarget.value = ''; void upload('education_marksheet', file); }} /></label>
+        <label className="onboarding-field"><span>Upload education marksheet</span><input aria-label="Upload education marksheet" className="onboarding-file-input" type="file" accept="application/pdf,image/jpeg,image/png" disabled={busy || submitted} onChange={(event) => {
+          const file = event.target.files?.[0];
+          event.currentTarget.value = '';
+          void upload('education_marksheet', file, {}, (doc) => setEducation((current) => ({ ...current, marksheet_document_id: String(doc.id) })));
+        }} /></label>
         <button className="primary-button" disabled={busy || submitted}>{busy ? 'Saving…' : editingEducationId ? 'Update qualification' : 'Add qualification'}</button>
         {editingEducationId && <button type="button" className="text-button" onClick={() => setEditingEducationId(null)}>Cancel edit</button>}
       </form>
     </Panel>;
+    }
 
     if (section === 6) {
       const records = Array.isArray(snapshot.employment.records)
