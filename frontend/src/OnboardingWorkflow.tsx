@@ -156,6 +156,10 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
   const [addressesDraft, setAddressesDraft] = useState<ReturnType<typeof initialAddresses> | null>(null);
   const addresses = addressesDraft ?? initialAddresses(snapshot);
   const setAddresses = (value: ReturnType<typeof initialAddresses>) => setAddressesDraft(value);
+  const [addressProofDocTypes, setAddressProofDocTypes] = useState<{ current_address: string; permanent_address: string }>({
+    current_address: 'masked_aadhaar',
+    permanent_address: 'masked_aadhaar',
+  });
   const [classificationDraft, setClassificationDraft] = useState<RecordValue | null>(null);
   const classification = classificationDraft ?? Object.fromEntries(['employment_category', 'declared_experience_years', 'declared_experience_months', 'previous_employer_count'].map((key) => [key, String(snapshot.classification[key] ?? '')]));
   const setClassification = (value: RecordValue) => setClassificationDraft(value);
@@ -765,14 +769,25 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
       const addressProofOptions = documentOptions
         .filter((document) => document.document_type === 'address_proof' && ['pending', 'verified'].includes(document.verification_status))
         .map((document): [string, string] => [String(document.id), `Address proof #${document.id} (${formatEnumText(document.verification_status)})`]);
-      return <><Panel title="Current and permanent address"><p className="onboarding-required-hint">Fields marked with <span className="required-star">*</span> are required. Use the official country code (e.g. IN). Address proof is optional — upload a file via &ldquo;Upload address proof&rdquo; to select it in the proof list.</p>
+      const addressProofTypeOptions: Array<[string, string]> = [
+        ['masked_aadhaar', 'Masked Aadhaar Card'],
+        ['voter_id', 'Voter ID Card'],
+        ['passport', 'Passport'],
+        ['driving_licence', 'Driving Licence'],
+        ['rent_agreement', 'Rent Agreement'],
+        ['electricity_bill', 'Electricity Bill'],
+        ['water_bill', 'Water Bill'],
+        ['gas_bill', 'Gas Bill'],
+        ['other_hr_approved', 'Other HR-approved document'],
+      ];
+      return <><Panel title="Current and permanent address"><p className="onboarding-required-hint">Fields marked with <span className="required-star">*</span> are required. Use the official country code (e.g. IN).</p>
       <form className="onboarding-address-form" onSubmit={(event) => { event.preventDefault(); void perform('Addresses saved.', () => saveJson('/api/v1/onboarding/addresses-and-contacts', 'PATCH', buildOnboardingAddressPayload(addresses)), true, () => setAddressesDraft(null)); }}>
         <label className="onboarding-checkbox"><input type="checkbox" checked={addresses.same_as_current_address} onChange={(event) => setAddresses({ ...addresses, same_as_current_address: event.target.checked })} /> Permanent address is the same as current address</label>
         {(['current_address', ...(addresses.same_as_current_address ? [] : ['permanent_address'])] as Array<'current_address' | 'permanent_address'>).map((kind) => <fieldset key={kind} className="onboarding-fieldset"><legend>{kind === 'current_address' ? 'Current address' : 'Permanent address'}</legend>
           {Object.entries({ line_1: 'Address line 1', line_2: 'Address line 2', locality: 'Locality', city: 'City', district: 'District', state: 'State', postal_code: 'Postal code', country_code: 'Country code' }).map(([key, label]) => <Field key={`${kind}-${key}`} idPrefix={kind} label={label} value={addresses[kind][key as keyof ReturnType<typeof emptyAddress>]} onChange={(value) => setAddresses({ ...addresses, [kind]: { ...addresses[kind], [key]: value } })} required={key !== 'line_2'} />)}
-          <SelectField idPrefix={kind} label={`${kind === 'current_address' ? 'Current' : 'Permanent'} address proof`} value={addresses[kind].proof_document_id} onChange={(value) => setAddresses({ ...addresses, [kind]: { ...addresses[kind], proof_document_id: value } })}
-            emptyLabel={addressProofOptions.length > 0 ? 'Select uploaded proof (optional)' : 'Upload address proof on right first (optional)'}
-            options={addressProofOptions} />
+          <SelectField idPrefix={kind} label={`${kind === 'current_address' ? 'Current' : 'Permanent'} address proof`} value={addressProofDocTypes[kind]} onChange={(value) => setAddressProofDocTypes((current) => ({ ...current, [kind]: value }))}
+            emptyLabel="Select document type…"
+            options={addressProofTypeOptions} />
           <label className="onboarding-field"><span>Upload address proof</span><input aria-label={`Upload ${kind} proof`} className="onboarding-file-input" type="file" accept="application/pdf,image/jpeg,image/png" disabled={busy || submitted}
             onChange={(event) => {
               const file = event.target.files?.[0];
@@ -781,6 +796,9 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
                 setAddresses({ ...addresses, [kind]: { ...addresses[kind], proof_document_id: String(doc.id) } });
               });
             }} /></label>
+          {addressProofOptions.length > 0 && <SelectField idPrefix={`${kind}-uploaded`} label={`Linked uploaded ${kind === 'current_address' ? 'current' : 'permanent'} proof`} value={addresses[kind].proof_document_id} onChange={(value) => setAddresses({ ...addresses, [kind]: { ...addresses[kind], proof_document_id: value } })}
+            emptyLabel="Select uploaded proof (optional)"
+            options={addressProofOptions} />}
         </fieldset>)}
         <button className="primary-button" disabled={busy || submitted}>{busy ? 'Saving…' : 'Save addresses'}</button>
       </form>
