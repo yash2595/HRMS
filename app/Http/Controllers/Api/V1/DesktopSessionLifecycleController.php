@@ -13,6 +13,12 @@ use Symfony\Component\HttpFoundation\Response;
 
 class DesktopSessionLifecycleController
 {
+    public function status(Request $request, DesktopSessionHandoffService $handoffs): JsonResponse
+    {
+        return response()->json(['data' => $handoffs->desktopReadinessStatus($request->user(), $request)])
+            ->header('Cache-Control', 'no-store, private');
+    }
+
     public function issue(IssueDesktopSessionHandoffRequest $request, DesktopSessionHandoffService $handoffs): JsonResponse
     {
         return response()->json(['data' => $handoffs->issue(

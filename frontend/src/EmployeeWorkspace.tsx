@@ -156,6 +156,17 @@ export function EmployeeWorkspaceDashboard({
     retry: false,
   });
 
+  const desktopReadinessQuery = useQuery({
+    queryKey: ['desktop-readiness-status'],
+    queryFn: () => api<{ data?: { connected?: boolean; state?: string; code?: string | null; message?: string } }>('/api/v1/desktop/status'),
+    staleTime: 5_000,
+    refetchInterval: 10_000,
+    refetchIntervalInBackground: false,
+    retry: false,
+  });
+  const desktopReady = desktopReadinessQuery.data?.data?.connected === true;
+  const desktopReadinessMessage = desktopReadinessQuery.data?.data?.message ?? 'Connect EEV Workforce Desktop to clock in for System Work, or choose Non-System Work.';
+
   const sections = dashboardQuery.data?.data?.sections ?? {};
   const profile = asRecord(isSectionAvailable(sections.profile) ? sections.profile?.data : null);
   const attendanceToday = asRecord(isSectionAvailable(sections.attendance_today) ? sections.attendance_today?.data : null);
@@ -315,6 +326,8 @@ export function EmployeeWorkspaceDashboard({
           method: 'POST',
           body: JSON.stringify({
             work_mode: effectiveWorkMode,
+            activity_mode: activityMode,
+            ...(activityMode === 'NON_SYSTEM_WORK' ? { non_system_category: 'meeting', description: 'Workday activity logged from the employee dashboard' } : {}),
             ...(effectiveWorkMode === 'office' && officeId ? { office_id: officeId } : {}),
             location: loc,
           }),
@@ -634,7 +647,8 @@ export function EmployeeWorkspaceDashboard({
             <button
               type="button"
               className="bk"
-              disabled={sessionActionMutation.isPending}
+              disabled={sessionActionMutation.isPending || (activityMode === 'SYSTEM_WORK' && !desktopReady)}
+              title={activityMode === 'SYSTEM_WORK' && !desktopReady ? desktopReadinessMessage : undefined}
               onClick={() => sessionActionMutation.mutate('checkin')}
             >
               Clock in
@@ -642,6 +656,19 @@ export function EmployeeWorkspaceDashboard({
           )}
         </div>
       </div>
+
+      {!activeSession && activityMode === 'SYSTEM_WORK' && !desktopReady && (
+        <div className="bn2" role="status" style={{ borderColor: '#d98a1f', padding: '12px 18px' }}>
+          <span className="f1">{desktopReadinessMessage}</span>
+          <button type="button" className="gh" onClick={() => void desktopReadinessQuery.refetch()}>Check desktop availability</button>
+        </div>
+      )}
+      {activeSession && activityMode === 'SYSTEM_WORK' && !desktopReady && (
+        <div className="bn2" role="alert" style={{ borderColor: '#e8735a', padding: '12px 18px' }}>
+          <span className="f1">Desktop heartbeat lost — System Work tracking is paused until desktop reconnects, or switch to Non-System Work (Manual).</span>
+          <button type="button" className="gh" onClick={() => void desktopReadinessQuery.refetch()}>Check desktop availability</button>
+        </div>
+      )}
 
       {dashboardQuery.isPending && <p role="status" className="status">Loading your workspace metrics…</p>}
       {dashboardQuery.isError && (

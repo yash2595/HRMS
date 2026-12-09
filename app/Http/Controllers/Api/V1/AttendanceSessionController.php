@@ -14,13 +14,20 @@ class AttendanceSessionController extends Controller
     {
         $data = $request->validate([
             'work_mode' => ['required', 'in:office,remote,field'],
+            'activity_mode' => ['sometimes', 'in:SYSTEM_WORK,NON_SYSTEM_WORK'],
+            'non_system_category' => ['sometimes', 'nullable', 'string', 'max:64'],
+            'description' => ['sometimes', 'nullable', 'string', 'min:3', 'max:500'],
             'office_id' => ['required_if:work_mode,office', 'prohibited_unless:work_mode,office', 'integer', 'min:1'],
             'location' => ['sometimes', 'array:latitude,longitude,accuracy_meters,captured_at'],
             'location.latitude' => ['required_with:location', 'numeric', 'between:-90,90'],
             'location.longitude' => ['required_with:location', 'numeric', 'between:-180,180'],
             'location.accuracy_meters' => ['required_with:location', 'numeric', 'gt:0'],
             'location.captured_at' => ['required_with:location', 'string', 'max:40'],
+            'desktop_connected' => ['prohibited'],
+            'status' => ['prohibited'],
+            'employee_id' => ['prohibited'],
         ]);
+        $data['activity_mode'] = $data['activity_mode'] ?? 'SYSTEM_WORK';
         $session = $attendance->start($this->actor($request), $request, $data);
 
         return response()->json(['data' => $this->sessionPayload($session)], 201);

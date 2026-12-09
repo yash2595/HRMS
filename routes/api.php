@@ -104,6 +104,7 @@ Route::prefix('v1/desktop')
 Route::prefix('v1/desktop')
     ->middleware(['auth:sanctum', 'account.eligible'])
     ->group(function (): void {
+        Route::get('/status', [DesktopSessionLifecycleController::class, 'status'])->middleware(['workspace.context', 'throttle:120,1'])->name('api.v1.desktop.status');
         Route::post('/session-handoffs', [DesktopSessionLifecycleController::class, 'issue'])->middleware(['workspace.context', 'throttle:10,1'])->name('api.v1.desktop.session-handoffs.issue');
         Route::post('/session-pulse', [DesktopSessionLifecycleController::class, 'pulse'])->middleware('throttle:120,1')->name('api.v1.desktop.session-pulse');
     });
@@ -368,6 +369,8 @@ Route::prefix('v1')
             ->whereNumber('employee')->name('api.v1.attendance.employees.activity-report');
         Route::get('/attendance/employees/{employee}/activity-export', [WorkModeController::class, 'employeeActivityExport'])
             ->whereNumber('employee')->middleware('throttle:5,1')->name('api.v1.attendance.employees.activity-export');
+        Route::get('/attendance/system-work/blocked-attempts', [WorkModeController::class, 'blockedAttempts'])
+            ->name('api.v1.attendance.system-work.blocked-attempts');
         Route::get('/attendance/me/days/{date}/work-summary', [AttendanceWorkSummaryController::class, 'own'])
             ->name('api.v1.attendance.me.work-summary');
         Route::get('/attendance/me/work-sessions/{session}/work-summary', [AttendanceWorkSummaryController::class, 'ownSession'])

@@ -601,6 +601,15 @@ export function App() {
     refetchIntervalInBackground: false,
     retry: false,
   });
+  const desktopReadinessQuery = useQuery({
+    queryKey: ['desktop-readiness-status'],
+    queryFn: () => api<{ data?: { connected?: boolean; state?: string; code?: string | null; message?: string; last_heartbeat_at_utc?: string | null } }>('/api/v1/desktop/status'),
+    enabled: Boolean(user && !user.initial_setup_required && role === 'Employee' && onboardingAllowed),
+    staleTime: 5_000,
+    refetchInterval: 10_000,
+    refetchIntervalInBackground: false,
+    retry: false,
+  });
   const [presenceNowMs, setPresenceNowMs] = useState(() => Date.now());
   useEffect(() => {
     const id = window.setInterval(() => setPresenceNowMs(Date.now()), 15_000);
@@ -619,10 +628,11 @@ export function App() {
     [desktopDevicesQuery.data],
   );
   const livePresenceDevice = desktopPresenceQuery.data?.data?.[0];
-  const desktopOnline = livePresenceDevice?.connection_state === 'online';
-  const desktopHeartbeatAt = Date.parse(livePresenceDevice?.last_heartbeat_at_utc ?? '');
+  const readinessData = desktopReadinessQuery.data?.data;
+  const desktopOnline = readinessData?.connected === true;
+  const desktopHeartbeatAt = Date.parse(readinessData?.last_heartbeat_at_utc ?? livePresenceDevice?.last_heartbeat_at_utc ?? '');
   const desktopReferenceNow = Math.max(presenceNowMs, desktopPresenceQuery.dataUpdatedAt || 0);
-  const desktopHeartbeatFresh = desktopOnline && Number.isFinite(desktopHeartbeatAt) && desktopReferenceNow - desktopHeartbeatAt <= 45_000;
+  const desktopHeartbeatFresh = desktopOnline && (!Number.isFinite(desktopHeartbeatAt) || desktopReferenceNow - desktopHeartbeatAt <= 120_000);
   const restoredDesktopHandoff: DesktopHandoff = desktopDevicesQuery.isSuccess
     ? activeDesktopDevices.length === 0 ? { status: 'not_paired' } : {
       status: 'device_selection_required',
@@ -846,14 +856,14 @@ export function App() {
       ? `Online · Active${livePresenceDevice.today_productivity_percent != null ? ` (${livePresenceDevice.today_productivity_percent}% input)` : ''}`
       : livePresenceDevice?.work_state === 'system_idle'
         ? 'Online · Idle'
-        : `Online · ${String(livePresenceDevice?.work_state ?? 'Ready').replaceAll('_', ' ')}`)
-    : desktopHandoff?.status === 'launch_ready'
-      ? 'Ready / Synced'
-      : desktopHandoff?.status === 'device_selection_required'
-        ? 'Select Device'
-        : desktopHandoff?.status === 'not_paired'
-          ? 'Not Paired'
-          : 'Portal Active';
+        : 'Connected')
+    : readinessData?.state === 'expired_link'
+      ? 'Session Link Expired'
+      : readinessData?.state === 'stale'
+        ? 'Heartbeat Stale'
+        : readinessData?.state === 'not_registered' || desktopHandoff?.status === 'not_paired'
+          ? 'Not Registered'
+          : 'Disconnected';
 
   return <div className={`app-shell shell role-${role.toLowerCase().replace(' ', '-')} ${flatDark ? 'flat' : ''}`} style={style}>
     <button className="mobile-menu" aria-label="Open navigation" aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)}>☰</button>

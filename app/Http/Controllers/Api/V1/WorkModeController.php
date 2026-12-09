@@ -11,6 +11,7 @@ use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
@@ -157,6 +158,22 @@ class WorkModeController extends Controller
         $data = $request->validate(['per_page' => ['sometimes', 'integer', 'min:1', 'max:100']]);
 
         return (int) ($data['per_page'] ?? 20);
+    }
+
+    public function blockedAttempts(Request $request): JsonResponse
+    {
+        $actor = $this->actor($request);
+        abort_unless($actor->can('attendance.reports.view.all') || $actor->can('attendance.discrepancies.view.all'), 403);
+        $data = $request->validate(['per_page' => ['sometimes', 'integer', 'min:1', 'max:100']]);
+        $page = DB::table('audit_logs')
+            ->where('action', 'attendance.system_work.blocked')
+            ->orderByDesc('id')
+            ->paginate((int) ($data['per_page'] ?? 20));
+
+        return response()->json([
+            'data' => $page->items(),
+            'meta' => ['current_page' => $page->currentPage(), 'per_page' => $page->perPage(), 'total' => $page->total()],
+        ]);
     }
 
     private function validateDate(Request $request, string $date): void
