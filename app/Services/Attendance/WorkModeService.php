@@ -35,9 +35,7 @@ class WorkModeService
     public function assertSystemWorkCanStart(User $actor, Request $request): void
     {
         $this->attendance->ownEmployee($actor, 'attendance.sessions.manage-own');
-        if (! $this->desktopHandoffs->hasLiveDesktopBoundToBrowserSession($actor, $request)) {
-            throw new ConflictHttpException('Connect EEV Workforce Desktop to this browser before starting System Work or a task timer. The desktop must send a recent heartbeat.');
-        }
+        $this->desktopHandoffs->assertDesktopReadyForSystemWork($actor, $request, 'system_work_start');
     }
 
     /** @param array{mode: string, non_system_category?: string|null, description?: string|null} $data */

@@ -11,9 +11,11 @@ use App\Services\Employees\OrganizationAudit;
 use App\Services\Employees\SystemAccessSessionService;
 use App\Services\Employees\WorkspaceContext;
 use Carbon\CarbonImmutable;
+use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 
@@ -51,36 +53,130 @@ class DesktopSessionHandoffService
         return $hasPairedDevice ? $this->issue($actor, $request) : null;
     }
 
-    public function hasLiveDesktopBoundToBrowserSession(User $actor, Request $request): bool
+    public function heartbeatMaxAgeSeconds(): int
     {
-        if (! $request->hasSession()) {
-            return false;
+        if (Schema::hasTable('system_settings')) {
+            $raw = DB::table('system_settings')
+                ->where('setting_key', 'desktop.system_work_required_heartbeat_max_age_seconds')
+                ->value('setting_value');
+            $decoded = is_string($raw) ? json_decode($raw, true) : $raw;
+            if (is_int($decoded) && $decoded >= 30 && $decoded <= 600) {
+                return $decoded;
+            }
         }
 
+        return max(30, (int) config('desktop.system_work_required_heartbeat_max_age_seconds', 90));
+    }
+
+    /** @return array{connected: bool, state: string, code: ?string, message: string, last_heartbeat_at_utc: ?string, max_age_seconds: int} */
+    public function desktopReadinessStatus(User $actor, Request $request): array
+    {
+        $maxAge = $this->heartbeatMaxAgeSeconds();
         $employee = Employee::query()->where('user_id', $actor->getKey())
             ->where('status', 'active')->whereNull('archived_at')->whereNull('employment_ended_at')
             ->first(['id']);
         if ($employee === null) {
-            return false;
-        }
-
-        $accessSessionId = $this->accessSessions->activeSessionIdForEmployee((int) $employee->getKey(), $request);
-        if ($accessSessionId === null) {
-            return false;
+            return [
+                'connected' => false,
+                'state' => 'not_registered',
+                'code' => 'DESKTOP_NOT_CONNECTED',
+                'message' => 'Active employee profile is required before connecting EEV Workforce Desktop.',
+                'last_heartbeat_at_utc' => null,
+                'max_age_seconds' => $maxAge,
+            ];
         }
 
         $now = CarbonImmutable::now('UTC');
-        $heartbeatCutoff = $now->subSeconds(max(30, (int) config('desktop.system_work_required_heartbeat_max_age_seconds', 90)));
         $devices = DesktopDevice::query()
             ->where('employee_id', $employee->getKey())
             ->where('status', 'active')
             ->whereNotNull('access_token_id')
             ->where('credential_expires_at_utc', '>', $now->format('Y-m-d H:i:s.u'))
-            ->where('last_heartbeat_at_utc', '>=', $heartbeatCutoff->format('Y-m-d H:i:s.u'))
-            ->get(['id', 'employee_id']);
+            ->orderByDesc('last_heartbeat_at_utc')
+            ->get(['id', 'employee_id', 'last_heartbeat_at_utc']);
 
-        return $devices->contains(fn (DesktopDevice $device): bool =>
+        if ($devices->isEmpty()) {
+            return [
+                'connected' => false,
+                'state' => 'not_registered',
+                'code' => 'DESKTOP_NOT_CONNECTED',
+                'message' => 'Connect EEV Workforce Desktop to clock in for System Work, or choose Non-System Work.',
+                'last_heartbeat_at_utc' => null,
+                'max_age_seconds' => $maxAge,
+            ];
+        }
+
+        $latestHeartbeat = $devices->first()?->last_heartbeat_at_utc;
+        $latestHeartbeatIso = $latestHeartbeat?->utc()->toIso8601String();
+        $heartbeatCutoff = $now->subSeconds($maxAge);
+        $freshDevices = $devices->filter(fn (DesktopDevice $d): bool =>
+            $d->last_heartbeat_at_utc !== null && $d->last_heartbeat_at_utc->greaterThanOrEqualTo($heartbeatCutoff));
+
+        if ($freshDevices->isEmpty()) {
+            return [
+                'connected' => false,
+                'state' => 'stale',
+                'code' => 'DESKTOP_HEARTBEAT_STALE',
+                'message' => 'EEV Workforce Desktop heartbeat is stale or missing. Open the desktop companion or choose Non-System Work.',
+                'last_heartbeat_at_utc' => $latestHeartbeatIso,
+                'max_age_seconds' => $maxAge,
+            ];
+        }
+
+        $accessSessionId = $request->hasSession()
+            ? $this->accessSessions->activeSessionIdForEmployee((int) $employee->getKey(), $request)
+            : null;
+        $bound = $accessSessionId !== null && $freshDevices->contains(fn (DesktopDevice $device): bool =>
             $this->activeSystemAccessSessionId($device, $actor, $now, $request) === $accessSessionId);
+
+        if (! $bound) {
+            return [
+                'connected' => false,
+                'state' => 'expired_link',
+                'code' => 'DESKTOP_SESSION_EXPIRED',
+                'message' => 'Desktop session link expired or is not linked to this browser. Click Check desktop availability to link it, or choose Non-System Work.',
+                'last_heartbeat_at_utc' => $latestHeartbeatIso,
+                'max_age_seconds' => $maxAge,
+            ];
+        }
+
+        return [
+            'connected' => true,
+            'state' => 'connected',
+            'code' => null,
+            'message' => 'EEV Workforce Desktop is connected with a recent heartbeat.',
+            'last_heartbeat_at_utc' => $latestHeartbeatIso,
+            'max_age_seconds' => $maxAge,
+        ];
+    }
+
+    /** @return array{connected: bool, state: string, code: ?string, message: string, last_heartbeat_at_utc: ?string, max_age_seconds: int} */
+    public function assertDesktopReadyForSystemWork(User $actor, Request $request, string $context = 'system_work'): array
+    {
+        $status = $this->desktopReadinessStatus($actor, $request);
+        if (! $status['connected']) {
+            if (Schema::hasTable('audit_logs')) {
+                $this->audit->record($actor, 'attendance.system_work.blocked', 'attendance_session', null, null, [
+                    'context' => $context,
+                    'error_code' => $status['code'],
+                    'desktop_state' => $status['state'],
+                    'ip_address' => $request->ip(),
+                ]);
+            }
+
+            throw new HttpResponseException(response()->json([
+                'message' => $status['message'],
+                'error_code' => $status['code'],
+                'desktop_state' => $status['state'],
+            ], 409));
+        }
+
+        return $status;
+    }
+
+    public function hasLiveDesktopBoundToBrowserSession(User $actor, Request $request): bool
+    {
+        return $this->desktopReadinessStatus($actor, $request)['connected'];
     }
 
     /** @return array<string, mixed> */
