@@ -34,6 +34,16 @@ export function changeProvisioningOffice<T extends Record<string, string>>(form:
   return { ...form, office_id: officeId, team_id: teamStillMatches ? form.team_id : '' };
 }
 
+export function activationCodeSuccessNotice(email?: string, location: 'below' | 'inline' = 'below'): string {
+  const cleanEmail = email?.trim() ?? '';
+  const suffix = location === 'below'
+    ? 'Share it from the pending invitation below.'
+    : 'Share the one-time code below.';
+  return cleanEmail
+    ? `Activation code created successfully for ${cleanEmail}. ${suffix}`
+    : `Activation code created successfully. ${suffix}`;
+}
+
 export function buildEmployeeProvisioningPayload(form: Record<string, string>, role: 'Employee' | 'HR' = 'Employee') {
   return {
     ...form,

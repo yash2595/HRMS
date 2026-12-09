@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  activeProvisioningRows, buildEmployeeProvisioningPayload, changeProvisioningDepartment,
+  activationCodeSuccessNotice, activeProvisioningRows, buildEmployeeProvisioningPayload, changeProvisioningDepartment,
   changeProvisioningOffice, employeeEmploymentTypeOptions, provisioningDesignations, provisioningTeams,
 } from './employeeProvisioning';
 
@@ -54,5 +54,12 @@ describe('employee provisioning form contract', () => {
     for (const value of employeeEmploymentTypeOptions) {
       expect(value).toMatch(/^[A-Za-z][A-Za-z0-9 _-]{0,31}$/);
     }
+  });
+
+  it('formats a clean success notice whenever an activation code is created', () => {
+    expect(activationCodeSuccessNotice('sameer@internboot.com', 'below'))
+      .toBe('Activation code created successfully for sameer@internboot.com. Share it from the pending invitation below.');
+    expect(activationCodeSuccessNotice('', 'inline'))
+      .toBe('Activation code created successfully. Share the one-time code below.');
   });
 });

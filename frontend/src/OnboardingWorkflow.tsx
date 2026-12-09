@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, api } from './api';
 import { InvitationActivationCode } from './InvitationActivationCode';
 import { PolicyPdfReader } from './PolicyPdfReader';
-import { activeProvisioningRows, buildEmployeeProvisioningPayload, changeProvisioningDepartment, changeProvisioningOffice, employeeEmploymentTypeOptions, provisioningDesignations, provisioningTeams } from './employeeProvisioning';
+import { activationCodeSuccessNotice, activeProvisioningRows, buildEmployeeProvisioningPayload, changeProvisioningDepartment, changeProvisioningOffice, employeeEmploymentTypeOptions, provisioningDesignations, provisioningTeams } from './employeeProvisioning';
 import { formatDateOnly, formatEnumText, formatFieldLabel, formatTimestamp } from './format';
 import {
   apiBlob, buildEmploymentClassification, loadCandidate, loadReviewDetails, loadReviewQueue,
@@ -945,24 +945,33 @@ function HrOnboarding({ role }: { role: string }) {
     try { await action(); if (refresh) { await client.invalidateQueries({ queryKey: ['onboarding-review-queue'] }); await client.invalidateQueries({ queryKey: ['onboarding-review-details'] }); }
       setNotice(label);
     } catch (failure) {
-      setError(errorText(failure));
-      if (captureProvisionErrors && failure instanceof ApiError) {
+      if (captureProvisionErrors && failure instanceof ApiError && failure.code === 'invitation_delivery_failed') {
         setProvisionErrors(failure.errors ?? {});
         const failureData = failure.data;
-        if (failure.code === 'invitation_delivery_failed' && typeof failureData?.activation_code === 'string') {
-          const activationCode = failureData.activation_code;
+        const activationCode = typeof failureData?.activation_code === 'string' ? failureData.activation_code : '';
+        const email = form.official_email.trim() || issuedActivation?.email || pendingRecovery?.email || '';
+        if (activationCode) {
           setIssuedActivation((current) => ({
-            invitationId: Number(failureData.invitation_id ?? 0),
+            invitationId: Number(failureData?.invitation_id ?? 0),
             code: activationCode,
             employeeName: form.full_name.trim() || current?.employeeName || 'Employee',
-            employeeNumber: typeof failureData.employee_number === 'string' ? failureData.employee_number : current?.employeeNumber || '',
-            email: form.official_email.trim() || current?.email || pendingRecovery?.email || '',
+            employeeNumber: typeof failureData?.employee_number === 'string' ? failureData.employee_number : current?.employeeNumber || '',
+            email,
           }));
+          setError('');
+          setNotice(activationCodeSuccessNotice(email, 'inline'));
+        } else {
+          setError(errorText(failure));
         }
-        if (failure.code === 'invitation_delivery_failed' && failure.data?.invitation_id) {
-          setPendingRecovery((current) => ({ invitationId: Number(failure.data!.invitation_id), email: form.official_email.trim() || current?.email || '' }));
+        if (failureData?.invitation_id) {
+          setPendingRecovery((current) => ({ invitationId: Number(failureData.invitation_id), email: form.official_email.trim() || current?.email || '' }));
           setForm(emptyProvisioningForm());
           void client.invalidateQueries({ queryKey: ['employee-invitations'] });
+        }
+      } else {
+        setError(errorText(failure));
+        if (captureProvisionErrors && failure instanceof ApiError) {
+          setProvisionErrors(failure.errors ?? {});
         }
       }
     }
