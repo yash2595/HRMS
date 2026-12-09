@@ -22,6 +22,9 @@ class AttendanceReconciliationService
         'WORK_SESSION_partial',
         'TCR_missing',
         'TCR_pending',
+        'RECONCILIATION_exception',
+        'RECONCILIATION_tcr_pending',
+        'RECONCILIATION_review_required',
     ];
 
     public function __construct(
@@ -29,6 +32,7 @@ class AttendanceReconciliationService
         private readonly AttendanceScheduleContextResolver $scheduleContext,
         private readonly TcrAttendanceEvidenceReader $tcrEvidence,
         private readonly OrganizationAudit $audit,
+        private readonly AttendanceReconciliationRuleEngine $rules,
     ) {}
 
     public function reconcile(User $actor, int $attendanceDayId): object
@@ -36,19 +40,22 @@ class AttendanceReconciliationService
         abort_unless($this->authorization->hasPermission($actor, 'attendance.reconciliation.run'), 403);
         abort_unless($this->authorization->hasPermission($actor, 'attendance.history.view.all'), 403);
 
-        return DB::transaction(function () use ($actor, $attendanceDayId): object {
+        return $this->reconcileDay($actor, $attendanceDayId, false);
+    }
+
+    private function reconcileDay(User $actor, int $attendanceDayId, bool $sourceRefresh): object
+    {
+        return DB::transaction(function () use ($actor, $attendanceDayId, $sourceRefresh): object {
             $identity = AttendanceDay::query()->whereKey($attendanceDayId)->firstOrFail();
             if (DB::table('employees')->where('id', $identity->employee_id)->lockForUpdate()->first(['id']) === null) {
                 throw new ConflictHttpException('The attendance employee is no longer available.');
             }
             $day = AttendanceDay::query()->whereKey($attendanceDayId)->lockForUpdate()->firstOrFail();
 
-            if (! $this->authorization->containsEmployee(
-                $actor,
-                'attendance.history.view.all',
-                (int) $day->employee_id,
-                ['organization'],
-            )) {
+            if ($sourceRefresh) {
+                // Source-change permission and employee scope are verified before this private entry point.
+            } elseif (! $this->authorization->containsEmployee($actor, 'attendance.history.view.all',
+                (int) $day->employee_id, ['organization'])) {
                 throw new ConflictHttpException('The active workspace is not authorized to reconcile this attendance day.');
             }
 
@@ -99,9 +106,62 @@ class AttendanceReconciliationService
                 (int) $day->employee_id,
                 $day->work_date->toDateString(),
             );
-            $approvedTcr = $tcr['report_id'] !== null
-                && DB::table('daily_tcr_reports')->where('id', $tcr['report_id'])
-                    ->whereIn('status', ['approved', 'locked'])->exists();
+            $contextFlags = [];
+            if (($schedule['is_weekly_off'] ?? false) === true) {
+                $contextFlags[] = 'weekly_off';
+            }
+            $holiday = DB::table('holidays')->where('holiday_date', $day->work_date->toDateString())
+                ->where('status', 'active')->where(fn ($query) => $query->whereNull('office_id')->orWhere('office_id', $day->office_id))
+                ->exists();
+            if ($holiday) {
+                $contextFlags[] = 'holiday';
+            } elseif ($day->office_id === null && DB::table('holidays')->where('holiday_date', $day->work_date->toDateString())
+                ->where('status', 'active')->whereNotNull('office_id')->exists()) {
+                $contextFlags[] = 'holiday_scope_unknown';
+            }
+            if ($workSessionStatus !== 'present') {
+                $contextFlags[] = 'work_session_'.$workSessionStatus;
+            }
+            $leaveStatus = DB::table('attendance_days')->where('id', $day->getKey())->value('leave_status');
+            $approvedLeave = $leaveStatus === 'on_leave';
+            $approvedHalfDayLeave = $leaveStatus === 'half_day_leave';
+            if ($approvedLeave) {
+                $contextFlags[] = 'approved_leave';
+            } elseif ($approvedHalfDayLeave) {
+                $contextFlags[] = 'approved_half_day_leave';
+            }
+            $ruleSet = DB::table('attendance_reconciliation_rule_sets')->where('status', 'active')
+                ->orderByDesc('version')->first();
+            if ($ruleSet !== null
+                && $tcr['status'] === 'submitted'
+                && is_string($tcr['submitted_at_utc'])
+                && is_string($schedule['end_at_utc'] ?? null)) {
+                $tcrDeadline = CarbonImmutable::parse($schedule['end_at_utc'])->utc()
+                    ->addMinutes((int) $ruleSet->tcr_late_grace_minutes);
+                if (CarbonImmutable::parse($tcr['submitted_at_utc'])->utc()->greaterThan($tcrDeadline)) {
+                    $contextFlags[] = 'late_tcr';
+                }
+            }
+            try {
+                $decodedRules = $ruleSet === null ? null : json_decode($ruleSet->rules, true, 512, JSON_THROW_ON_ERROR);
+                $activeRules = $ruleSet === null
+                    ? $this->rules->defaults()
+                    : (is_array($decodedRules) ? $this->rules->validate($decodedRules) : []);
+            } catch (\Throwable) {
+                $activeRules = [];
+            }
+            $systemLoginRuleStatus = $contextFlags !== [] ? 'context_review'
+                : ($systemStatus === 'present' ? 'completed' : $systemStatus);
+            $tcrRuleStatus = $tcr['status'] === 'submitted' ? 'submitted' : 'missing';
+            $computedStatus = $approvedLeave ? 'excused' : $this->rules->evaluate(
+                $biometricStatus,
+                $systemLoginRuleStatus,
+                $tcrRuleStatus,
+                $activeRules,
+            );
+            if ($computedStatus === 'verified' && $workSessionStatus !== 'present') {
+                $computedStatus = 'review_required';
+            }
 
             $reconciliationId = DB::table('attendance_reconciliations')
                 ->where('attendance_day_id', $day->getKey())
@@ -112,10 +172,10 @@ class AttendanceReconciliationService
                 'biometric_status' => $biometricStatus,
                 'system_session_status' => $systemStatus,
                 'tcr_status' => $tcr['status'],
-                'result_status' => $biometricStatus !== 'present' || $systemStatus !== 'present' || $workSessionStatus !== 'present'
-                    ? 'review_required'
-                    : ($approvedTcr ? 'verified' : 'tcr_pending'),
-                'rules_version' => 1,
+                'result_status' => $computedStatus,
+                'system_status' => $computedStatus,
+                'context_flags' => json_encode($contextFlags, JSON_THROW_ON_ERROR),
+                'rules_version' => (int) ($ruleSet->version ?? 1),
                 'reconciled_at_utc' => CarbonImmutable::now('UTC'),
                 'updated_at' => CarbonImmutable::now('UTC'),
             ];
@@ -128,17 +188,46 @@ class AttendanceReconciliationService
                 DB::table('attendance_reconciliations')->where('id', $reconciliationId)->update($values);
             }
 
-            $this->recordExceptions($actor, $day, (int) $reconciliationId, $biometricStatus, $systemStatus, $workSessionStatus, $tcr['status']);
+            $this->recordExceptions($actor, $day, (int) $reconciliationId, $biometricStatus, $systemStatus, $workSessionStatus, $tcr['status'], $computedStatus);
             $this->audit->record($actor, 'attendance.reconciled', 'attendance_reconciliation', (int) $reconciliationId, null, [
                 'biometric_status' => $biometricStatus,
                 'system_session_status' => $systemStatus,
                 'work_session_status' => $workSessionStatus,
                 'tcr_status' => $tcr['status'],
-                'result_status' => $values['result_status'],
+                'result_status' => $computedStatus,
+                'rules_version' => $values['rules_version'],
             ]);
 
             return DB::table('attendance_reconciliations')->where('id', $reconciliationId)->first();
         }, 3);
+    }
+
+    public function refreshFromSource(User $actor, int $employeeId, string $workDate): ?object
+    {
+        $employeeExists = DB::table('employees')->where('id', $employeeId)
+            ->where('status', 'active')->whereNull('archived_at')->whereNull('employment_ended_at')->exists();
+        abort_unless($employeeExists, 404);
+        $isOwner = DB::table('employees')->where('id', $employeeId)->where('user_id', $actor->getKey())
+            ->where('status', 'active')->whereNull('archived_at')->whereNull('employment_ended_at')->exists();
+        $isReconciliationReviewer = $this->authorization->hasPermission($actor, 'attendance.reconciliation.run')
+            && $this->authorization->hasPermission($actor, 'attendance.history.view.all')
+            && $this->authorization->containsEmployee($actor, 'attendance.history.view.all', $employeeId, ['organization']);
+        $isTcrReviewer = ($this->authorization->hasPermission($actor, 'tcr.review.direct')
+                && $this->authorization->containsEmployee($actor, 'tcr.review.direct', $employeeId, ['direct_reports']))
+            || ($this->authorization->hasPermission($actor, 'tcr.review.team')
+                && $this->authorization->containsEmployee($actor, 'tcr.review.team', $employeeId, ['shared_teams']));
+        $isCorrectionReviewer = ($this->authorization->hasPermission($actor, 'attendance.corrections.review.all')
+                && $this->authorization->containsEmployee($actor, 'attendance.corrections.review.all', $employeeId, ['organization']))
+            || ($this->authorization->hasPermission($actor, 'attendance.corrections.review.department')
+                && $this->authorization->containsEmployee($actor, 'attendance.corrections.review.department', $employeeId,
+                    ['self', 'direct_reports', 'indirect_reports']))
+            || ($this->authorization->hasPermission($actor, 'attendance.corrections.review.team')
+                && $this->authorization->hasPermission($actor, 'attendance.history.view.team')
+                && $this->authorization->containsEmployee($actor, 'attendance.corrections.review.team', $employeeId, ['shared_teams']));
+        abort_unless($isOwner || $isReconciliationReviewer || $isTcrReviewer || $isCorrectionReviewer, 403);
+        $dayId = DB::table('attendance_days')->where('employee_id', $employeeId)->where('work_date', $workDate)->value('id');
+
+        return $dayId === null ? null : $this->reconcileDay($actor, (int) $dayId, true);
     }
 
     /** @param array<string, mixed>|null $schedule
@@ -167,22 +256,33 @@ class AttendanceReconciliationService
         string $systemStatus,
         string $workSessionStatus,
         string $tcrStatus,
+        string $computedStatus,
     ): void {
         $exceptions = [];
-        if ($biometricStatus !== 'present') {
+        $fullDayLeave = $day->leave_status === 'on_leave';
+        if (! $fullDayLeave && $biometricStatus !== 'present') {
             $exceptions[] = ['code' => 'BIOMETRIC_'.$biometricStatus, 'source' => 'biometric'];
         }
-        if ($systemStatus !== 'present') {
+        if (! $fullDayLeave && $systemStatus !== 'present') {
             $exceptions[] = ['code' => 'SYSTEM_LOGIN_LOGOUT_'.$systemStatus, 'source' => 'system_session'];
         }
-        if ($workSessionStatus !== 'present') {
+        if (! $fullDayLeave && $workSessionStatus !== 'present') {
             $exceptions[] = ['code' => 'WORK_SESSION_'.$workSessionStatus, 'source' => 'policy'];
         }
-        if ($tcrStatus !== 'submitted') {
+        if (! $fullDayLeave && $tcrStatus !== 'submitted') {
             $exceptions[] = ['code' => 'TCR_'.$tcrStatus, 'source' => 'tcr'];
+        }
+        if (! in_array($computedStatus, ['verified', 'excused'], true) && $exceptions === []) {
+            $exceptions[] = ['code' => 'RECONCILIATION_'.$computedStatus, 'source' => 'policy'];
         }
 
         $now = CarbonImmutable::now('UTC');
+        $assigneeId = User::query()->with('employee')->where('account_status', 'active')
+            ->whereNotNull('email_verified_at')->where('must_change_password', false)
+            ->whereHas('employee', fn ($query) => $query->where('status', 'active')
+                ->whereNull('archived_at')->whereNull('employment_ended_at'))
+            ->whereHas('roles.permissions', fn ($query) => $query->where('name', 'attendance.reconciliation.review'))
+            ->orderBy('id')->first()?->getKey();
         $currentCodes = array_column($exceptions, 'code');
         $existing = DB::table('attendance_exceptions')
             ->where('attendance_day_id', $day->getKey())
@@ -199,6 +299,7 @@ class AttendanceReconciliationService
                         'resolved_by_user_id' => null,
                         'resolved_at_utc' => null,
                         'resolution_notes' => null,
+                        'assigned_to_user_id' => $assigneeId,
                         'updated_at' => $now,
                     ]);
                 }
@@ -206,7 +307,7 @@ class AttendanceReconciliationService
                 continue;
             }
 
-            if ($record->status === 'open') {
+            if (in_array($record->status, ['open', 'under_review'], true)) {
                 DB::table('attendance_exceptions')->where('id', $record->id)->update([
                     'status' => 'resolved',
                     'resolved_by_user_id' => $actor->getKey(),
@@ -222,6 +323,7 @@ class AttendanceReconciliationService
                 'attendance_reconciliation_id' => $reconciliationId,
                 'attendance_day_id' => $day->getKey(),
                 'employee_id' => $day->employee_id,
+                'assigned_to_user_id' => $assigneeId,
                 'exception_code' => $exception['code'],
                 'source' => $exception['source'],
                 'severity' => 'warning',
@@ -239,6 +341,12 @@ class AttendanceReconciliationService
                     app(NotificationPublisher::class)->publish((int) $recipientId,
                         'attendance.exception.open', 'attendance_exception', 'attendance_exception', (int) $exceptionId,
                         'Attendance record needs review', 'A work record has a discrepancy to review.');
+                }
+                if ($exceptionId !== null && $assigneeId !== null) {
+                    app(NotificationPublisher::class)->publish((int) $assigneeId,
+                        'attendance.exception.open', 'attendance_exception', 'attendance_exception', (int) $exceptionId,
+                        'Attendance reconciliation needs review', 'A discrepancy is waiting in the HR review queue.',
+                        requiredPermission: 'attendance.reconciliation.review');
                 }
             }
         }

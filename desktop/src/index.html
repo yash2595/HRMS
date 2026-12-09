@@ -76,7 +76,7 @@
         <div>
           <h2>Connected desktop</h2>
           <p class="hint">Device ID: <code id="paired-device-id"></code></p>
-          <p class="hint">This secure pairing is saved on this computer and reused after restarts. Sign in to the web portal to resume tracking; each new computer needs one initial pairing.</p>
+          <p class="hint">This secure device pairing is saved on this computer and reused after restarts. After the desktop starts, sign in to the web portal and start a new work session; tracking never resumes from a saved session. Each new computer needs one initial pairing.</p>
         </div>
         <div class="controls">
           <button id="sync-now" type="button">Sync now</button>
@@ -84,6 +84,13 @@
           <button id="revoke-device" type="button" class="danger">Revoke device</button>
         </div>
       </div>
+    </section>
+
+    <section id="location-controls" class="settings" aria-labelledby="location-heading" hidden>
+      <h2 id="location-heading">Office location verification</h2>
+      <p class="hint">During an office System Work session, the HRMS needs a fresh location check to authorize activity. Location is requested only after you enable it here. Coordinates are sent for office geofence verification; they are not collected during WFH or other work modes.</p>
+      <label class="location-consent"><input id="share-office-location" type="checkbox"> Allow location checks while this office session is active</label>
+      <p id="location-status" class="hint" role="status" aria-live="polite"></p>
     </section>
 
     <section class="settings" aria-labelledby="settings-heading">

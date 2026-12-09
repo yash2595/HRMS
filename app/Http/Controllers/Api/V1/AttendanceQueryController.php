@@ -33,6 +33,7 @@ class AttendanceQueryController extends Controller
             ->join('employees', 'employees.id', '=', 'locations.employee_id')
             ->leftJoin('offices as sites', DB::raw('sites.id'), '=', DB::raw("COALESCE(sessions.office_id, {$officeSql})"))
             ->where('locations.employee_id', $record->getKey())
+            ->where('locations.event_type', '!=', 'continuous_sample')
             ->where('locations.captured_at_utc', '>=', $filters['from'].' 00:00:00')
             ->where('locations.captured_at_utc', '<', (new \DateTimeImmutable($filters['to']))->modify('+1 day')->format('Y-m-d').' 00:00:00')
             ->select('locations.id', 'locations.event_type', 'locations.verification_status',

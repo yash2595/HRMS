@@ -73,6 +73,32 @@ test('API requests require HTTPS and refuse redirects while keeping bearer token
   assert.ok(request.options.signal);
 });
 
+test('desktop heartbeat sends office location only after explicit sharing is enabled', async () => {
+  let request;
+  const client = new DesktopApiClient('https://hrms.example.test', {
+    fetchImpl: async (_url, options) => {
+      request = options;
+      return { ok: true, json: async () => ({ data: {} }) };
+    },
+  });
+  await client.heartbeat('device-token', 'system_active', '2026-12-09T09:00:00.000Z', 17);
+  assert.equal('location_sample' in JSON.parse(request.body), false);
+  assert.equal('location_sharing_enabled' in JSON.parse(request.body), false);
+
+  const sample = {
+    latitude: 28.6,
+    longitude: 77.2,
+    accuracy_meters: 25,
+    captured_at_utc: '2026-12-09T09:00:00.000Z',
+  };
+  await client.heartbeat('device-token', 'system_active', '2026-12-09T09:00:15.000Z', 17, {
+    locationSharingEnabled: true,
+    locationSample: sample,
+  });
+  assert.deepEqual(JSON.parse(request.body).location_sample, sample);
+  assert.equal(JSON.parse(request.body).location_sharing_enabled, true);
+});
+
 test('pairing enrollment is exchanged only with the configured HTTPS origin', async () => {
   let request;
   const client = new DesktopApiClient('https://hrms.example.test', {

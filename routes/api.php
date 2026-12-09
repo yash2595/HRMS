@@ -388,6 +388,25 @@ Route::prefix('v1')
         Route::get('/attendance/me/summary', [AttendanceQueryController::class, 'ownSummary'])->name('api.v1.attendance.me.summary');
         Route::get('/attendance/discrepancies', [AttendanceDiscrepancyController::class, 'index'])
             ->name('api.v1.attendance.discrepancies.index');
+        Route::get('/attendance/reconciliations', [AttendanceReconciliationController::class, 'index'])
+            ->middleware('permission:attendance.reconciliation.review')
+            ->name('api.v1.attendance.reconciliations.index');
+        Route::get('/attendance/reconciliation-rules', [AttendanceReconciliationController::class, 'rules'])
+            ->middleware('permission:attendance.reconciliation.review')
+            ->name('api.v1.attendance.reconciliation-rules.index');
+        Route::get('/attendance/reconciliation-rules/history', [AttendanceReconciliationController::class, 'ruleHistory'])
+            ->middleware('permission:attendance.reconciliation.review')
+            ->name('api.v1.attendance.reconciliation-rules.history');
+        Route::put('/attendance/reconciliation-rules', [AttendanceReconciliationController::class, 'publishRules'])
+            ->middleware(['permission:attendance.reconciliation.rules.manage', 'throttle:10,1'])->name('api.v1.attendance.reconciliation-rules.publish');
+        Route::post('/attendance/reconciliations/{reconciliation}/decision', [AttendanceReconciliationController::class, 'decide'])
+            ->whereNumber('reconciliation')->middleware(['permission:attendance.reconciliation.review', 'throttle:20,1'])->name('api.v1.attendance.reconciliations.decision');
+        Route::post('/attendance/reconciliations/{reconciliation}/unlock', [AttendanceReconciliationController::class, 'unlock'])
+            ->whereNumber('reconciliation')->middleware(['permission:attendance.reconciliation.unlock', 'throttle:10,1'])->name('api.v1.attendance.reconciliations.unlock');
+        Route::post('/attendance/discrepancies/{exception}/acknowledge', [AttendanceReconciliationController::class, 'acknowledge'])
+            ->whereNumber('exception')->middleware(['permission:attendance.reconciliation.review', 'throttle:20,1'])->name('api.v1.attendance.discrepancies.acknowledge');
+        Route::post('/attendance/discrepancies/{exception}/resolve', [AttendanceReconciliationController::class, 'resolve'])
+            ->whereNumber('exception')->middleware(['permission:attendance.reconciliation.review', 'throttle:20,1'])->name('api.v1.attendance.discrepancies.resolve');
         Route::get('/attendance/employees/{employee}/days', [AttendanceQueryController::class, 'history'])
             ->whereNumber('employee')->name('api.v1.attendance.employees.days');
         Route::get('/attendance/employees/{employee}/summary', [AttendanceQueryController::class, 'summary'])
@@ -527,10 +546,18 @@ Route::prefix('v1')
             ->middleware('throttle:10,1')->name('api.v1.leave.applications.store');
         Route::get('/leave/applications/{application}', [LeaveManagementController::class, 'showApplication'])
             ->whereNumber('application')->name('api.v1.leave.applications.show');
+        Route::patch('/leave/applications/{application}', [LeaveManagementController::class, 'updateApplication'])
+            ->whereNumber('application')->middleware('throttle:10,1')->name('api.v1.leave.applications.update');
         Route::post('/leave/applications/{application}/cancel', [LeaveManagementController::class, 'cancelApplication'])
             ->whereNumber('application')->middleware('throttle:10,1')->name('api.v1.leave.applications.cancel');
         Route::post('/leave/applications/{application}/clarification-response', [LeaveManagementController::class, 'respondToClarification'])
             ->whereNumber('application')->middleware('throttle:10,1')->name('api.v1.leave.applications.respond');
+        Route::post('/leave/applications/{application}/approve', [LeaveManagementController::class, 'approveApplication'])
+            ->whereNumber('application')->middleware('throttle:10,1')->name('api.v1.leave.applications.approve');
+        Route::post('/leave/applications/{application}/reject', [LeaveManagementController::class, 'rejectApplication'])
+            ->whereNumber('application')->middleware('throttle:10,1')->name('api.v1.leave.applications.reject');
+        Route::post('/leave/applications/{application}/request-modification', [LeaveManagementController::class, 'requestModification'])
+            ->whereNumber('application')->middleware('throttle:10,1')->name('api.v1.leave.applications.request-modification');
         Route::post('/leave/types', [LeaveManagementController::class, 'storeType'])
             ->middleware('throttle:20,1')->name('api.v1.leave.types.store');
         Route::get('/leave/policies', [LeaveManagementController::class, 'policies'])->name('api.v1.leave.policies.index');

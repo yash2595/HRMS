@@ -468,6 +468,8 @@ class BiometricIngestionService
                     $occurredAt,
                     $data['source_event_type'],
                 );
+            } elseif ($result === 'ambiguous_duplicate' && $employee !== null && $occurredAt !== null) {
+                $this->attendanceSync->refreshAfterSourceChange($employee, $occurredAt);
             }
         }
 

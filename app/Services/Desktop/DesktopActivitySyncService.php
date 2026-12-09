@@ -133,6 +133,10 @@ class DesktopActivitySyncService
                 $newIntervals[] = $interval;
             }
 
+            $locationSamples = $newIntervals === [] ? [] : $this->locationSamples($employee, $session, $newIntervals, $now);
+            $sharedPolicyInput = $newIntervals === [] ? [] : app(\App\Services\Attendance\AttendancePolicyContextResolver::class)
+                ->forLogin($employee, $newIntervals[0]['started_at_utc'], 'UNVERIFIABLE');
+
             foreach ($newIntervals as $interval) {
                 $start = $interval['started_at_utc'];
                 $end = $interval['ended_at_utc'];
@@ -162,17 +166,16 @@ class DesktopActivitySyncService
                     throw ValidationException::withMessages(['intervals' => 'An activity interval overlaps a break.']);
                 }
 
+                $wfhApproval = null;
                 if ($session->work_mode === 'remote') {
-                    $remoteEligibilityCoversInterval = $employee->wfhRequests()
-                        ->where('status', 'approved')
-                        ->whereNull('revoked_at_utc')
+                    $wfhApproval = $employee->wfhRequests()
+                        ->whereIn('status', ['approved', 'revoked'])
                         ->where('starts_at_utc', '<=', $start->format('Y-m-d H:i:s.u'))
                         ->where('ends_at_utc', '>=', $end->format('Y-m-d H:i:s.u'))
+                        ->where(fn ($query) => $query->whereNull('revoked_at_utc')
+                            ->orWhere('revoked_at_utc', '>=', $end->format('Y-m-d H:i:s.u')))
                         ->lockForUpdate()
-                        ->exists();
-                    if (! $remoteEligibilityCoversInterval) {
-                        throw new ValidationException(['intervals' => 'Remote activity is not covered by a valid approved work-from-home window.']);
-                    }
+                        ->first(['id']);
                 }
 
                 $overlap = DesktopActivityInterval::query()
@@ -200,6 +203,42 @@ class DesktopActivitySyncService
                     'payload_hash' => $interval['payload_hash'],
                     'received_at_utc' => $now->format('Y-m-d H:i:s.u'),
                 ])->save();
+                $policyInput = $sharedPolicyInput;
+                $policyInput['server_time_utc'] = $start->toIso8601String();
+                $policyInput['interval_start_at_utc'] = $start->toIso8601String();
+                $policyInput['interval_end_at_utc'] = $end->toIso8601String();
+                $policyInput['interval_policy_boundary_crossed'] = false;
+                if ($session->work_mode === 'office') {
+                    [$locationStatus, $outsideConfirmed] = $this->locationState($locationSamples, $start);
+                    $policyInput['interval_policy_boundary_crossed'] = $this->locationPolicyChangedWithin($locationSamples, $start, $end);
+                } elseif ($session->work_mode === 'remote') {
+                    $locationStatus = $wfhApproval === null ? 'UNVERIFIABLE' : 'OUTSIDE';
+                    $outsideConfirmed = false;
+                    $policyInput['wfh_active'] = $wfhApproval !== null;
+                    $policyInput['wfh_approval_id'] = $wfhApproval?->id === null ? null : (int) $wfhApproval->id;
+                } else {
+                    $fromDuty = app(\App\Services\Employees\OfficialDutyEligibilityResolver::class)
+                        ->approvedFieldAccessId($employee, $start);
+                    $toDuty = app(\App\Services\Employees\OfficialDutyEligibilityResolver::class)
+                        ->approvedFieldAccessId($employee, $end->subMicrosecond());
+                    $outingId = $fromDuty !== null && $fromDuty === $toDuty ? $fromDuty : null;
+                    $locationStatus = 'OUTSIDE';
+                    $outsideConfirmed = false;
+                    $policyInput['outing_active'] = $outingId !== null;
+                    $policyInput['outing_approval_id'] = $outingId;
+                }
+                $policyInput['evidence']['location_status'] = $locationStatus;
+                $policyInput['device_info']['session_active'] = true;
+                $policyInput['session_state']['outside_confirmation_complete'] = $outsideConfirmed;
+                $policyInput['active_minutes'] = $interval['activity_state'] === 'system_active'
+                    ? intdiv(max(0, $end->getTimestamp() - $start->getTimestamp()), 60) : 0;
+                app(\App\Services\Attendance\AttendancePolicyDecisionService::class)->evaluateAndRecord(
+                    $policyInput,
+                    (int) $employee->getKey(),
+                    'activity_interval',
+                    (int) $session->getKey(),
+                    (int) $row->getKey(),
+                );
                 $accepted[] = $interval['client_event_uuid'];
             }
 
@@ -208,6 +247,109 @@ class DesktopActivitySyncService
                 'duplicate_event_uuids' => $duplicates,
             ];
         }, 3);
+    }
+
+    /** @param list<array<string, mixed>> $intervals
+     *  @return list<array{verification_status: string, captured_at_utc: string}>
+     */
+    private function locationSamples(Employee $employee, AttendanceSession $session, array $intervals, CarbonImmutable $now): array
+    {
+        $maxAge = max(1, (int) config('attendance_policy.location_max_age_seconds', 120));
+        $earliest = $intervals[0]['started_at_utc']->subSeconds($maxAge * 2)->format('Y-m-d H:i:s.u');
+
+        return DB::table('attendance_location_records')
+            ->where('employee_id', $employee->getKey())
+            ->where('attendance_session_id', $session->getKey())
+            ->where('event_type', 'continuous_sample')
+            ->where('captured_at_utc', '>=', $earliest)
+            ->where('captured_at_utc', '<=', $now->format('Y-m-d H:i:s.u'))
+            ->orderBy('captured_at_utc')->orderBy('id')
+            ->get(['verification_status', 'captured_at_utc'])
+            ->map(static fn (object $sample): array => [
+                'verification_status' => (string) $sample->verification_status,
+                'captured_at_utc' => (string) $sample->captured_at_utc,
+            ])->all();
+    }
+
+    /** @param list<array{verification_status: string, captured_at_utc: string}> $samples
+     *  @return array{0: string, 1: bool}
+     */
+    private function locationState(array $samples, CarbonImmutable $at): array
+    {
+        $maxAge = max(1, (int) config('attendance_policy.location_max_age_seconds', 120));
+        $confirmationCount = max(1, (int) config('attendance_policy.outside_confirmation_samples', 3));
+        $sampleInterval = max(1, (int) config('attendance_policy.location_sample_interval_seconds', 15));
+        $latestIndex = null;
+        foreach ($samples as $index => $sample) {
+            if (CarbonImmutable::parse($sample['captured_at_utc'])->utc()->lessThanOrEqualTo($at)) {
+                $latestIndex = $index;
+            } else {
+                break;
+            }
+        }
+        if ($latestIndex === null) {
+            return ['UNVERIFIABLE', false];
+        }
+        $latest = $samples[$latestIndex];
+        $latestAt = CarbonImmutable::parse($latest['captured_at_utc'])->utc();
+        if ($at->utc()->getTimestamp() - $latestAt->getTimestamp() > $maxAge) {
+            return ['UNVERIFIABLE', false];
+        }
+        if ($latest['verification_status'] === 'verified') {
+            return ['INSIDE', false];
+        }
+        if ($latest['verification_status'] !== 'outside_geofence') {
+            return ['UNVERIFIABLE', false];
+        }
+
+        $confirmed = 1;
+        $laterAt = $latestAt;
+        for ($index = $latestIndex - 1; $index >= 0; $index--) {
+            $sample = $samples[$index];
+            if ($sample['verification_status'] !== 'outside_geofence') {
+                break;
+            }
+            $sampleAt = CarbonImmutable::parse($sample['captured_at_utc'])->utc();
+            if ($laterAt->getTimestamp() - $sampleAt->getTimestamp() > $sampleInterval * 2) {
+                break;
+            }
+            $confirmed++;
+            $laterAt = $sampleAt;
+        }
+
+        return ['OUTSIDE', $confirmed >= $confirmationCount];
+    }
+
+    /**
+     * Keep a raw interval non-countable if verified office status changed inside
+     * it. The immutable source interval is retained; partial credit needs a
+     * separately bounded policy decision and is not inferred from the raw row.
+     *
+     * @param list<array{verification_status: string, captured_at_utc: string}> $samples
+     */
+    private function locationPolicyChangedWithin(array $samples, CarbonImmutable $start, CarbonImmutable $end): bool
+    {
+        [$initialState, $initialOutsideConfirmed] = $this->locationState($samples, $start);
+        $previousState = $initialState === 'OUTSIDE' && ! $initialOutsideConfirmed
+            ? 'OUTSIDE_PENDING_CONFIRMATION'
+            : $initialState;
+        foreach ($samples as $sample) {
+            $sampleAt = CarbonImmutable::parse($sample['captured_at_utc'])->utc();
+            if ($sampleAt <= $start || $sampleAt >= $end) {
+                continue;
+            }
+
+            [$state, $outsideConfirmed] = $this->locationState($samples, $sampleAt);
+            if ($state === 'OUTSIDE' && ! $outsideConfirmed) {
+                continue;
+            }
+            if ($state !== $previousState) {
+                return true;
+            }
+            $previousState = $state;
+        }
+
+        return false;
     }
 
     /** @param list<array<string, mixed>> $rawIntervals

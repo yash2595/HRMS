@@ -195,6 +195,9 @@ class WorkModeService
             ->get(['mode', 'started_at_utc', 'ended_at_utc']);
         $activity = $ids === [] ? collect() : DesktopActivityInterval::query()
             ->whereIn('attendance_session_id', $ids)
+            ->addSelect(['policy_countable' => DB::table('attendance_policy_decisions as decisions')
+                ->select('countable')->whereColumn('decisions.desktop_activity_interval_id', 'desktop_activity_intervals.id')
+                ->orderByDesc('evaluated_at_utc')->orderByDesc('id')->limit(1)])
             ->get(['activity_state', 'connectivity_state', 'started_at_utc', 'ended_at_utc']);
         $sessionRanges = $sessions->map(fn ($row) => ['started_at_utc' => $row->check_in_at_utc, 'ended_at_utc' => $row->check_out_at_utc])->all();
         $breakRanges = $breaks->map(fn ($row) => ['started_at_utc' => $row->started_at_utc, 'ended_at_utc' => $row->ended_at_utc])->all();
@@ -216,6 +219,7 @@ class WorkModeService
             $activity->map(fn ($row) => [
                 'activity_state' => $row->activity_state,
                 'connection_state' => $row->connectivity_state,
+                'policy_countable' => $row->policy_countable !== null && (bool) $row->policy_countable,
                 'started_at_utc' => $row->started_at_utc,
                 'ended_at_utc' => $row->ended_at_utc,
             ])->all(),
@@ -239,7 +243,11 @@ class WorkModeService
         $liveModes = $liveIds === [] ? collect() : AttendanceWorkModeInterval::query()
             ->whereIn('attendance_session_id', $liveIds)->get(['mode', 'started_at_utc', 'ended_at_utc']);
         $liveIntervalRows = $liveIds === [] ? collect() : DesktopActivityInterval::query()
-            ->whereIn('attendance_session_id', $liveIds)->get(['activity_state', 'connectivity_state', 'started_at_utc', 'ended_at_utc']);
+            ->whereIn('attendance_session_id', $liveIds)
+            ->addSelect(['policy_countable' => DB::table('attendance_policy_decisions as decisions')
+                ->select('countable')->whereColumn('decisions.desktop_activity_interval_id', 'desktop_activity_intervals.id')
+                ->orderByDesc('evaluated_at_utc')->orderByDesc('id')->limit(1)])
+            ->get(['activity_state', 'connectivity_state', 'started_at_utc', 'ended_at_utc']);
         $liveActivityTotals = $liveSessionRanges === [] ? [
             'gross_recorded_seconds' => 0, 'net_recorded_seconds' => 0, 'break_seconds' => 0,
             'system_work_seconds' => 0, 'system_active_seconds' => 0, 'system_idle_seconds' => 0,
@@ -253,6 +261,7 @@ class WorkModeService
             $liveIntervalRows->map(fn ($r) => [
                 'activity_state' => $r->activity_state,
                 'connection_state' => $r->connectivity_state,
+                'policy_countable' => $r->policy_countable !== null && (bool) $r->policy_countable,
                 'started_at_utc' => $r->started_at_utc,
                 'ended_at_utc' => $r->ended_at_utc,
             ])->all(),
@@ -310,6 +319,9 @@ class WorkModeService
             ->get(['attendance_session_id', 'mode', 'started_at_utc', 'ended_at_utc'])->groupBy('attendance_session_id');
         $computer = $sessionIds === [] ? collect() : DesktopActivityInterval::query()
             ->whereIn('attendance_session_id', $sessionIds)
+            ->addSelect(['policy_countable' => DB::table('attendance_policy_decisions as decisions')
+                ->select('countable')->whereColumn('decisions.desktop_activity_interval_id', 'desktop_activity_intervals.id')
+                ->orderByDesc('evaluated_at_utc')->orderByDesc('id')->limit(1)])
             ->get(['attendance_session_id', 'activity_state', 'connectivity_state', 'started_at_utc', 'ended_at_utc'])->groupBy('attendance_session_id');
         $approved = DB::table('overtime_requests')->whereIn('attendance_day_id', $dayIds)->where('status', 'approved')
             ->groupBy('attendance_day_id')->select('attendance_day_id')->selectRaw('SUM(approved_minutes) AS minutes')
@@ -335,6 +347,7 @@ class WorkModeService
                 ->map(fn (DesktopActivityInterval $interval): array => [
                     'activity_state' => $interval->activity_state,
                     'connection_state' => $interval->connectivity_state,
+                    'policy_countable' => $interval->policy_countable !== null && (bool) $interval->policy_countable,
                     'started_at_utc' => $interval->started_at_utc,
                     'ended_at_utc' => $interval->ended_at_utc,
                 ])->all();

@@ -18,6 +18,7 @@ class SecureTwoFactorChallenge extends RedirectIfTwoFactorAuthenticatable
     {
         $mode = $request->session()->pull('auth.login_mode_pending');
         $locationCapturedAt = $request->session()->pull('auth.login_location_captured_at');
+        $policyLocationStatus = $request->session()->pull('auth.login_policy_location_status');
         $setupUserId = (int) $request->session()->pull('auth.initial_organization_setup_pending', 0);
         $initialSetup = $user instanceof User && $setupUserId === (int) $user->getKey()
             && app(InitialOrganizationSetupService::class)->mayStart($user);
@@ -27,8 +28,9 @@ class SecureTwoFactorChallenge extends RedirectIfTwoFactorAuthenticatable
         $temporaryGeofenceBypass = $user instanceof User && $mode === 'temporary_geofence_exempt'
             && ! $initialSetup && $user->employee !== null
             && app(LoginLocationPolicy::class)->temporaryGeofenceBypassActive();
-        if (! $user instanceof User || ! in_array($mode, ['location', 'wfh_exempt', 'admin_exempt', 'temporary_geofence_exempt'], true)
+        if (! $user instanceof User || ! in_array($mode, ['location', 'wfh_exempt', 'admin_exempt', 'temporary_geofence_exempt', 'policy_no_location'], true)
             || ($mode === 'admin_exempt' && ! $user->hasRole('Admin', 'web'))
+            || ($mode === 'policy_no_location' && ($user->employee === null || ! is_string($policyLocationStatus)))
             || ($mode === 'temporary_geofence_exempt' && ! $temporaryGeofenceBypass) || $ttl < 30 || $ttl > 600) {
             $request->session()->invalidate();
             $request->session()->regenerateToken();
@@ -63,6 +65,7 @@ class SecureTwoFactorChallenge extends RedirectIfTwoFactorAuthenticatable
             'mode' => $mode,
             'initial_organization_setup' => $initialSetup,
             'location_captured_at' => $locationCapturedAt,
+            'policy_location_status' => $policyLocationStatus,
             'remember' => $remember,
             'expires_at' => $expiresAt->format('Y-m-d H:i:s.u'),
         ]);
