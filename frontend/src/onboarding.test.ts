@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buildEducationRecordPayload, buildEmploymentClassification, buildEmploymentRecordPayload, buildOnboardingAddressPayload,
-  calculateEmploymentDuration, educationDraftFromOption, emptyEmployerDraft, formatFriendlyDocumentLabel,
+  calculateEmploymentDuration, certificateTypeOptionsForQualification, educationDraftFromOption, emptyEmployerDraft, formatFriendlyDocumentLabel,
   matchEducationOptionKey, onboardingAddressAndContactsComplete,
   onboardingDashboardAllowed, onboardingEducationComplete,
   onboardingEmploymentComplete, onboardingPersonalComplete, onboardingPoliciesComplete, onboardingSectionBlocker,
@@ -285,5 +285,11 @@ describe('candidate onboarding contracts', () => {
     expect(label).toContain('200 KB');
     expect(label).toContain('Pending verification');
     expect(label).not.toContain('987');
+    expect(certificateTypeOptionsForQualification('tenth')).toEqual([['10th_passing', '10th Passing Certificate']]);
+    expect(certificateTypeOptionsForQualification('undergraduate').map(([k]) => k)).toEqual([
+      'undergraduate_degree',
+      'provisional_degree',
+    ]);
+    expect(certificateTypeOptionsForQualification('other').length).toBe(10);
   });
 });

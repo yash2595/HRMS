@@ -7,7 +7,7 @@ import { activationCodeSuccessNotice, activeProvisioningRows, buildEmployeeProvi
 import { formatDateOnly, formatEnumText, formatFieldLabel, formatTimestamp } from './format';
 import {
   apiBlob, buildEducationRecordPayload, buildEmploymentClassification, buildEmploymentRecordPayload, buildOnboardingAddressPayload,
-  calculateEmploymentDuration, EDUCATION_CERTIFICATE_TYPE_OPTIONS, EDUCATION_QUALIFICATION_OPTIONS,
+  calculateEmploymentDuration, certificateTypeOptionsForQualification, EDUCATION_QUALIFICATION_OPTIONS,
   educationDraftFromOption, educationDraftFromRecord, employerDraftFromRecord, formatEmploymentDurationSummary,
   formatFriendlyDocumentLabel, loadCandidate, loadReviewDetails, loadReviewQueue, matchEducationOptionKey,
   onboardingAddressAndContactsComplete, onboardingDocumentsComplete, onboardingEducationComplete, onboardingEmploymentComplete,
@@ -1005,6 +1005,8 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
                     || draft.qualification.trim().toLowerCase().startsWith('professional certification');
                   const marksheetRequired = draft.qualification_status === 'completed' && !isCertification;
                   const certRequired = draft.qualification_status === 'completed';
+                  const scopedCertTypeOptions = certificateTypeOptionsForQualification(slot.optionKey, draft.qualification);
+                  const docQualName = draft.qualification.trim() || optionMeta?.badge || 'education';
 
                   return <article className="onboarding-employer-card" key={slot.slotKey}>
                     <div className="onboarding-employer-head">
@@ -1061,12 +1063,19 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
                             {renderDocStatus(attachedCert, draft.certificate_document_id, certRequired ? 'Required for completed qualification' : 'Optional while pursuing/discontinued', 'Certificate')}
                           </div>
                           <div className="onboarding-form">
-                            <SelectField idPrefix={idPrefix} label="Certificate type" value={draft.certificate_type} onChange={updateEduField('certificate_type')} emptyLabel="Select certificate type…" options={[...EDUCATION_CERTIFICATE_TYPE_OPTIONS]} />
+                            {scopedCertTypeOptions.length === 1 ? (
+                              <div className="onboarding-field">
+                                <span>Certificate type</span>
+                                <div className="onboarding-readonly-value">{scopedCertTypeOptions[0][1]}</div>
+                              </div>
+                            ) : (
+                              <SelectField idPrefix={idPrefix} label="Certificate type" value={draft.certificate_type} onChange={updateEduField('certificate_type')} emptyLabel="Select certificate type…" options={scopedCertTypeOptions} />
+                            )}
                             <label className="onboarding-field" htmlFor={`${idPrefix}-upload-cert`}>
-                              <span>Upload education certificate</span>
+                              <span>Upload {docQualName} certificate</span>
                               <input
                                 id={`${idPrefix}-upload-cert`}
-                                aria-label={`Upload education certificate for ${draft.qualification || `qualification ${index + 1}`}`}
+                                aria-label={`Upload education certificate for ${docQualName}`}
                                 className="onboarding-file-input"
                                 type="file"
                                 accept="application/pdf,image/jpeg,image/png"
@@ -1093,22 +1102,22 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
                           </div>
                         </div>
 
-                        <div className="edu-doc-box">
+                        {!isCertification && <div className="edu-doc-box">
                           <div className="edu-doc-box-head">
                             <strong>Marksheet document{marksheetRequired && <span className="required-star" aria-hidden="true"> *</span>}</strong>
                             {renderDocStatus(
                               attachedMarksheet,
                               draft.marksheet_document_id,
-                              isCertification ? 'Not required for Professional Certification' : marksheetRequired ? 'Required for completed qualification' : 'Optional',
+                              marksheetRequired ? 'Required for completed qualification' : 'Optional',
                               'Marksheet',
                             )}
                           </div>
                           <div className="onboarding-form">
                             <label className="onboarding-field" htmlFor={`${idPrefix}-upload-marksheet`}>
-                              <span>Upload education marksheet</span>
+                              <span>Upload {docQualName} marksheet</span>
                               <input
                                 id={`${idPrefix}-upload-marksheet`}
-                                aria-label={`Upload education marksheet for ${draft.qualification || `qualification ${index + 1}`}`}
+                                aria-label={`Upload education marksheet for ${docQualName}`}
                                 className="onboarding-file-input"
                                 type="file"
                                 accept="application/pdf,image/jpeg,image/png"
@@ -1133,7 +1142,7 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
                               />
                             )}
                           </div>
-                        </div>
+                        </div>}
                       </div>
 
                       <div className="onboarding-actions">

@@ -191,6 +191,29 @@ export function defaultCertificateTypeForQualification(qualification: string, fa
     ?? 'other_educational_certificate';
 }
 
+const CERTIFICATE_TYPE_BY_OPTION: Record<string, string[]> = {
+  tenth: ['10th_passing'],
+  twelfth: ['12th_passing'],
+  iti: ['iti_certificate'],
+  diploma: ['diploma_certificate', 'provisional_degree'],
+  undergraduate: ['undergraduate_degree', 'provisional_degree'],
+  postgraduate: ['postgraduate_degree', 'provisional_degree'],
+  doctorate: ['doctorate_certificate', 'provisional_degree'],
+  professional_certification: ['professional_certification'],
+};
+
+export function certificateTypeOptionsForQualification(
+  optionKey: string,
+  qualification = '',
+): Array<[string, string]> {
+  const resolvedKey = optionKey === 'other' && qualification.trim()
+    ? matchEducationOptionKey(qualification)
+    : optionKey;
+  const allowed = CERTIFICATE_TYPE_BY_OPTION[resolvedKey];
+  if (!allowed) return [...EDUCATION_CERTIFICATE_TYPE_OPTIONS];
+  return EDUCATION_CERTIFICATE_TYPE_OPTIONS.filter(([key]) => allowed.includes(key));
+}
+
 export function educationDraftFromOption(optionKey: string): EducationDraft {
   const option = EDUCATION_QUALIFICATION_OPTIONS.find((item) => item.key === optionKey)
     ?? EDUCATION_QUALIFICATION_OPTIONS[EDUCATION_QUALIFICATION_OPTIONS.length - 1];
