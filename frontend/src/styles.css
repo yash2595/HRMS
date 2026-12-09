@@ -4898,16 +4898,91 @@ details.role-lifecycle-row[open] > summary {
   padding: 2px 0;
 }
 
-.onboarding-card > .onboarding-stage {
+.onboarding-card > .onboarding-watch-progress {
   display: grid;
-  gap: 6px;
+  gap: 12px;
   margin: 0 0 18px;
   padding: 16px 18px;
+  border-radius: 16px;
+  border-color: color-mix(in srgb, var(--a) 30%, var(--ln));
+  background: color-mix(in srgb, var(--cd) 76%, transparent);
 }
 
-.onboarding-stage progress {
-  accent-color: var(--a);
+.onboarding-card > .onboarding-watch-progress.completed {
+  border-color: rgba(16, 185, 129, .5);
+}
+
+.onboarding-watch-progress .onboarding-watch-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.onboarding-watch-progress .onboarding-watch-clock {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  margin-top: 4px;
+  font-size: 20px;
+  font-weight: 750;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  text-transform: none;
+}
+
+.onboarding-watch-progress .onboarding-watch-total {
+  display: inline;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--mu);
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.onboarding-watch-progress .onboarding-watch-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 12px;
   border-radius: 999px;
+  border: 1px solid var(--ln);
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: none;
+  letter-spacing: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.onboarding-watch-progress .onboarding-watch-badge.live {
+  border-color: color-mix(in srgb, var(--a) 55%, var(--ln));
+  background: color-mix(in srgb, var(--a) 16%, transparent);
+  color: #8ff2d8;
+}
+
+.onboarding-watch-progress .onboarding-watch-badge.completed {
+  border-color: rgba(16, 185, 129, .5);
+  background: rgba(16, 185, 129, .2);
+  color: #6ee7b7;
+}
+
+.onboarding-watch-progress .onboarding-watch-track {
+  width: 100%;
+  height: 9px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ink) 12%, transparent);
+  overflow: hidden;
+}
+
+.onboarding-watch-progress .onboarding-watch-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--a), #59e6c9);
+  box-shadow: 0 0 12px color-mix(in srgb, var(--a) 45%, transparent);
+  transition: width .35s ease;
 }
 
 .onboarding-card > iframe,

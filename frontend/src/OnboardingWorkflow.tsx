@@ -613,10 +613,32 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
       return <Panel title="Step 3 · HR Policy Video">
       <p className="status">Watch the full HR policy walkthrough video from start to finish. Completed playback unlocks the next step.</p>
       {!snapshot.orientation.configured ? <p className="form-error" role="status">Orientation video is not configured yet. HR or Admin must upload a video on Policies before you can proceed.</p> : <>
-        <div className="onboarding-stage">
-          <span>Verified watch progress</span>
-          <strong>{duration ? `${formatVideoClock(displayedWatched)} / ${formatVideoClock(duration)} (${watchedPercent}%)` : 'Unavailable'}</strong>
-          {duration > 0 && <progress max={duration} value={displayedWatched} style={{ width: '100%', height: 8, marginTop: 8 }} />}
+        <div className={`onboarding-stage onboarding-watch-progress${snapshot.orientation.completed_at_utc ? ' completed' : ''}`}>
+          <div className="onboarding-watch-head">
+            <div>
+              <span className="onboarding-watch-kicker">Verified watch progress</span>
+              <strong className="onboarding-watch-clock">
+                {duration ? <>{formatVideoClock(displayedWatched)} <span className="onboarding-watch-total">/ {formatVideoClock(duration)}</span></> : 'Unavailable'}
+              </strong>
+            </div>
+            {duration > 0 && (
+              <span className={`onboarding-watch-badge${snapshot.orientation.completed_at_utc ? ' completed' : ytPlaying || videoPlaying ? ' live' : ''}`}>
+                {snapshot.orientation.completed_at_utc ? 'Completed · 100%' : `${watchedPercent}% watched`}
+              </span>
+            )}
+          </div>
+          {duration > 0 && (
+            <div
+              className="onboarding-watch-track"
+              role="progressbar"
+              aria-label="Verified watch progress"
+              aria-valuemin={0}
+              aria-valuemax={duration}
+              aria-valuenow={displayedWatched}
+            >
+              <div className="onboarding-watch-fill" style={{ width: `${watchedPercent}%` }} />
+            </div>
+          )}
         </div>
         {snapshot.orientation.completed_at_utc ? <>
           <p className="success-notice">Orientation video completed at {formatTimestamp(snapshot.orientation.completed_at_utc)}. All onboarding details are now unlocked.</p>
