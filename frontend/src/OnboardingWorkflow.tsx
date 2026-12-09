@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, api } from './api';
 import { InvitationActivationCode } from './InvitationActivationCode';
+import { OrientationVideoPlayer } from './OrientationVideoPlayer';
 import { PolicyPdfReader } from './PolicyPdfReader';
 import { activationCodeSuccessNotice, activeProvisioningRows, buildEmployeeProvisioningPayload, changeProvisioningDepartment, changeProvisioningOffice, employeeEmploymentTypeOptions, provisioningDesignations, provisioningTeams } from './employeeProvisioning';
 import { formatDateOnly, formatEnumText, formatFieldLabel, formatTimestamp } from './format';
@@ -188,11 +189,9 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
   const [videoError, setVideoError] = useState('');
   const [videoFinalizing, setVideoFinalizing] = useState(false);
   const [videoPlaying, setVideoPlaying] = useState(false);
-  const [videoMuted, setVideoMuted] = useState(false);
   const [watchedSeconds, setWatchedSeconds] = useState(snapshot.orientation.verified_position_seconds ?? 0);
   const videoCurrentTime = useRef(snapshot.orientation.position_seconds ?? 0);
   const lastYtTimeUpdateMs = useRef(0);
-  const videoRef = useRef<HTMLVideoElement>(null);
   const youtubeRef = useRef<HTMLIFrameElement>(null);
   const ytPlayerRef = useRef<YoutubePlayerInstance | null>(null);
   const ytBoundIframeRef = useRef<HTMLIFrameElement | null>(null);
@@ -675,63 +674,14 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
               }
             }} />
         </> : <>
-          {!videoUrl ? <button type="button" className="primary-button" disabled={busy} onClick={() => void loadOrientationVideo(snapshot.orientation)}>Load orientation video</button> : <div style={{ display: 'grid', gap: 10 }}>
-            <video ref={videoRef} className="orientation-video" src={videoUrl} playsInline preload="metadata" disablePictureInPicture
-              controlsList="nodownload noplaybackrate"
-              onContextMenu={(e) => e.preventDefault()}
-              onLoadedMetadata={(event) => {
-                const startAt = Math.min(snapshot.orientation.position_seconds || 0, Math.max(0, (event.currentTarget.duration || 0) - 0.5));
-                if (startAt > 0) event.currentTarget.currentTime = startAt;
-                event.currentTarget.playbackRate = 1;
-              }}
-              onRateChange={(event) => {
-                const maxRate = snapshot.orientation.max_playback_rate || 1;
-                if (event.currentTarget.playbackRate > maxRate) event.currentTarget.playbackRate = 1;
-              }}
-              onSeeking={(event) => {
-                const maxAllowed = Math.max(snapshot.orientation.verified_position_seconds || 0, progressRef.current.lastSent || 0) + 1;
-                if (event.currentTarget.currentTime > maxAllowed) {
-                  event.currentTarget.currentTime = Math.max(0, maxAllowed - 0.5);
-                }
-              }}
-              onPlay={() => {
-                setVideoPlaying(true);
-                if (progressRef.current.sequence === 1) void deliverVideoProgress(0, true);
-              }}
-              onPause={() => setVideoPlaying(false)}
-              onTimeUpdate={(event) => {
-                const cur = event.currentTarget.currentTime;
-                videoCurrentTime.current = cur;
-                if (!event.currentTarget.paused) {
-                  const bounded = Math.max(snapshot.orientation.verified_position_seconds || 0, progressRef.current.lastSent || 0) + 5;
-                  setWatchedSeconds((prev) => Math.max(prev, Math.floor(Math.min(cur, bounded))));
-                }
-                void deliverVideoProgress(cur);
-              }}
-              onEnded={(event) => {
-                setVideoPlaying(false);
-                const endPos = snapshot.orientation.duration_seconds ?? event.currentTarget.duration;
-                videoCurrentTime.current = endPos;
-                setWatchedSeconds((prev) => Math.max(prev, Math.floor(endPos)));
-                void deliverVideoProgress(snapshot.orientation.duration_seconds ?? event.currentTarget.currentTime, true);
-              }}
-            />
-            <div className="onboarding-actions" style={{ alignItems: 'center' }}>
-              <button type="button" className="primary-button" onClick={() => {
-                const el = videoRef.current;
-                if (!el) return;
-                if (el.paused) void el.play(); else el.pause();
-              }}>{videoPlaying ? 'Pause video' : 'Play video'}</button>
-              <button type="button" className="secondary-button" onClick={() => {
-                const el = videoRef.current;
-                if (!el) return;
-                el.muted = !el.muted;
-                setVideoMuted(el.muted);
-              }}>{videoMuted ? 'Unmute' : 'Mute'}</button>
-              <progress max={duration || 100} value={displayedWatched} style={{ flex: 1, height: 12 }} />
-              <span>{duration ? `${watchedPercent}%` : ''}</span>
-            </div>
-          </div>}
+          {!videoUrl ? <button type="button" className="primary-button" disabled={busy} onClick={() => void loadOrientationVideo(snapshot.orientation)}>Load orientation video</button> : <OrientationVideoPlayer
+            videoUrl={videoUrl}
+            durationSeconds={snapshot.orientation.duration_seconds ?? 0}
+            maxPlaybackRate={snapshot.orientation.max_playback_rate || 1.5}
+            initialVerifiedPosition={snapshot.orientation.verified_position_seconds || 0}
+            onProgressSync={(verifiedUpTo: number) => setWatchedSeconds((prev) => Math.max(prev, verifiedUpTo))}
+            onCompleted={() => { void client.refetchQueries({ queryKey: ['candidate-onboarding', employeeId] }); }}
+          />}
         </>}
         {videoError && !snapshot.orientation.completed_at_utc && <p role="alert" className="form-error">{videoError}</p>}
         {videoFinalizing && !snapshot.orientation.completed_at_utc && <p role="status" className="status">Video finished. Confirming the complete watch time with the server…</p>}

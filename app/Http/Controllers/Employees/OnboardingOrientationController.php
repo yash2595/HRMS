@@ -134,4 +134,44 @@ class OnboardingOrientationController extends Controller
         return response()->json(['data' => $service->recordProgress($request->user(), $request->all())])
             ->header('Cache-Control', 'no-store');
     }
+
+    public function startSession(Request $request, OnboardingOrientationService $service): JsonResponse
+    {
+        return response()->json([
+            'data' => $service->startSession(
+                $request->user(),
+                $request->userAgent(),
+                $request->ip(),
+                $request->input('device'),
+            ),
+        ], 201)->header('Cache-Control', 'no-store');
+    }
+
+    public function heartbeat(Request $request, OnboardingOrientationService $service): JsonResponse
+    {
+        return response()->json(['data' => $service->heartbeat($request->user(), $request->all())])
+            ->header('Cache-Control', 'no-store');
+    }
+
+    public function captions(Request $request, string $lang, OnboardingOrientationService $service)
+    {
+        return response($service->captionsVtt($request->user(), $lang), 200, [
+            'Content-Type' => 'text/vtt; charset=utf-8',
+            'Cache-Control' => 'private, no-store',
+            'X-Content-Type-Options' => 'nosniff',
+        ]);
+    }
+
+    public function override(Request $request, int $employee, OnboardingOrientationService $service): JsonResponse
+    {
+        return response()->json([
+            'data' => $service->grantOverride($request->user(), $employee, $request->all()),
+        ], 201)->header('Cache-Control', 'no-store');
+    }
+
+    public function compliance(Request $request, OnboardingOrientationService $service): JsonResponse
+    {
+        return response()->json(['data' => $service->complianceReport($request->user())])
+            ->header('Cache-Control', 'no-store');
+    }
 }

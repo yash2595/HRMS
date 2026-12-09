@@ -6,6 +6,7 @@ use App\Models\Employee;
 use App\Models\EmployeeDocument;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 
@@ -22,9 +23,13 @@ class PerformanceRecordService
     {
         $query = DB::table('employee_action_plans as plans')->join('employees', 'employees.id', '=', 'plans.employee_id')
             ->select('plans.*');
-        if ($employeeId !== null && $employeeId === $this->scope->activeEmployeeId($actor)) {
+        $activeEmployeeId = $this->scope->activeEmployeeId($actor);
+        $isSelfView = false;
+
+        if ($employeeId !== null && $activeEmployeeId !== null && $employeeId === $activeEmployeeId) {
             abort_unless($this->scope->containsEmployee($actor, 'performance.records.view.own', $employeeId, ['self']), 403);
             $query->where('plans.employee_id', $employeeId);
+            $isSelfView = true;
         } elseif ($this->scope->hasPermission($actor, 'performance.records.manage.all')) {
             if ($employeeId !== null) {
                 abort_unless($this->scope->containsEmployee($actor, 'performance.records.manage.all', $employeeId, ['organization']), 404);
@@ -38,11 +43,27 @@ class PerformanceRecordService
                     ['direct_reports', 'shared_teams']), 404);
                 $query->where('plans.employee_id', $employeeId);
             }
+        } elseif ($employeeId === null && $activeEmployeeId !== null && $this->scope->containsEmployee($actor, 'performance.records.view.own', $activeEmployeeId, ['self'])) {
+            $query->where('plans.employee_id', $activeEmployeeId);
+            $isSelfView = true;
         } else {
             abort(403);
         }
 
+        if ($isSelfView) {
+            $query->where('plans.status', '!=', 'draft');
+            if (Schema::hasColumn('employee_action_plans', 'released_to_employee')) {
+                $query->where('plans.released_to_employee', true);
+            }
+        }
+
         $page = $query->orderByDesc('plans.issued_on')->orderByDesc('plans.id')->paginate(50);
+
+        if ($isSelfView && $activeEmployeeId !== null) {
+            $this->audit->record($actor, 'performance.records_viewed', 'employee', $activeEmployeeId, null, [
+                'count' => $page->total(),
+            ]);
+        }
 
         return ['data' => collect($page->items())->map(fn (object $row): array => [
             'id' => (int) $row->id, 'employee_id' => (int) $row->employee_id, 'plan_type' => $row->plan_type,

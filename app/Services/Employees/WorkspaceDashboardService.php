@@ -14,6 +14,7 @@ use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 class WorkspaceDashboardService
 {
@@ -113,12 +114,63 @@ class WorkspaceDashboardService
             : ($openSessions === 0 ? ($day['attendance_day_status'] === null ? 'no_recorded_session' : 'not_in_session')
                 : ($activeBreak ? 'on_break' : 'in_session'));
 
+        $tz = (string) config('app.business_timezone', 'Asia/Kolkata');
+        $todayIst = CarbonImmutable::now($tz)->startOfDay();
+        $joiningDate = $employee->joining_date ? CarbonImmutable::parse($employee->joining_date, $tz)->startOfDay() : null;
+        $probationExtended = Schema::hasColumn('employees', 'probation_extended_to') && $employee->probation_extended_to
+            ? CarbonImmutable::parse($employee->probation_extended_to, $tz)->startOfDay() : null;
+        $probationEnds = Schema::hasColumn('employees', 'probation_ends_on') && $employee->probation_ends_on
+            ? CarbonImmutable::parse($employee->probation_ends_on, $tz)->startOfDay()
+            : ($joiningDate ? $joiningDate->addDays(90) : null);
+        $effectiveProbationEnd = $probationExtended ?? $probationEnds;
+        $probationDaysLeft = $effectiveProbationEnd ? max(0, (int) $todayIst->diffInDays($effectiveProbationEnd, false)) : null;
+        $probationStatus = $effectiveProbationEnd === null ? null
+            : ($todayIst->gt($effectiveProbationEnd) ? 'Confirmed'
+                : ($probationExtended !== null ? 'Extended' : 'On probation'));
+
+        $managerRow = $employee->reporting_manager_employee_id
+            ? DB::table('employees as m')
+                ->leftJoin('designations as d', 'd.id', '=', 'm.designation_id')
+                ->where('m.id', $employee->reporting_manager_employee_id)
+                ->first(['m.full_name', 'm.official_email', 'd.name as designation'])
+            : null;
+
+        $photoDocId = Schema::hasTable('employee_documents')
+            ? DB::table('employee_documents')
+                ->where('employee_id', $employeeId)
+                ->where('category', 'passport_photo')
+                ->orderByDesc('id')
+                ->value('id')
+            : null;
+
+        $accessDayStartUtc = CarbonImmutable::parse($to, $tz)->startOfDay()->utc();
+        $accessDayEndUtc = CarbonImmutable::parse($to, $tz)->endOfDay()->utc();
+        $accessSummary = Schema::hasTable('system_access_sessions')
+            ? DB::table('system_access_sessions')
+                ->where('employee_id', $employeeId)
+                ->whereBetween('logged_in_at_utc', [$accessDayStartUtc, $accessDayEndUtc])
+                ->selectRaw('MIN(logged_in_at_utc) as first_login_at_utc, MAX(logged_out_at_utc) as last_logout_at_utc, COUNT(*) as session_count')
+                ->first()
+            : null;
+
         $sections = [
             'profile' => $this->ready([
-                'employee_id' => $employeeId, 'employee_number' => $employee->employee_number,
+                'employee_id' => $employeeId,
+                'employee_number' => $employee->employee_number,
+                'full_name' => $employee->full_name,
                 'designation' => $employee->designation?->name,
                 'department' => $employee->designation?->department?->name,
                 'current_office' => $this->offices->officeAt($employee, CarbonImmutable::now('UTC'))?->name,
+                'joining_date' => $joiningDate?->toDateString(),
+                'probation_status' => $probationStatus,
+                'probation_ends_on' => $effectiveProbationEnd?->toDateString(),
+                'probation_days_left' => $probationDaysLeft,
+                'reporting_manager' => $managerRow ? [
+                    'name' => $managerRow->full_name,
+                    'designation' => $managerRow->designation,
+                    'official_email' => $managerRow->official_email,
+                ] : null,
+                'photo_url' => $photoDocId ? "/api/v1/employees/{$employeeId}/documents/{$photoDocId}/download" : null,
             ]),
             'attendance_today' => $this->ready($day, '/api/v1/attendance/me/summary'),
             'current_work_state' => $this->ready([
@@ -126,6 +178,9 @@ class WorkspaceDashboardService
                 'state' => $currentWorkState,
                 'open_session_count' => $openSessions,
                 'active_break' => $workDateIsToday ? $activeBreak : null,
+                'first_login_at_utc' => $accessSummary?->first_login_at_utc,
+                'last_logout_at_utc' => $accessSummary?->last_logout_at_utc,
+                'access_session_count' => (int) ($accessSummary->session_count ?? 0),
             ]),
             'break_summary' => $this->ready([
                 'work_date' => $to,
