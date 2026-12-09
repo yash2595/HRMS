@@ -837,9 +837,44 @@ textarea:focus-visible {
   font-weight: 700;
 }
 
+.secondary-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+  padding: 9px 15px;
+  border: 1px solid var(--ln);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--ink) 8%, var(--cd));
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  transition: background .18s, border-color .18s;
+}
+
+.secondary-button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ink) 14%, var(--cd));
+  border-color: color-mix(in srgb, var(--a) 55%, var(--ln));
+}
+
 .text-button {
-  border: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+  padding: 9px 14px;
+  border: 1px solid color-mix(in srgb, var(--ln) 75%, transparent);
+  border-radius: 12px;
   background: transparent;
+  color: var(--mu);
+  font-size: 13px;
+  font-weight: 600;
+  transition: background .18s, color .18s, border-color .18s;
+}
+
+.text-button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+  border-color: var(--ln);
   color: var(--ink);
 }
 
@@ -4798,6 +4833,36 @@ details.role-lifecycle-row[open] > summary {
     width: 0;
     height: 0;
   }
+}
+
+.invitation-recovery-card {
+  margin-top: 14px;
+  padding: 16px 18px;
+  border-color: color-mix(in srgb, var(--a) 42%, var(--ln));
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--cd) 72%, transparent);
+}
+
+.invitation-recovery-card .role-action-row {
+  margin-top: 2px;
+  align-items: center;
+}
+
+.role-action-row .primary-button,
+.role-inline .primary-button {
+  min-height: 40px;
+  margin-top: 0;
+  padding: 9px 16px;
+}
+
+.invitation-code-line .secondary-button {
+  min-height: 40px;
+  padding: 9px 15px;
+  flex: none;
+}
+
+.glass-card > .success-notice {
+  margin: 14px 0 0;
 }
 
 .onboarding-card > .status {

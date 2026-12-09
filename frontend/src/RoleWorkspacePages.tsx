@@ -1942,14 +1942,20 @@ export function EmployeeProvisioning({ workspace = 'HR' }: { workspace?: 'HR' | 
     {save.isError && !pendingRecoveryCode && <p role="alert" className="status error">{save.error instanceof ApiError ? save.error.message : 'Employee could not be provisioned.'}</p>}
     {invitationError && <p role="alert" className="status error">{invitationError}</p>}
     {invitationNotice && <p role="status" className="success-notice">{invitationNotice}</p>}
-    {pendingRecovery && <div className="role-lifecycle-row">
-      <p>Pending account created{pendingRecovery.email ? ` for ${pendingRecovery.email}` : ''}. {pendingRecoveryCode ? <>Share activation code <code>{pendingRecoveryCode}</code> with the employee’s official email, or reissue to retry email delivery.</> : 'Reissue to create a fresh activation code; the current code will stop working.'}</p>
-      <div className="role-action-row">
-        {pendingRecoveryCode && <button className="secondary-button" type="button" onClick={() => { void navigator.clipboard?.writeText(pendingRecoveryCode); setInvitationNotice(`Activation code copied for ${pendingRecovery.email || 'pending employee'}.`); }}>Copy code</button>}
-        <button className="primary-button" type="button" disabled={reissueInvitation.isPending || cancelInvitation.isPending} onClick={() => reissueInvitation.mutate(pendingRecovery.invitationId)}>{reissueInvitation.isPending ? 'Reissuing…' : 'Reissue invitation'}</button>
-        <button className="secondary-button" type="button" disabled={reissueInvitation.isPending || cancelInvitation.isPending} onClick={() => cancelInvitation.mutate(pendingRecovery.invitationId)}>Cancel invitation</button>
+    {pendingRecovery && <section className="invitation-code-card invitation-recovery-card" aria-label="Pending activation recovery">
+      <div>
+        <h4>{pendingRecoveryCode ? 'Share one-time activation code' : 'Pending invitation delivery'}</h4>
+        <p>Account created{pendingRecovery.email ? ` for ${pendingRecovery.email}` : ''}. {pendingRecoveryCode ? 'Share this one-time code with the employee or reissue to generate a fresh code.' : 'Reissue to create a fresh activation code; any previous code will stop working.'}</p>
       </div>
-    </div>}
+      {pendingRecoveryCode && <div className="invitation-code-line">
+        <code aria-label="Recovery activation code">{pendingRecoveryCode}</code>
+        <button className="secondary-button" type="button" onClick={() => { void navigator.clipboard?.writeText(pendingRecoveryCode); setInvitationNotice(`Activation code copied for ${pendingRecovery.email || 'pending employee'}.`); }}>Copy code</button>
+      </div>}
+      <div className="role-action-row">
+        <button className="secondary-button" type="button" disabled={reissueInvitation.isPending || cancelInvitation.isPending} onClick={() => reissueInvitation.mutate(pendingRecovery.invitationId)}>{reissueInvitation.isPending ? 'Reissuing…' : 'Reissue invitation'}</button>
+        <button className="text-button" type="button" disabled={reissueInvitation.isPending || cancelInvitation.isPending} onClick={() => cancelInvitation.mutate(pendingRecovery.invitationId)}>Cancel invitation</button>
+      </div>
+    </section>}
     {save.data && !invitationNotice && <p role="status">Employee provisioned. {((save.data.data as Row | undefined)?.invitation_delivery_status === 'sent') ? 'Invitation email delivery succeeded.' : 'The server did not confirm invitation delivery.'}</p>}
     <div className="role-lifecycle-list invitation-list">
       <div className="invitation-list-heading">
