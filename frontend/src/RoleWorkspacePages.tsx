@@ -1790,13 +1790,13 @@ export function RoleWorkspacePage({ role, item }: { role: Role; item: Item }) {
     {role === 'HR' && item.path === '/leave' && <LeavePolicyDrafts />}
     {(role === 'HR' || role === 'Admin') && item.path === '/policies' && <OnboardingContentManager showPolicyDocuments={role !== 'Admin'} />}
     {item.path === '/performance' && <PerformanceManagementWorkspace role={role} />}
-    {role === 'Manager' && item.path === '/finance' && <ManagerProjectFinance />}
-    {(role === 'Manager' || role === 'Team Leader') && (item.path === '/tasks' || item.path === '/assignments') && <TaskManagement />}
-    {role === 'Manager' && item.path === '/projects' && <ProjectManagement role={role} />}
+    {(role === 'Manager' || role === 'Admin') && item.path === '/finance' && <ManagerProjectFinance />}
+    {(role === 'Manager' || role === 'Team Leader' || role === 'Admin') && (item.path === '/tasks' || item.path === '/assignments') && <TaskManagement />}
+    {(role === 'Manager' || role === 'Admin') && item.path === '/projects' && <ProjectManagement role={role} />}
     {role === 'Admin' && item.path === '/employees' && <EmployeeLifecycle />}
     {item.path === '/notifications' && <RoleNotificationActions notifications={queries[0]?.data} />}
     {item.path === '/approvals' || item.path === '/tcr' || item.path === '/leave' || item.path === '/wfh' || item.path === '/overtime' || item.path === '/on-duty' ? <ApprovalQueue /> : null}
-    {panels.length === 0 && item.path !== '/import' && item.path !== '/exit' && item.path !== '/policies' && !(role === 'Manager' && item.path === '/finance') && !((role === 'HR' || role === 'Admin') && item.path === '/assets') && <section className="glass-card"><h2>{item.label}</h2><p className="status">This module is not available for the current workspace.</p></section>}
+    {panels.length === 0 && item.path !== '/import' && item.path !== '/exit' && item.path !== '/policies' && !((role === 'Manager' || role === 'Admin') && item.path === '/finance') && !((role === 'HR' || role === 'Admin') && item.path === '/assets') && <section className="glass-card"><h2>{item.label}</h2><p className="status">This module is not available for the current workspace.</p></section>}
     <div className="role-panel-grid">{visiblePanels.map((panel, index) => <DataPanel key={panel.endpoint} panel={panel} role={role} data={queries[index]?.data} pending={queries[index]?.isPending ?? false} error={queries[index]?.isError ?? false} errorStatus={queries[index]?.error instanceof ApiError ? queries[index].error.status : undefined} retry={() => void queries[index]?.refetch()} />)}</div>
   </div>;
 }
