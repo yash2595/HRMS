@@ -96,7 +96,7 @@ class ProjectFinanceController extends Controller
             'invoice_number' => ['required', 'string', 'max:80'], 'issued_on' => ['required', 'date_format:Y-m-d'],
             'due_on' => ['nullable', 'date_format:Y-m-d', 'after_or_equal:issued_on'],
             'amount_before_tax' => ['required', 'string', 'regex:/^(?:0|[1-9]\d{0,13})(?:\.\d{1,2})?$/D'],
-            'tax_amount' => ['sometimes', 'string', 'regex:/^(?:0|[1-9]\d{0,13})(?:\.\d{1,2})?$/D'],
+            'tax_amount' => ['sometimes', 'nullable', 'string', 'regex:/^(?:0|[1-9]\d{0,13})(?:\.\d{1,2})?$/D'],
             'currency' => ['sometimes', 'string', 'size:3'], 'storage_key' => ['prohibited'],
             'project_id' => ['prohibited'], 'status' => ['prohibited'], 'created_by_user_id' => ['prohibited'],
         ]);
@@ -140,7 +140,7 @@ class ProjectFinanceController extends Controller
             'amount' => ['required', 'string', 'regex:/^(?:0|[1-9]\d{0,13})(?:\.\d{1,2})?$/D'],
             'currency' => ['prohibited'], 'approval_status' => ['prohibited'], 'requested_by_user_id' => ['prohibited'],
         ]);
-        if ($data['vendor_id'] === null && isset($data['vendor_invoice_number'])) {
+        if (($data['vendor_id'] ?? null) === null && isset($data['vendor_invoice_number'])) {
             abort(422);
         }
         $actor = $this->actor($request);
@@ -226,14 +226,114 @@ class ProjectFinanceController extends Controller
 
     public function updateExpenseAllocationMethod(Request $request, string $category, FinanceSettingsService $settings, ProjectFinanceAuthorization $authorization, OrganizationAudit $audit): JsonResponse
     {
+        $allowed = config('project_finance.allocation_methods', ['direct', 'equal', 'by_project_hours', 'by_headcount', 'by_revenue_share', 'manual']);
         $data = $request->validate([
-            'allocation_method' => ['required', Rule::in(['direct', 'equal', 'by_project_hours', 'manual'])],
+            'allocation_method' => ['required', Rule::in($allowed)],
             'reason' => ['required', 'string', 'min:3', 'max:1000'],
         ]);
         $actor = $this->actor($request);
         abort_unless($authorization->has($actor, 'finance.policy.manage'), 403);
 
         return response()->json(['data' => $settings->updateAllocationMethod($actor, (int) $category, $data['allocation_method'], $data['reason'], $audit)]);
+    }
+
+    public function details(Request $request, string $project, ProjectFinanceService $finance, ProjectFinanceAuthorization $authorization): JsonResponse
+    {
+        $filters = $this->dateFilters($request);
+        $actor = $this->actor($request);
+        $model = $authorization->assertProject($actor, (int) $project);
+
+        return response()->json(['data' => $finance->projectDetails($actor, $model, $filters['from'] ?? null, $filters['to'] ?? null)]);
+    }
+
+    public function export(Request $request, string $project, ProjectFinanceService $finance, ProjectFinanceAuthorization $authorization)
+    {
+        $filters = $this->dateFilters($request);
+        $actor = $this->actor($request);
+        $model = $authorization->assertProject($actor, (int) $project);
+        $report = $finance->report($actor, $model, $filters['from'] ?? null, $filters['to'] ?? null);
+
+        $rows = [
+            ['Project Code', $report['project']['code']],
+            ['Project Name', $report['project']['name']],
+            ['Currency', $report['currency']],
+            ['Contract Value', $report['contract_value']],
+            ['Approved Budget', $report['approved_budget'] ?? ''],
+            ['Work Completed (%)', (string) $report['work_completed_percent']],
+            ['Revenue Earned', $report['earned_revenue']],
+            ['Invoiced Revenue', $report['invoiced_revenue']],
+            ['Cash Received', $report['cash_received']],
+            ['Outstanding Receivables', $report['outstanding_receivables']],
+            ['Employee Cost', $report['employee_cost']],
+            ['Fixed Expenses', $report['fixed_expenses']],
+            ['Vendor Expenses', $report['vendor_expenses']],
+            ['Other Expenses', $report['other_expenses']],
+            ['Total Project Cost', $report['total_project_cost']],
+            ['Profit / Loss', $report['profit']],
+            ['Profit Margin (%)', $report['profit_margin_percent'] ?? 'N/A'],
+        ];
+
+        $csv = "Metric,Value\n";
+        foreach ($rows as [$k, $v]) {
+            $csv .= '"'.str_replace('"', '""', (string) $k).'","'.str_replace('"', '""', (string) $v)."\"\n";
+        }
+
+        return response($csv, 200, [
+            'Content-Type' => 'text/csv; charset=UTF-8',
+            'Content-Disposition' => 'attachment; filename="project-finance-'.$model->project_code.'.csv"',
+            'Cache-Control' => 'private, no-store',
+        ]);
+    }
+
+    public function vendors(Request $request, ProjectFinanceService $finance, ProjectFinanceAuthorization $authorization): JsonResponse
+    {
+        $actor = $this->actor($request);
+        abort_unless($authorization->has($actor, 'finance.project.view') || $authorization->has($actor, 'finance.expenses.submit'), 403);
+
+        return response()->json(['data' => $finance->listVendors()]);
+    }
+
+    public function createVendor(Request $request, ProjectFinanceService $finance): JsonResponse
+    {
+        $data = $request->validate([
+            'vendor_code' => ['required', 'string', 'alpha_dash:ascii', 'max:48'],
+            'name' => ['required', 'string', 'max:190'],
+            'contact_name' => ['nullable', 'string', 'max:160'],
+            'email' => ['nullable', 'email', 'max:254'],
+            'phone' => ['nullable', 'string', 'max:32'],
+            'address' => ['nullable', 'string', 'max:255'],
+        ]);
+
+        return response()->json(['data' => $finance->createVendor($this->actor($request), $data)], 201);
+    }
+
+    public function recordVendorPayment(Request $request, string $expense, ProjectFinanceService $finance): JsonResponse
+    {
+        $data = $request->validate([
+            'payment_status' => ['required', Rule::in(['partially_paid', 'paid'])],
+            'paid_on' => ['required', 'date_format:Y-m-d'],
+            'reason' => ['required', 'string', 'min:3', 'max:1000'],
+        ]);
+
+        return response()->json([
+            'data' => $finance->recordVendorPayment(
+                $this->actor($request),
+                ProjectExpense::query()->findOrFail((int) $expense),
+                $data['payment_status'],
+                $data['paid_on'],
+                $data['reason'],
+            ),
+        ]);
+    }
+
+    public function lockPeriod(Request $request, ProjectFinanceService $finance): JsonResponse
+    {
+        $data = $request->validate([
+            'period_month' => ['required', 'string', 'regex:/^\d{4}-(0[1-9]|1[0-2])$/'],
+            'reason' => ['required', 'string', 'min:3', 'max:1000'],
+        ]);
+
+        return response()->json(['data' => $finance->lockPeriod($this->actor($request), $data['period_month'], $data['reason'])], 201);
     }
 
     private function dateFilters(Request $request): array

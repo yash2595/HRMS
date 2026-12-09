@@ -63,7 +63,8 @@ class FinanceSettingsService
     public function updateAllocationMethod(User $actor, int $categoryId, string $method, string $reason, OrganizationAudit $audit): array
     {
         abort_unless($this->authorization->has($actor, 'finance.policy.manage'), 403);
-        abort_unless(in_array($method, ['direct', 'equal', 'by_project_hours', 'manual'], true), 422);
+        $allowed = config('project_finance.allocation_methods', ['direct', 'equal', 'by_project_hours', 'by_headcount', 'by_revenue_share', 'manual']);
+        abort_unless(in_array($method, $allowed, true), 422);
         abort_if(mb_strlen(trim($reason)) < 3 || mb_strlen(trim($reason)) > 1000, 422);
 
         return DB::transaction(function () use ($actor, $categoryId, $method, $reason, $audit): array {

@@ -295,8 +295,21 @@ Route::prefix('v1')
         Route::post('/finance/expenses/{expense}/allocations', [ProjectFinanceController::class, 'allocateExpense'])
             ->whereNumber('expense')->middleware('permission:finance.expense-allocations.manage')->name('api.v1.finance.expenses.allocations.store');
 
+        Route::get('/finance/vendors', [ProjectFinanceController::class, 'vendors'])
+            ->middleware('permission:finance.project.view')->name('api.v1.finance.vendors.index');
+        Route::post('/finance/vendors', [ProjectFinanceController::class, 'createVendor'])
+            ->middleware(['permission:finance.expenses.submit', 'throttle:20,1'])->name('api.v1.finance.vendors.store');
+        Route::patch('/finance/expenses/{expense}/payment', [ProjectFinanceController::class, 'recordVendorPayment'])
+            ->whereNumber('expense')->middleware('throttle:20,1')->name('api.v1.finance.expenses.payment.update');
+        Route::post('/finance/periods/lock', [ProjectFinanceController::class, 'lockPeriod'])
+            ->middleware(['permission:finance.policy.manage', 'throttle:10,1'])->name('api.v1.finance.periods.lock');
+
         Route::get('/projects/{project}/finance', [ProjectFinanceController::class, 'report'])
             ->whereNumber('project')->middleware('permission:finance.project.view')->name('api.v1.projects.finance.show');
+        Route::get('/projects/{project}/finance/details', [ProjectFinanceController::class, 'details'])
+            ->whereNumber('project')->middleware('permission:finance.project.view')->name('api.v1.projects.finance.details');
+        Route::get('/projects/{project}/finance/export', [ProjectFinanceController::class, 'export'])
+            ->whereNumber('project')->middleware('permission:finance.project.view')->name('api.v1.projects.finance.export');
         Route::patch('/projects/{project}/finance/budget', [ProjectFinanceController::class, 'updateBudget'])
             ->whereNumber('project')->middleware('permission:finance.revenue.manage')->name('api.v1.projects.finance.budget.update');
         Route::post('/projects/{project}/finance/revenue-records', [ProjectFinanceController::class, 'submitRevenue'])
