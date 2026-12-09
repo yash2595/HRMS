@@ -7,14 +7,14 @@ import { PolicyPdfReader } from './PolicyPdfReader';
 import { activationCodeSuccessNotice, activeProvisioningRows, buildEmployeeProvisioningPayload, changeProvisioningDepartment, changeProvisioningOffice, employeeEmploymentTypeOptions, provisioningDesignations, provisioningTeams } from './employeeProvisioning';
 import { formatDateOnly, formatEnumText, formatFieldLabel, formatTimestamp } from './format';
 import {
-  apiBlob, buildEducationRecordPayload, buildEmploymentClassification, buildEmploymentRecordPayload, buildOnboardingAddressPayload,
-  calculateEmploymentDuration, certificateTypeOptionsForQualification, EDUCATION_QUALIFICATION_OPTIONS,
+  ADDITIONAL_PHOTO_ID_OPTIONS, apiBlob, buildEducationRecordPayload, buildEmploymentClassification, buildEmploymentRecordPayload,
+  buildOnboardingAddressPayload, calculateEmploymentDuration, certificateTypeOptionsForQualification, EDUCATION_QUALIFICATION_OPTIONS,
   educationDraftFromOption, educationDraftFromRecord, employerDraftFromRecord, formatEmploymentDurationSummary,
-  formatFriendlyDocumentLabel, isSchoolMarksheetOnlyQualification, loadCandidate, loadReviewDetails, loadReviewQueue, matchEducationOptionKey,
-  onboardingAddressAndContactsComplete, onboardingDocumentsComplete, onboardingEducationComplete, onboardingEmploymentComplete,
-  onboardingPersonalComplete, onboardingPoliciesComplete, onboardingSectionBlocker,
-  onboardingSections, onboardingSectionUnlocked, onboardingVideoComplete, openDocument, parseYoutubePlaybackMessage, policyContentPath,
-  provisionEmployee, reviewOnboarding, saveJson, uploadDocument, youtubePlayerUrl,
+  formatFriendlyDocumentLabel, isSchoolMarksheetOnlyQualification, loadCandidate, loadReviewDetails, loadReviewQueue,
+  matchEducationOptionKey, onboardingAddressAndContactsComplete, onboardingDocumentsComplete, onboardingEducationComplete,
+  onboardingEmploymentComplete, onboardingMandatoryIdentityDocsStatus, onboardingPersonalComplete, onboardingPoliciesComplete,
+  onboardingSectionBlocker, onboardingSections, onboardingSectionUnlocked, onboardingVideoComplete, openDocument,
+  parseYoutubePlaybackMessage, policyContentPath, provisionEmployee, reviewOnboarding, saveJson, uploadDocument, youtubePlayerUrl,
   type DocumentItem, type EducationDraft, type EmployerDraft, type Orientation,
 } from './onboarding';
 
@@ -179,7 +179,9 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
   const [employerDrafts, setEmployerDrafts] = useState<Record<string, EmployerDraft>>({});
   const [employerSalaryMonth, setEmployerSalaryMonth] = useState<Record<number, string>>({});
   const [employerOtherDocType, setEmployerOtherDocType] = useState<Record<number, string>>({});
-  const [documentType, setDocumentType] = useState('identity'); const [employmentHistoryId, setEmploymentHistoryId] = useState(''); const [evidencePeriod, setEvidencePeriod] = useState(''); const [docUploadError, setDocUploadError] = useState('');
+  const [documentType, setDocumentType] = useState('identity');
+  const [secondaryIdDocType, setSecondaryIdDocType] = useState('driving_licence');
+  const [employmentHistoryId, setEmploymentHistoryId] = useState(''); const [evidencePeriod, setEvidencePeriod] = useState(''); const [docUploadError, setDocUploadError] = useState('');
   const [contact, setContact] = useState<RecordValue>({ contact_name: '', relationship: '', phone_number: '', alternate_phone_number: '', is_primary: 'false' });
   const [policyAckState, setPolicyAckState] = useState<{ key: string; checked: boolean }>({ key: '', checked: false });
   const [policyDocsState, setPolicyDocsState] = useState<{ key: string; blobs: Record<number, Blob>; errors: Record<number, string> }>({ key: '', blobs: {}, errors: {} });
@@ -1427,8 +1429,56 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
     if (section === 7) {
       const employmentRecords = Array.isArray(snapshot.employment.records) ? snapshot.employment.records as Array<Record<string, unknown>> : [];
       const isFresher = snapshot.classification.employment_category === 'fresher';
+      const mandatoryDocs = onboardingMandatoryIdentityDocsStatus(documentOptions);
+      const selectedSecondaryType = mandatoryDocs.secondaryId?.document_type ?? secondaryIdDocType;
+      const secondaryLabel = ADDITIONAL_PHOTO_ID_OPTIONS.find(([key]) => key === selectedSecondaryType)?.[1]
+        ?? 'Driving Licence / Passport / Voter ID';
+      const openDocButton = (doc: DocumentItem, label: string) => (
+        <button type="button" className="text-button" disabled={busy} onClick={() => void perform(`${label} opened.`, async () => {
+          const blob = await openDocument(employeeId, doc.id);
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement('a');
+          link.href = url; link.target = '_blank'; link.rel = 'noopener'; link.click();
+          window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+        }, false)}>View file</button>
+      );
+      const renderRequiredDocCard = (
+        id: string,
+        title: string,
+        hint: string,
+        docType: string,
+        attachedDoc: DocumentItem | null,
+      ) => (
+        <div className="edu-doc-box" key={id}>
+          <div className="edu-doc-box-head">
+            <strong>{title} <span className="required-star" aria-hidden="true">*</span></strong>
+            <div className={`edu-doc-status${attachedDoc ? ' attached' : ''}`}>
+              <span>{attachedDoc ? formatFriendlyDocumentLabel(attachedDoc, title) : 'Not uploaded yet'}</span>
+              {attachedDoc && openDocButton(attachedDoc, title)}
+            </div>
+          </div>
+          <p className="status" style={{ margin: 0 }}>{hint}</p>
+          <label className="onboarding-field" htmlFor={`doc-upload-${id}`}>
+            <span>Upload {title}</span>
+            <input
+              id={`doc-upload-${id}`}
+              type="file"
+              className="onboarding-file-input"
+              accept="application/pdf,image/jpeg,image/png,image/webp"
+              disabled={busy || submitted}
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.currentTarget.value = '';
+                void upload(docType, file);
+              }}
+            />
+          </label>
+        </div>
+      );
       const allDocTypes = [
-        'identity', 'pan_card', 'masked_aadhaar', 'passport_identity', 'voter_identity', 'driving_licence', 'address_proof', 'education_certificate', 'education_marksheet', 'bank_account_proof',
+        'identity', 'pan_card', 'masked_aadhaar', 'domicile_certificate',
+        'passport_identity', 'voter_identity', 'driving_licence', 'voter_id_application_screenshot',
+        'address_proof', 'education_certificate', 'education_marksheet', 'bank_account_proof', 'resume',
         ...(isFresher ? [] : [
           'employment_proof', 'employment_experience_certificate', 'employment_service_certificate', 'employment_relieving_letter', 'employment_combined_letter', 'employment_alternative_proof',
           'employment_salary_slip', 'employment_letter_of_recommendation', 'employment_professional_reference', 'employment_previous_offer', 'employment_appointment_letter',
@@ -1439,44 +1489,123 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
       const activeDocumentType = allDocTypes.includes(documentType) ? documentType : 'identity';
       const requiresEmployer = activeDocumentType.startsWith('employment_');
       const missingEmployerForEmploymentDoc = requiresEmployer && !employmentHistoryId;
-      return <Panel title="Supporting documents (optional)">
-        <p>Document uploads are currently optional while virus scanning is offline. When scanning is active, you can upload clear PDF, JPG, PNG, or WebP copies.{isFresher ? ' Experience and relieving letters are not required for Fresher candidates.' : ''}</p>
-        <div className="onboarding-record"><strong>Uploaded evidence</strong>{documentOptions.length === 0 ? <p>No documents uploaded yet.</p> : documentOptions.map((doc: DocumentItem) => <div className="document-row" key={doc.id}>
-          <span>{formatEnumText(doc.document_type)} · {formatEnumText(doc.verification_status)}</span>
-          <button type="button" className="text-button" disabled={busy} onClick={() => void perform('Protected document opened.', async () => {
-            const blob = await openDocument(employeeId, doc.id); const url = URL.createObjectURL(blob); const link = document.createElement('a'); link.href = url; link.target = '_blank'; link.rel = 'noopener'; link.click(); window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
-          }, false)}>Open document</button>
-        </div>)}</div>
-        <div className="onboarding-form" style={{ marginTop: 14 }}>
-          <SelectField label="Document category" value={activeDocumentType} onChange={(val) => { setDocumentType(val); setDocUploadError(''); }} options={allDocTypes.map((type) => [type, formatEnumText(type)])} />
-          {requiresEmployer && <>
-            <SelectField label="Previous employer" value={employmentHistoryId} onChange={(val) => { setEmploymentHistoryId(val); setDocUploadError(''); }} options={employmentRecords.map((record) => [String(record.id), String(record.company_name)])} />
-            {activeDocumentType === 'employment_salary_slip' && <Field label="Salary slip period (first day of month)" type="date" value={evidencePeriod} onChange={setEvidencePeriod} />}
-          </>}
-          <label className="onboarding-field" style={{ gridColumn: '1 / -1' }}>
-            <span>Upload selected document (optional)</span>
-            <input
-              type="file"
-              className="onboarding-file-input"
-              accept="application/pdf,image/jpeg,image/png,image/webp"
-              disabled={busy || submitted || missingEmployerForEmploymentDoc}
-              onChange={(event) => {
-                const file = event.target.files?.[0];
-                event.currentTarget.value = '';
-                setDocUploadError('');
-                if (!file) return;
-                if (!activeDocumentType) { setDocUploadError('Choose a document category before selecting a file.'); return; }
-                if (requiresEmployer && !employmentHistoryId) { setDocUploadError('Select the matching previous employer before uploading.'); return; }
-                void upload(activeDocumentType, file, requiresEmployer ? { employment_history_id: Number(employmentHistoryId), employment_evidence_period: evidencePeriod || undefined } : {});
-              }}
-            />
-          </label>
-          {missingEmployerForEmploymentDoc && <p role="status" className="status" style={{ gridColumn: '1 / -1' }}>
-            {employmentRecords.length === 0
-              ? 'No previous employer added yet. Add one in Step 7 (Work history) first, or choose a general document category (e.g. Identity, PAN card, Address proof) above.'
-              : 'Select a previous employer above to enable file upload for this employment document.'}
-          </p>}
-          {docUploadError && <p role="alert" className="form-error" style={{ gridColumn: '1 / -1' }}>{docUploadError}</p>}
+
+      return <Panel title="Identity & KYC documents">
+        <p className="onboarding-required-hint">
+          Upload clear PDF, JPG, PNG, or WebP copies ({mandatoryDocs.uploadedCount} of {mandatoryDocs.totalRequired} mandatory documents uploaded). Aadhaar Card, PAN Card, Domicile Certificate, and any one of Driving Licence / Passport / Voter ID are mandatory.{isFresher ? ' Experience and relieving letters are not required for Fresher candidates.' : ''}
+        </p>
+
+        <div className="edu-docs-section" style={{ marginBottom: 18 }}>
+          {renderRequiredDocCard(
+            'aadhaar',
+            'Aadhaar Card (Masked)',
+            'Upload front and back masked Aadhaar copy (mask the first 8 digits).',
+            'masked_aadhaar',
+            mandatoryDocs.aadhaar,
+          )}
+          {renderRequiredDocCard(
+            'pan',
+            'PAN Card',
+            'Upload a clear copy of your Permanent Account Number (PAN) card.',
+            'pan_card',
+            mandatoryDocs.pan,
+          )}
+          {renderRequiredDocCard(
+            'domicile',
+            'Domicile Certificate',
+            'Upload your state-issued Domicile Certificate.',
+            'domicile_certificate',
+            mandatoryDocs.domicile,
+          )}
+
+          <div className="edu-doc-box">
+            <div className="edu-doc-box-head">
+              <strong>Driving Licence / Passport / Voter ID (Any 1) <span className="required-star" aria-hidden="true">*</span></strong>
+              <div className={`edu-doc-status${mandatoryDocs.secondaryId ? ' attached' : ''}`}>
+                <span>{mandatoryDocs.secondaryId ? formatFriendlyDocumentLabel(mandatoryDocs.secondaryId, formatEnumText(mandatoryDocs.secondaryId.document_type)) : 'Not uploaded yet'}</span>
+                {mandatoryDocs.secondaryId && openDocButton(mandatoryDocs.secondaryId, secondaryLabel)}
+              </div>
+            </div>
+            <div className="onboarding-form">
+              <SelectField
+                idPrefix="secondary-id"
+                label="Select available document (or apply for Voter ID)"
+                value={secondaryIdDocType}
+                onChange={setSecondaryIdDocType}
+                options={[...ADDITIONAL_PHOTO_ID_OPTIONS]}
+              />
+              <label className="onboarding-field" htmlFor="doc-upload-secondary-id">
+                <span>
+                  {secondaryIdDocType === 'voter_id_application_screenshot'
+                    ? 'Upload Voter ID application screenshot'
+                    : `Upload ${ADDITIONAL_PHOTO_ID_OPTIONS.find(([k]) => k === secondaryIdDocType)?.[1] ?? 'selected document'}`}
+                </span>
+                <input
+                  id="doc-upload-secondary-id"
+                  type="file"
+                  className="onboarding-file-input"
+                  accept="application/pdf,image/jpeg,image/png,image/webp"
+                  disabled={busy || submitted}
+                  onChange={(event) => {
+                    const file = event.target.files?.[0];
+                    event.currentTarget.value = '';
+                    void upload(secondaryIdDocType, file);
+                  }}
+                />
+              </label>
+            </div>
+            {secondaryIdDocType === 'voter_id_application_screenshot' && (
+              <p className="status" style={{ margin: 0 }}>
+                Do not have a Driving Licence, Passport, or Voter ID? Apply online at{' '}
+                <a href="https://voters.eci.gov.in/" target="_blank" rel="noopener noreferrer">voters.eci.gov.in</a>{' '}
+                and upload a screenshot of your submitted application / acknowledgement receipt above.
+              </p>
+            )}
+          </div>
+        </div>
+
+        <div className="onboarding-divider">
+          <strong>Other &amp; additional documents (optional)</strong>
+          <div className="onboarding-record">
+            <strong>All uploaded documents</strong>
+            {documentOptions.length === 0 ? <p>No documents uploaded yet.</p> : documentOptions.map((doc: DocumentItem) => (
+              <div className="document-row" key={doc.id}>
+                <span>{formatFriendlyDocumentLabel(doc, formatEnumText(doc.document_type))}</span>
+                {openDocButton(doc, formatEnumText(doc.document_type))}
+              </div>
+            ))}
+          </div>
+          <div className="onboarding-form" style={{ marginTop: 10 }}>
+            <SelectField label="Additional document category" value={activeDocumentType} onChange={(val) => { setDocumentType(val); setDocUploadError(''); }} options={allDocTypes.map((type) => [type, formatEnumText(type)])} />
+            {requiresEmployer && <>
+              <SelectField label="Previous employer" value={employmentHistoryId} onChange={(val) => { setEmploymentHistoryId(val); setDocUploadError(''); }} options={employmentRecords.map((record) => [String(record.id), String(record.company_name)])} />
+              {activeDocumentType === 'employment_salary_slip' && <Field label="Salary slip period (first day of month)" type="date" value={evidencePeriod} onChange={setEvidencePeriod} />}
+            </>}
+            <label className="onboarding-field" style={{ gridColumn: '1 / -1' }}>
+              <span>Upload additional document (optional)</span>
+              <input
+                type="file"
+                className="onboarding-file-input"
+                accept="application/pdf,image/jpeg,image/png,image/webp"
+                disabled={busy || submitted || missingEmployerForEmploymentDoc}
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  event.currentTarget.value = '';
+                  setDocUploadError('');
+                  if (!file) return;
+                  if (!activeDocumentType) { setDocUploadError('Choose a document category before selecting a file.'); return; }
+                  if (requiresEmployer && !employmentHistoryId) { setDocUploadError('Select the matching previous employer before uploading.'); return; }
+                  void upload(activeDocumentType, file, requiresEmployer ? { employment_history_id: Number(employmentHistoryId), employment_evidence_period: evidencePeriod || undefined } : {});
+                }}
+              />
+            </label>
+            {missingEmployerForEmploymentDoc && <p role="status" className="status" style={{ gridColumn: '1 / -1' }}>
+              {employmentRecords.length === 0
+                ? 'No previous employer added yet. Add one in Step 7 (Work history) first, or choose a general document category above.'
+                : 'Select a previous employer above to enable file upload for this employment document.'}
+            </p>}
+            {docUploadError && <p role="alert" className="form-error" style={{ gridColumn: '1 / -1' }}>{docUploadError}</p>}
+          </div>
         </div>
       </Panel>;
     }

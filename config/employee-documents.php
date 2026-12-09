@@ -63,6 +63,7 @@ return [
     'policy_video_scanner_timeout' => 120,
     'types' => array_merge([
         'identity', 'pan_card', 'masked_aadhaar', 'passport_identity', 'voter_identity', 'driving_licence',
+        'domicile_certificate', 'voter_id_application_screenshot',
         'address_proof', 'education_certificate', 'education_marksheet', 'passport_photo', 'bank_account_proof',
         'salary_slip', 'form16', 'resume',
     ], array_keys($employmentEvidence)),
