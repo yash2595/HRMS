@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  buildEmploymentClassification, buildOnboardingAddressPayload, onboardingAddressAndContactsComplete, onboardingDashboardAllowed, onboardingEducationComplete,
+  buildEmploymentClassification, buildEmploymentRecordPayload, buildOnboardingAddressPayload,
+  calculateEmploymentDuration, emptyEmployerDraft, onboardingAddressAndContactsComplete,
+  onboardingDashboardAllowed, onboardingEducationComplete,
   onboardingEmploymentComplete, onboardingPersonalComplete, onboardingPoliciesComplete, onboardingSectionBlocker,
   onboardingSectionUnlocked, onboardingVideoComplete, parseYoutubePlaybackMessage, policyContentPath, unwrapPage, unwrapPolicies, youtubePlayerUrl,
   type CandidateSnapshot, type Orientation, type PolicyItem,
@@ -166,5 +168,63 @@ describe('candidate onboarding contracts', () => {
     expect(onboardingEducationComplete(snapshot.education, snapshot.documents.data.filter((document) => document.id !== 3))).toBe(false);
     expect(onboardingEmploymentComplete(snapshot.classification, snapshot.employment)).toBe(true);
     expect(onboardingEmploymentComplete({ employment_category: 'experienced', declared_experience_years: 1, declared_experience_months: 0, previous_employer_count: 1 }, { records: [], experience: {} })).toBe(false);
+    const completeEmployer = {
+      company_name: 'Acme Corp',
+      company_address: '100 Main St',
+      joined_on: '2023-01-01',
+      left_on: '2024-01-01',
+      designation: 'Engineer',
+      department: 'Engineering',
+      reporting_manager_name: 'Priya',
+      reporting_manager_email: 'priya@acme.test',
+      reporting_manager_phone: '+91 9876543210',
+      last_drawn_annual_ctc: '1200000',
+      last_drawn_monthly_ctc: '100000',
+      last_drawn_in_hand_salary: '85000',
+      experience_kind: 'professional',
+    };
+    expect(onboardingEmploymentComplete(
+      { employment_category: 'experienced', declared_experience_years: 1, declared_experience_months: 0, previous_employer_count: 1 },
+      { records: [completeEmployer], experience: { is_complete: true, confirmation: { status: 'current' } } },
+    )).toBe(true);
+    expect(onboardingEmploymentComplete(
+      { employment_category: 'experienced', declared_experience_years: 1, declared_experience_months: 0, previous_employer_count: 1 },
+      { records: [{ ...completeEmployer, last_drawn_annual_ctc: '' }], experience: { is_complete: true, confirmation: { status: 'current' } } },
+    )).toBe(false);
+  });
+
+  it('calculates inclusive employment duration and normalizes employment payloads', () => {
+    expect(calculateEmploymentDuration('2023-01-01', '2023-12-31', '2026-01-01')).toEqual({
+      valid: true,
+      years: 1,
+      months: 0,
+      remainderDays: 0,
+      actualDays: 365,
+      label: '1 year (365 days)',
+    });
+    expect(calculateEmploymentDuration('2024-03-10', '2024-03-01', '2026-01-01')).toEqual({
+      valid: false,
+      error: 'Last working date must be on or after joining date.',
+    });
+    expect(calculateEmploymentDuration('2024-03-01', '', '2026-01-01')).toBeNull();
+
+    const draft = {
+      ...emptyEmployerDraft(),
+      company_name: '  Acme Corp  ',
+      joined_on: '2023-01-01',
+      last_drawn_annual_ctc: '1200000.50',
+    };
+    expect(buildEmploymentRecordPayload(draft, false)).toEqual({
+      company_name: 'Acme Corp',
+      joined_on: '2023-01-01',
+      last_drawn_annual_ctc: '1200000.50',
+      experience_kind: 'professional',
+    });
+    expect(buildEmploymentRecordPayload(draft, true)).toMatchObject({
+      company_name: 'Acme Corp',
+      reporting_manager_name: null,
+      last_drawn_annual_ctc: '1200000.50',
+      last_drawn_monthly_ctc: null,
+    });
   });
 });

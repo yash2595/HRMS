@@ -1377,6 +1377,87 @@ textarea:focus-visible {
   font-size: 12px;
 }
 
+.onboarding-employer-list {
+  display: grid;
+  gap: 16px;
+  margin-top: 12px;
+}
+
+.onboarding-employer-card {
+  display: grid;
+  gap: 14px;
+  padding: 16px;
+  border: 1px solid var(--ln);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.onboarding-employer-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.onboarding-employer-head strong {
+  color: var(--ink);
+  font-size: 15px;
+}
+
+.onboarding-employer-head span {
+  color: var(--mu);
+  font-size: 13px;
+}
+
+.onboarding-slot-badge {
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  border: 1px solid var(--ln);
+}
+
+.onboarding-slot-badge.saved {
+  color: #8ce9c6;
+  border-color: rgba(47, 158, 111, 0.45);
+  background: rgba(13, 42, 36, 0.65);
+}
+
+.onboarding-slot-badge.pending {
+  color: var(--mu);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.onboarding-readonly-value {
+  min-height: 40px;
+  display: flex;
+  align-items: center;
+  padding: 8px 12px;
+  border: 1px solid var(--ln);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.onboarding-readonly-value.invalid {
+  border-color: rgba(240, 100, 100, 0.55);
+  color: #ffb3b3;
+}
+
+.onboarding-employer-docs {
+  display: grid;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--ln);
+}
+
+.onboarding-employer-docs>strong {
+  font-size: 13px;
+  color: var(--ink);
+}
+
 .combined-policy-document { display: grid; gap: 18px; }
 .policy-pdf-reader { display: grid; gap: 10px; min-width: 0; }
 .policy-pdf-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; border: 1px solid color-mix(in srgb, var(--ln) 65%, transparent); border-radius: 12px; background: color-mix(in srgb, var(--cd) 75%, transparent); font-size: 12px; }

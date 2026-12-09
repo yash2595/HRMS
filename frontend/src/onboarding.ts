@@ -72,6 +72,155 @@ export function buildOnboardingAddressPayload(input: {
   };
 }
 
+export type EmployerDraft = {
+  company_name: string;
+  company_address: string;
+  joined_on: string;
+  left_on: string;
+  designation: string;
+  department: string;
+  reporting_manager_name: string;
+  reporting_manager_email: string;
+  reporting_manager_phone: string;
+  last_drawn_annual_ctc: string;
+  last_drawn_monthly_ctc: string;
+  last_drawn_in_hand_salary: string;
+  experience_kind: string;
+};
+
+export function emptyEmployerDraft(): EmployerDraft {
+  return {
+    company_name: '',
+    company_address: '',
+    joined_on: '',
+    left_on: '',
+    designation: '',
+    department: '',
+    reporting_manager_name: '',
+    reporting_manager_email: '',
+    reporting_manager_phone: '',
+    last_drawn_annual_ctc: '',
+    last_drawn_monthly_ctc: '',
+    last_drawn_in_hand_salary: '',
+    experience_kind: 'professional',
+  };
+}
+
+export function employerDraftFromRecord(record?: Record<string, unknown> | null): EmployerDraft {
+  const base = emptyEmployerDraft();
+  if (!record) return base;
+  return {
+    company_name: String(record.company_name ?? ''),
+    company_address: String(record.company_address ?? ''),
+    joined_on: String(record.joined_on ?? ''),
+    left_on: String(record.left_on ?? ''),
+    designation: String(record.designation ?? ''),
+    department: String(record.department ?? ''),
+    reporting_manager_name: String(record.reporting_manager_name ?? ''),
+    reporting_manager_email: String(record.reporting_manager_email ?? ''),
+    reporting_manager_phone: String(record.reporting_manager_phone ?? ''),
+    last_drawn_annual_ctc: String(record.last_drawn_annual_ctc ?? ''),
+    last_drawn_monthly_ctc: String(record.last_drawn_monthly_ctc ?? ''),
+    last_drawn_in_hand_salary: String(record.last_drawn_in_hand_salary ?? ''),
+    experience_kind: String(record.experience_kind ?? 'professional') || 'professional',
+  };
+}
+
+const CLEARABLE_EMPLOYER_FIELDS = new Set<keyof EmployerDraft>([
+  'company_address', 'left_on', 'designation', 'department',
+  'reporting_manager_name', 'reporting_manager_email', 'reporting_manager_phone',
+  'last_drawn_annual_ctc', 'last_drawn_monthly_ctc', 'last_drawn_in_hand_salary',
+]);
+
+export function buildEmploymentRecordPayload(
+  draft: EmployerDraft,
+  isUpdate: boolean,
+): Record<string, string | null> {
+  const payload: Record<string, string | null> = {};
+  (Object.keys(draft) as Array<keyof EmployerDraft>).forEach((key) => {
+    const trimmed = String(draft[key] ?? '').trim();
+    if (trimmed !== '') {
+      payload[key] = trimmed;
+    } else if (isUpdate && CLEARABLE_EMPLOYER_FIELDS.has(key)) {
+      payload[key] = null;
+    }
+  });
+  return payload;
+}
+
+function parseIsoDateUtc(value: string): Date | null {
+  if (!/^[1-9][0-9]{3}-[0-9]{2}-[0-9]{2}$/.test(value)) return null;
+  const [year, month, day] = value.split('-').map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (
+    date.getUTCFullYear() !== year
+    || date.getUTCMonth() !== month - 1
+    || date.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return date;
+}
+
+function utcAnniversary(start: Date, months: number): Date {
+  const baseMonthIndex = start.getUTCMonth() + months;
+  const targetYear = start.getUTCFullYear() + Math.floor(baseMonthIndex / 12);
+  const targetMonth = ((baseMonthIndex % 12) + 12) % 12;
+  const daysInMonth = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
+  return new Date(Date.UTC(targetYear, targetMonth, Math.min(start.getUTCDate(), daysInMonth)));
+}
+
+export function formatEmploymentDurationSummary(
+  years: number, months: number, remainderDays: number, actualDays: number,
+): string {
+  const parts: string[] = [];
+  if (years > 0) parts.push(`${years} ${years === 1 ? 'year' : 'years'}`);
+  if (months > 0) parts.push(`${months} ${months === 1 ? 'month' : 'months'}`);
+  if (remainderDays > 0 || parts.length === 0) {
+    parts.push(`${remainderDays} ${remainderDays === 1 ? 'day' : 'days'}`);
+  }
+  return `${parts.join(', ')} (${actualDays} ${actualDays === 1 ? 'day' : 'days'})`;
+}
+
+export function calculateEmploymentDuration(
+  joinedOn: string,
+  leftOn: string,
+  asOf = new Date().toISOString().slice(0, 10),
+): { valid: true; years: number; months: number; remainderDays: number; actualDays: number; label: string }
+  | { valid: false; error: string }
+  | null {
+  const start = parseIsoDateUtc(joinedOn.trim());
+  const last = parseIsoDateUtc(leftOn.trim());
+  if (!start || !last) return null;
+  if (last.getTime() < start.getTime()) {
+    return { valid: false, error: 'Last working date must be on or after joining date.' };
+  }
+  const cutoff = parseIsoDateUtc(asOf);
+  if (cutoff && (start.getTime() > cutoff.getTime() || last.getTime() > cutoff.getTime())) {
+    return { valid: false, error: 'Joining and last working dates cannot be in the future.' };
+  }
+  const end = new Date(Date.UTC(last.getUTCFullYear(), last.getUTCMonth(), last.getUTCDate() + 1));
+  const actualDays = Math.round((end.getTime() - start.getTime()) / 86_400_000);
+  let wholeMonths = (end.getUTCFullYear() - start.getUTCFullYear()) * 12
+    + (end.getUTCMonth() - start.getUTCMonth());
+  let anniversary = utcAnniversary(start, wholeMonths);
+  if (anniversary.getTime() > end.getTime()) {
+    wholeMonths -= 1;
+    anniversary = utcAnniversary(start, wholeMonths);
+  }
+  const remainderDays = Math.round((end.getTime() - anniversary.getTime()) / 86_400_000);
+  const years = Math.floor(wholeMonths / 12);
+  const months = wholeMonths % 12;
+  return {
+    valid: true,
+    years,
+    months,
+    remainderDays,
+    actualDays,
+    label: formatEmploymentDurationSummary(years, months, remainderDays, actualDays),
+  };
+}
+
 export function buildEmploymentClassification(input: Record<string, string>): EmploymentClassification {
   if (input.employment_category === 'fresher') return { employment_category: 'fresher' };
   if (input.employment_category !== 'experienced') throw new Error('Choose fresher or experienced.');
@@ -166,6 +315,14 @@ export function onboardingEducationComplete(
   return education.data.length > 0 && education.data.every((record) => educationRecordComplete(record, documents));
 }
 
+const REQUIRED_EMPLOYER_FIELDS = [
+  'company_name', 'company_address', 'joined_on', 'left_on',
+  'designation', 'department',
+  'reporting_manager_name', 'reporting_manager_email', 'reporting_manager_phone',
+  'last_drawn_annual_ctc', 'last_drawn_monthly_ctc', 'last_drawn_in_hand_salary',
+  'experience_kind',
+] as const;
+
 export function onboardingEmploymentComplete(
   classification: Record<string, unknown>, employment: Record<string, unknown>, documents: DocumentItem[] = [],
 ): boolean {
@@ -185,8 +342,7 @@ export function onboardingEmploymentComplete(
   return Number.isInteger(years) && years >= 0 && years <= 100
     && Number.isInteger(months) && months >= 0 && months <= 11 && (years > 0 || months > 0)
     && Number.isInteger(employers) && employers > 0 && records.length === employers
-    && records.every((record) => ['company_name', 'company_address', 'joined_on', 'designation', 'department', 'experience_kind']
-      .every((field) => hasValue(record[field])))
+    && records.every((record) => REQUIRED_EMPLOYER_FIELDS.every((field) => hasValue(record[field])))
     && experience.is_complete === true && confirmation.status === 'current';
 }
 
