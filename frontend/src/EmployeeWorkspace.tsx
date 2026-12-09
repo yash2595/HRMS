@@ -583,14 +583,37 @@ export function EmployeeWorkspaceDashboard({
           <h1>
             {greeting}, <span style={{ color: 'var(--a)' }}>{firstName}</span>
           </h1>
-          <small>
-            {[
-              profile.employee_number ? `ID: ${String(profile.employee_number)}` : null,
-              profile.department ? `Dept: ${String(profile.department)}` : null,
-              profile.reporting_manager ? `Manager: ${String(profile.reporting_manager)}` : null,
-              profile.joining_date ? `DOJ: ${String(profile.joining_date)}` : null,
-              profile.probation_status ? `Probation: ${formatEnumText(String(profile.probation_status))}` : null,
-            ].filter(Boolean).join(' · ') || 'Stay focused, complete your tasks, and keep your work updated.'}
+          <small style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+            <span>
+              {[
+                profile.employee_number ? `ID: ${String(profile.employee_number)}` : null,
+                profile.department ? `Dept: ${String(profile.department)}` : null,
+                `Manager: ${
+                  profile.reporting_manager && typeof profile.reporting_manager === 'object'
+                    ? String((profile.reporting_manager as Record<string, unknown>).name ?? 'Not assigned')
+                    : (profile.reporting_manager ? String(profile.reporting_manager) : 'Not assigned')
+                }`,
+                profile.joining_date ? `DOJ: ${String(profile.joining_date)}` : null,
+                profile.probation_status
+                  ? `Probation: ${formatEnumText(String(profile.probation_status))}${profile.probation_days_left !== null && profile.probation_days_left !== undefined && String(profile.probation_status) !== 'Confirmed' ? ` (${String(profile.probation_days_left)}d left)` : ''}`
+                  : null,
+              ].filter(Boolean).join(' · ')}
+            </span>
+            {profile.employee_number ? (
+              <button
+                type="button"
+                className="text-button"
+                style={{ fontSize: '0.78rem', minHeight: 28, padding: '2px 8px' }}
+                onClick={() => void navigator.clipboard?.writeText(String(profile.employee_number))}
+              >
+                Copy ID
+              </button>
+            ) : null}
+            {dashboardQuery.dataUpdatedAt > 0 && (
+              <span style={{ opacity: 0.72 }}>
+                · Last updated {formatTimeShort(new Date(dashboardQuery.dataUpdatedAt).toISOString())}
+              </span>
+            )}
           </small>
         </div>
         <div className="bt">
@@ -1081,7 +1104,12 @@ export function EmployeeWorkspaceDashboard({
             </h3>
             <Link className="vd-link" to="/leave">Apply Leave →</Link>
           </div>
-          {leaveBalancesList.length === 0 ? (
+          {leaveBalancesQuery.isError ? (
+            <div role="alert" className="status error" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+              <span>Leave balances unavailable.</span>
+              <button type="button" className="secondary-button" onClick={() => void leaveBalancesQuery.refetch()}>Retry</button>
+            </div>
+          ) : leaveBalancesList.length === 0 ? (
             <p className="dashboard-empty">No leave balance records available yet.</p>
           ) : (
             leaveBalancesList.slice(0, 5).map((b, idx) => (
@@ -1150,7 +1178,14 @@ export function EmployeeWorkspaceDashboard({
               <Link className="chp" to="/policies">Read</Link>
             </div>
           ))}
-          {performanceRecordsList.slice(0, 2).map((rec, idx) => (
+          <div className="li" style={{ '--c': '#1f9d63' } as CSSProperties}>
+            <span className="dot"><i /></span>
+            <span>
+              <b>KPI Performance</b>
+              <small>Awaiting evaluation for the active cycle</small>
+            </span>
+          </div>
+          {performanceRecordsList.length > 0 && performanceRecordsList.slice(0, 2).map((rec, idx) => (
             <div className="li" key={`perf-${rec.id ?? idx}`} style={{ '--c': '#8b6fd1' } as CSSProperties}>
               <span className="dot"><i /></span>
               <span>
