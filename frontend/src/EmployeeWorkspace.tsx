@@ -128,6 +128,34 @@ export function EmployeeWorkspaceDashboard({
     staleTime: 60_000,
   });
 
+  const leaveBalancesQuery = useQuery({
+    queryKey: ['employee-dashboard-leave-balances'],
+    queryFn: () => api<{ data?: Record<string, unknown>[] }>('/api/v1/leave/balances'),
+    staleTime: 120_000,
+    retry: false,
+  });
+
+  const holidaysQuery = useQuery({
+    queryKey: ['employee-dashboard-holidays'],
+    queryFn: () => api<{ data?: Record<string, unknown>[] }>('/api/v1/hr/holidays?per_page=10'),
+    staleTime: 300_000,
+    retry: false,
+  });
+
+  const noticesQuery = useQuery({
+    queryKey: ['employee-dashboard-notices'],
+    queryFn: () => api<{ data?: Record<string, unknown>[] }>('/api/v1/notices?per_page=5'),
+    staleTime: 120_000,
+    retry: false,
+  });
+
+  const performanceRecordsQuery = useQuery({
+    queryKey: ['employee-dashboard-performance-records'],
+    queryFn: () => api<{ data?: Record<string, unknown>[] }>('/api/v1/performance/records?per_page=5'),
+    staleTime: 120_000,
+    retry: false,
+  });
+
   const sections = dashboardQuery.data?.data?.sections ?? {};
   const profile = asRecord(isSectionAvailable(sections.profile) ? sections.profile?.data : null);
   const attendanceToday = asRecord(isSectionAvailable(sections.attendance_today) ? sections.attendance_today?.data : null);
@@ -528,6 +556,13 @@ export function EmployeeWorkspaceDashboard({
   const tcrStatusLabel = Object.keys(tcrStatusCounts)[0] ? formatEnumText(Object.keys(tcrStatusCounts)[0]) : 'Not Filed';
   const meetingsList = meetingsQuery.data?.data ?? [];
   const notificationsList = notificationsQuery.data?.data ?? [];
+  const leaveBalancesList = Array.isArray(leaveBalancesQuery.data?.data) ? leaveBalancesQuery.data.data : [];
+  const holidaysList = (Array.isArray(holidaysQuery.data?.data) ? holidaysQuery.data.data : [])
+    .filter((h) => String(h.holiday_date ?? h.date ?? '') >= todayStr)
+    .slice(0, 4);
+  const noticesList = Array.isArray(noticesQuery.data?.data) ? noticesQuery.data.data : [];
+  const performanceRecordsList = Array.isArray(performanceRecordsQuery.data?.data) ? performanceRecordsQuery.data.data : [];
+  const assignedProjectsList = projectsQuery.data?.data?.projects ?? [];
   const pendingReqItems = [
     { label: 'WFH requests pending', count: Number(pendingReqData.wfh ?? 0), color: '#2f80c4' },
     { label: 'Overtime requests pending', count: Number(pendingReqData.overtime ?? 0), color: '#d98a1f' },
@@ -548,7 +583,15 @@ export function EmployeeWorkspaceDashboard({
           <h1>
             {greeting}, <span style={{ color: 'var(--a)' }}>{firstName}</span>
           </h1>
-          <small>Stay focused, complete your tasks, and keep your work updated.</small>
+          <small>
+            {[
+              profile.employee_number ? `ID: ${String(profile.employee_number)}` : null,
+              profile.department ? `Dept: ${String(profile.department)}` : null,
+              profile.reporting_manager ? `Manager: ${String(profile.reporting_manager)}` : null,
+              profile.joining_date ? `DOJ: ${String(profile.joining_date)}` : null,
+              profile.probation_status ? `Probation: ${formatEnumText(String(profile.probation_status))}` : null,
+            ].filter(Boolean).join(' · ') || 'Stay focused, complete your tasks, and keep your work updated.'}
+          </small>
         </div>
         <div className="bt">
           <span className="gh">
@@ -1023,6 +1066,99 @@ export function EmployeeWorkspaceDashboard({
               })}
             </>
           )}
+        </section>
+      </div>
+
+      {/* PRD Row: Leave Balance & Holidays + Assigned Projects, Notices & Performance */}
+      <div className="g2" style={{ marginTop: 14 }}>
+        <section className="c">
+          <div className="hd">
+            <h3>
+              <span style={{ display: 'inline-flex', gap: 9, alignItems: 'center' }}>
+                <span style={{ color: 'var(--a)', display: 'inline-flex' }}><PortalIcon name="cal" size={20} /></span>
+                Leave Balance &amp; Holidays
+              </span>
+            </h3>
+            <Link className="vd-link" to="/leave">Apply Leave →</Link>
+          </div>
+          {leaveBalancesList.length === 0 ? (
+            <p className="dashboard-empty">No leave balance records available yet.</p>
+          ) : (
+            leaveBalancesList.slice(0, 5).map((b, idx) => (
+              <div className="li" key={`lb-${idx}`} style={{ '--c': '#2f80c4' } as CSSProperties}>
+                <span className="dot"><i /></span>
+                <span>
+                  <b>{String(b.leave_type_name ?? b.leave_type_code ?? b.name ?? 'Leave')}</b>
+                  <small>Used: {String(b.used_days ?? 0)} · Pending: {String(b.pending_days ?? 0)}</small>
+                </span>
+                <span className="cnt">{String(b.available_days ?? b.closing_balance ?? 0)}d</span>
+              </div>
+            ))
+          )}
+          <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--border-subtle, rgba(255,255,255,0.08))' }}>
+            <div className="hd" style={{ marginBottom: 6 }}>
+              <strong style={{ fontSize: '0.88rem' }}>Upcoming Holidays</strong>
+              <Link className="vd-link" to="/leave-calendar">Calendar →</Link>
+            </div>
+            {holidaysList.length === 0 ? (
+              <p className="dashboard-empty">No upcoming holidays scheduled.</p>
+            ) : (
+              holidaysList.map((h, idx) => (
+                <div className="li" key={`hol-${idx}`} style={{ '--c': '#1f9d63' } as CSSProperties}>
+                  <span className="dot"><i /></span>
+                  <span>
+                    <b>{String(h.name ?? h.title ?? 'Holiday')}</b>
+                    <small>{String(h.holiday_date ?? h.date ?? '')}</small>
+                  </span>
+                </div>
+              ))
+            )}
+          </div>
+        </section>
+
+        <section className="c">
+          <div className="hd">
+            <h3>
+              <span style={{ display: 'inline-flex', gap: 9, alignItems: 'center' }}>
+                <span style={{ color: 'var(--a)', display: 'inline-flex' }}><PortalIcon name="doc" size={20} /></span>
+                Projects, Notices &amp; Performance
+              </span>
+            </h3>
+            <Link className="vd-link" to="/policies">Policies &amp; Notices →</Link>
+          </div>
+          {assignedProjectsList.length === 0 ? (
+            <p className="dashboard-empty">No active projects allocated.</p>
+          ) : (
+            assignedProjectsList.slice(0, 3).map((p, idx) => (
+              <div className="li" key={`proj-${p.project_id ?? idx}`} style={{ '--c': '#2f80c4' } as CSSProperties}>
+                <span className="dot"><i /></span>
+                <span>
+                  <b>{p.name ?? 'Assigned Project'}</b>
+                  {p.project_code ? <small>{p.project_code}</small> : null}
+                </span>
+                <Link className="chp" to="/tasks">Tasks</Link>
+              </div>
+            ))
+          )}
+          {noticesList.slice(0, 2).map((n, idx) => (
+            <div className="li" key={`notice-${n.id ?? idx}`} style={{ '--c': '#d98a1f' } as CSSProperties}>
+              <span className="dot"><i /></span>
+              <span>
+                <b>Notice: {String(n.title ?? n.subject ?? 'Company Notice')}</b>
+                {n.expires_on ? <small>Deadline: {String(n.expires_on)}</small> : null}
+              </span>
+              <Link className="chp" to="/policies">Read</Link>
+            </div>
+          ))}
+          {performanceRecordsList.slice(0, 2).map((rec, idx) => (
+            <div className="li" key={`perf-${rec.id ?? idx}`} style={{ '--c': '#8b6fd1' } as CSSProperties}>
+              <span className="dot"><i /></span>
+              <span>
+                <b>{formatEnumText(String(rec.plan_type ?? 'Performance'))} · {formatEnumText(String(rec.status ?? 'active'))}</b>
+                {rec.review_on ? <small>Review: {String(rec.review_on)}</small> : null}
+              </span>
+            </div>
+          ))}
         </section>
       </div>
     </div>
