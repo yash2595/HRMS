@@ -258,6 +258,19 @@ class SystemWorkDesktopEnforcementTest extends TestCase
             $table->timestamp('revoked_at_utc')->nullable();
             $table->timestamps();
         });
+        Schema::create('sessions', function (Blueprint $table): void {
+            $table->string('id')->primary();
+            $table->unsignedBigInteger('user_id')->nullable();
+            $table->string('ip_address', 45)->nullable();
+            $table->text('user_agent')->nullable();
+            $table->longText('payload');
+            $table->integer('last_activity');
+        });
+        Schema::create('cache', function (Blueprint $table): void {
+            $table->string('key')->primary();
+            $table->mediumText('value');
+            $table->integer('expiration');
+        });
         Schema::create('system_settings', function (Blueprint $table): void {
             $table->id();
             $table->string('setting_key')->unique();
@@ -428,5 +441,128 @@ class SystemWorkDesktopEnforcementTest extends TestCase
         $this->getJson('/api/v1/attendance/system-work/blocked-attempts')
             ->assertOk()
             ->assertJsonPath('meta.total', 4);
+
+        // 8. Mid-session heartbeat loss beyond grace closes SYSTEM_WORK interval at last_heartbeat + grace
+        $session2Id = DB::table('attendance_sessions')->insertGetId([
+            'attendance_day_id' => 1, 'employee_id' => $empId, 'session_number' => 2,
+            'check_in_at_utc' => $now->subMinutes(15)->format('Y-m-d H:i:s.u'),
+            'work_mode' => 'remote', 'status' => 'active',
+        ]);
+        $staleHb = $now->subMinutes(10);
+        DB::table('desktop_devices')->where('id', $deviceId)->update([
+            'last_heartbeat_at_utc' => $staleHb->format('Y-m-d H:i:s.u'),
+        ]);
+        DB::table('attendance_work_mode_intervals')->insert([
+            'employee_id' => $empId, 'attendance_day_id' => 1, 'attendance_session_id' => $session2Id,
+            'mode' => 'SYSTEM_WORK', 'started_at_utc' => $now->subMinutes(12)->format('Y-m-d H:i:s.u'),
+        ]);
+        app('auth')->forgetGuards();
+        $this->selectWorkspaceForTest($empUser, 'Employee');
+        Sanctum::actingAs($empUser->fresh(), [], 'web');
+        $this->getJson("/api/v1/attendance/work-sessions/{$session2Id}/work-mode")
+            ->assertOk()
+            ->assertJsonPath('data', null);
+        $closedInterval = DB::table('attendance_work_mode_intervals')->where('attendance_session_id', $session2Id)->first();
+        $this->assertSame('heartbeat_lost', $closedInterval->ended_reason);
+        $this->assertNotNull($closedInterval->ended_at_utc);
+        $this->assertSame(1, DB::table('audit_logs')->where('action', 'attendance.work_mode.paused_heartbeat_lost')->count());
+
+        // 9. Boundary tests: (window - 1s) passes, (window + 1s) fails; different user & different session fail
+        $window = (int) config('desktop.system_work_required_heartbeat_max_age_seconds', 90);
+        $freshNow = CarbonImmutable::now('UTC');
+        $boundRequest = \Illuminate\Http\Request::create('/api/v1/desktop/status', 'GET');
+        $sessionDriver = app('session')->driver();
+        $sessionDriver->start();
+        $boundRequest->setLaravelSession($sessionDriver);
+        $boundRequest->attributes->set('workspace.role_id', $empRole->id);
+        $webSessionId = $sessionDriver->getId();
+
+        $accessSessionId = DB::table('system_access_sessions')->insertGetId([
+            'user_id' => $empUser->id,
+            'employee_id' => $empId,
+            'session_fingerprint' => hash('sha256', $webSessionId),
+            'status' => 'active',
+            'logged_in_at_utc' => $freshNow->subMinutes(5)->format('Y-m-d H:i:s.u'),
+        ]);
+        DB::table('sessions')->insertOrIgnore([
+            'id' => $webSessionId,
+            'user_id' => $empUser->id,
+            'payload' => base64_encode('a:0:{}'),
+            'last_activity' => $freshNow->getTimestamp(),
+        ]);
+        \Illuminate\Support\Facades\Cache::store('database')->put('desktop:session-handoff:active-session:'.$deviceId, [
+            'employee_id' => $empId,
+            'user_id' => $empUser->id,
+            'workspace_role_id' => $empRole->id,
+            'system_access_session_id' => $accessSessionId,
+            'mfa_secret_digest' => null,
+            'mfa_confirmed_at_utc' => null,
+        ], $freshNow->addHour());
+
+        $handoffSvc = app(\App\Services\Desktop\DesktopSessionHandoffService::class);
+        CarbonImmutable::setTestNow($freshNow);
+        try {
+            // (window - 1s) with matching active session -> connected: true
+            DB::table('desktop_devices')->where('id', $deviceId)->update([
+                'last_heartbeat_at_utc' => $freshNow->subSeconds($window - 1)->format('Y-m-d H:i:s.u'),
+            ]);
+            $okStatus = $handoffSvc->desktopReadinessStatus($empUser->fresh(), $boundRequest);
+            $this->assertTrue($okStatus['connected']);
+            $this->assertSame('connected', $okStatus['state']);
+
+            // (window + 1s) -> stale
+            DB::table('desktop_devices')->where('id', $deviceId)->update([
+                'last_heartbeat_at_utc' => $freshNow->subSeconds($window + 1)->format('Y-m-d H:i:s.u'),
+            ]);
+            $staleStatus = $handoffSvc->desktopReadinessStatus($empUser->fresh(), $boundRequest);
+            $this->assertFalse($staleStatus['connected']);
+            $this->assertSame('DESKTOP_HEARTBEAT_STALE', $staleStatus['code']);
+
+            // Heartbeat bound to a different browser session -> DESKTOP_SESSION_EXPIRED
+            DB::table('desktop_devices')->where('id', $deviceId)->update([
+                'last_heartbeat_at_utc' => $freshNow->subSeconds($window - 1)->format('Y-m-d H:i:s.u'),
+            ]);
+            \Illuminate\Support\Facades\Cache::store('database')->put('desktop:session-handoff:active-session:'.$deviceId, [
+                'employee_id' => $empId,
+                'user_id' => $empUser->id,
+                'workspace_role_id' => $empRole->id,
+                'system_access_session_id' => $accessSessionId + 999,
+                'mfa_secret_digest' => null,
+                'mfa_confirmed_at_utc' => null,
+            ], $freshNow->addHour());
+            $diffSessionStatus = $handoffSvc->desktopReadinessStatus($empUser->fresh(), $boundRequest);
+            $this->assertFalse($diffSessionStatus['connected']);
+            $this->assertSame('DESKTOP_SESSION_EXPIRED', $diffSessionStatus['code']);
+        } finally {
+            CarbonImmutable::setTestNow();
+            DB::table('system_access_sessions')->where('id', $accessSessionId)->delete();
+        }
+
+        // Task timer start without fresh heartbeat returns 409 + error_code
+        DB::table('desktop_devices')->where('id', $deviceId)->update([
+            'last_heartbeat_at_utc' => $freshNow->subSeconds($window + 1)->format('Y-m-d H:i:s.u'),
+        ]);
+        $this->postJson('/api/v1/projects/1/tasks/1/task-time/start', [
+            'event_id' => (string) Str::uuid(),
+        ])->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_HEARTBEAT_STALE');
+
+        // Heartbeat from a different user's device does not satisfy $empId -> DESKTOP_NOT_CONNECTED
+        DB::table('desktop_devices')->where('id', $deviceId)->update(['employee_id' => $adminEmp]);
+        $this->getJson('/api/v1/desktop/status')
+            ->assertOk()
+            ->assertJsonPath('data.connected', false)
+            ->assertJsonPath('data.code', 'DESKTOP_NOT_CONNECTED');
+
+        // 10. Direct heartbeat spoofing with browser token is rejected (401)
+        $this->postJson('https://localhost/api/v1/desktop/heartbeat', ['device_id' => $deviceId])->assertStatus(401);
+
+        // 11. Read-only invalid check-ins report: Employee 403, Admin 200 with count & items
+        $this->getJson('/api/v1/attendance/system-work/invalid-checkins')->assertStatus(403);
+        app('auth')->forgetGuards();
+        $this->selectWorkspaceForTest($adminUser, 'Admin');
+        Sanctum::actingAs($adminUser->fresh(), [], 'web');
+        $this->getJson('/api/v1/attendance/system-work/invalid-checkins')
+            ->assertOk()
+            ->assertJsonPath('data.count', 1);
     }
 }

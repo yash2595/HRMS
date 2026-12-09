@@ -176,6 +176,39 @@ class WorkModeController extends Controller
         ]);
     }
 
+    public function invalidSystemWorkCheckins(Request $request): JsonResponse
+    {
+        $actor = $this->actor($request);
+        abort_unless($actor->can('attendance.reports.view.all') || $actor->can('attendance.discrepancies.view.all'), 403);
+        $data = $request->validate(['per_page' => ['sometimes', 'integer', 'min:1', 'max:100']]);
+
+        $query = DB::table('attendance_work_mode_intervals as wmi')
+            ->join('employees as e', 'e.id', '=', 'wmi.employee_id')
+            ->join('attendance_sessions as s', 's.id', '=', 'wmi.attendance_session_id')
+            ->where('wmi.mode', 'SYSTEM_WORK')
+            ->whereNotExists(function ($q): void {
+                $q->selectRaw('1')->from('desktop_session_handoffs as h')
+                    ->whereColumn('h.employee_id', 'wmi.employee_id')
+                    ->where('h.status', 'consumed');
+            })
+            ->select([
+                'wmi.id as interval_id', 'wmi.attendance_session_id', 'wmi.employee_id',
+                'e.employee_number', 'e.full_name', 's.check_in_at_utc', 's.work_mode',
+                'wmi.started_at_utc', 'wmi.ended_at_utc', 'wmi.ended_reason',
+            ])
+            ->orderByDesc('wmi.id');
+
+        $page = $query->paginate((int) ($data['per_page'] ?? 50));
+
+        return response()->json([
+            'data' => [
+                'count' => $page->total(),
+                'items' => $page->items(),
+            ],
+            'meta' => ['current_page' => $page->currentPage(), 'per_page' => $page->perPage(), 'total' => $page->total()],
+        ]);
+    }
+
     private function validateDate(Request $request, string $date): void
     {
         validator(['work_date' => $date], ['work_date' => ['required', 'date_format:Y-m-d']])->validate();
