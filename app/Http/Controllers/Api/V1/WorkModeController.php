@@ -176,16 +176,29 @@ class WorkModeController extends Controller
         ]);
     }
 
-    public function invalidSystemWorkCheckins(Request $request): JsonResponse
+    public function invalidSystemWorkCheckins(Request $request): JsonResponse|StreamedResponse
     {
         $actor = $this->actor($request);
         abort_unless($actor->can('attendance.reports.view.all') || $actor->can('attendance.discrepancies.view.all'), 403);
-        $data = $request->validate(['per_page' => ['sometimes', 'integer', 'min:1', 'max:100']]);
+        $data = $request->validate([
+            'per_page' => ['sometimes', 'integer', 'min:1', 'max:100'],
+            'format' => ['sometimes', 'string', 'in:json,csv'],
+            'include_legacy' => ['sometimes', 'boolean'],
+        ]);
+
+        $deployedRaw = config('desktop.invalid_checkins_feature_deployed_at');
+        $cutoff = is_string($deployedRaw) && trim($deployedRaw) !== ''
+            ? CarbonImmutable::parse($deployedRaw, 'UTC')
+            : null;
+        $includeLegacy = $request->boolean('include_legacy');
 
         $query = DB::table('attendance_work_mode_intervals as wmi')
             ->join('employees as e', 'e.id', '=', 'wmi.employee_id')
             ->join('attendance_sessions as s', 's.id', '=', 'wmi.attendance_session_id')
             ->where('wmi.mode', 'SYSTEM_WORK')
+            ->when($cutoff !== null && ! $includeLegacy, function ($q) use ($cutoff): void {
+                $q->where('s.check_in_at_utc', '>=', $cutoff->format('Y-m-d H:i:s.u'));
+            })
             ->whereNotExists(function ($q): void {
                 $q->selectRaw('1')->from('desktop_session_handoffs as h')
                     ->whereColumn('h.employee_id', 'wmi.employee_id')
@@ -198,11 +211,46 @@ class WorkModeController extends Controller
             ])
             ->orderByDesc('wmi.id');
 
+        if (($data['format'] ?? 'json') === 'csv') {
+            $rows = $query->get();
+
+            return response()->streamDownload(function () use ($rows): void {
+                $out = fopen('php://output', 'w');
+                if ($out === false) {
+                    return;
+                }
+                fputcsv($out, [
+                    'interval_id', 'attendance_session_id', 'employee_id', 'employee_number',
+                    'full_name', 'check_in_at_utc', 'work_mode', 'started_at_utc',
+                    'ended_at_utc', 'ended_reason', 'flag_status',
+                ]);
+                foreach ($rows as $row) {
+                    fputcsv($out, [
+                        $row->interval_id,
+                        $row->attendance_session_id,
+                        $row->employee_id,
+                        $row->employee_number,
+                        $row->full_name,
+                        $row->check_in_at_utc,
+                        $row->work_mode,
+                        $row->started_at_utc,
+                        $row->ended_at_utc,
+                        $row->ended_reason,
+                        'flagged_no_desktop_binding',
+                    ]);
+                }
+                fclose($out);
+            }, 'invalid-system-work-checkins.csv', ['Content-Type' => 'text/csv; charset=UTF-8']);
+        }
+
         $page = $query->paginate((int) ($data['per_page'] ?? 50));
 
         return response()->json([
             'data' => [
                 'count' => $page->total(),
+                'feature_deployed_at_utc' => $cutoff?->toIso8601String(),
+                'include_legacy' => $includeLegacy,
+                'flagged_only' => true,
                 'items' => $page->items(),
             ],
             'meta' => ['current_page' => $page->currentPage(), 'per_page' => $page->perPage(), 'total' => $page->total()],

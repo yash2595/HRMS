@@ -80,6 +80,16 @@ class SystemWorkDesktopEnforcementTest extends TestCase
             $table->string('status')->default('approved');
             $table->timestamps();
         });
+        Schema::create('personal_access_tokens', function (Blueprint $table): void {
+            $table->id();
+            $table->morphs('tokenable');
+            $table->text('name');
+            $table->string('token', 64)->unique();
+            $table->text('abilities')->nullable();
+            $table->timestamp('last_used_at')->nullable();
+            $table->timestamp('expires_at')->nullable();
+            $table->timestamps();
+        });
         Schema::create('system_access_sessions', function (Blueprint $table): void {
             $table->id();
             $table->unsignedBigInteger('user_id')->nullable();
@@ -187,10 +197,62 @@ class SystemWorkDesktopEnforcementTest extends TestCase
             $table->timestamp('check_out_at_utc')->nullable();
             $table->string('check_in_source')->default('manual_entry');
             $table->string('check_out_source')->nullable();
+            $table->unsignedBigInteger('check_in_punch_id')->nullable();
+            $table->unsignedBigInteger('check_out_punch_id')->nullable();
             $table->string('work_mode')->default('remote');
             $table->unsignedBigInteger('office_id')->nullable();
             $table->string('status')->default('active');
             $table->timestamps();
+        });
+        Schema::create('biometric_attendance_punches', function (Blueprint $table): void {
+            $table->id();
+            $table->unsignedBigInteger('employee_id');
+            $table->timestamp('occurred_at_utc');
+            $table->timestamps();
+        });
+        Schema::create('daily_tcr_reports', function (Blueprint $table): void {
+            $table->id();
+            $table->unsignedBigInteger('employee_id');
+            $table->date('work_date');
+            $table->unsignedInteger('version')->default(1);
+            $table->string('status')->default('submitted');
+            $table->timestamps();
+        });
+        Schema::create('tcr_entries', function (Blueprint $table): void {
+            $table->id();
+            $table->unsignedBigInteger('daily_tcr_report_id');
+            $table->unsignedInteger('duration_minutes')->default(480);
+            $table->timestamps();
+        });
+        Schema::create('attendance_reconciliations', function (Blueprint $table): void {
+            $table->id();
+            $table->unsignedBigInteger('attendance_day_id')->unique();
+            $table->unsignedBigInteger('employee_id');
+            $table->unsignedBigInteger('daily_tcr_report_id')->nullable();
+            $table->string('biometric_status');
+            $table->string('system_session_status');
+            $table->string('tcr_status');
+            $table->string('result_status');
+            $table->unsignedInteger('rules_version')->default(1);
+            $table->timestamp('reconciled_at_utc')->nullable();
+            $table->timestamps();
+        });
+        Schema::create('attendance_exceptions', function (Blueprint $table): void {
+            $table->id();
+            $table->unsignedBigInteger('attendance_reconciliation_id');
+            $table->unsignedBigInteger('attendance_day_id');
+            $table->unsignedBigInteger('employee_id');
+            $table->string('exception_code');
+            $table->string('source');
+            $table->string('severity')->default('warning');
+            $table->string('status')->default('open');
+            $table->text('description')->nullable();
+            $table->timestamp('raised_at_utc')->nullable();
+            $table->unsignedBigInteger('resolved_by_user_id')->nullable();
+            $table->timestamp('resolved_at_utc')->nullable();
+            $table->text('resolution_notes')->nullable();
+            $table->timestamps();
+            $table->unique(['attendance_day_id', 'exception_code']);
         });
         Schema::create('attendance_location_records', function (Blueprint $table): void {
             $table->id();
@@ -240,10 +302,31 @@ class SystemWorkDesktopEnforcementTest extends TestCase
         Schema::create('desktop_devices', function (Blueprint $table): void {
             $table->id();
             $table->unsignedBigInteger('employee_id');
+            $table->unsignedBigInteger('registered_by_user_id')->nullable();
+            $table->string('client_device_uuid')->nullable();
             $table->string('device_name')->default('Win Desktop');
+            $table->string('platform')->default('windows');
+            $table->string('app_version')->nullable();
+            $table->string('enrollment_token_hash')->nullable();
+            $table->timestamp('enrollment_expires_at_utc')->nullable();
+            $table->timestamp('enrolled_at_utc')->nullable();
             $table->unsignedBigInteger('access_token_id')->nullable();
             $table->timestamp('credential_expires_at_utc')->nullable();
+            $table->timestamp('credential_rotated_at_utc')->nullable();
+            $table->timestamp('revoked_at_utc')->nullable();
+            $table->unsignedBigInteger('revoked_by_user_id')->nullable();
+            $table->string('revocation_reason')->nullable();
             $table->timestamp('last_heartbeat_at_utc')->nullable();
+            $table->string('last_activity_state')->default('unknown');
+            $table->string('last_work_state')->default('unknown');
+            $table->string('offline_lease_id')->nullable();
+            $table->timestamp('offline_lease_from_utc')->nullable();
+            $table->timestamp('offline_lease_until_utc')->nullable();
+            $table->unsignedBigInteger('offline_attendance_session_id')->nullable();
+            $table->unsignedBigInteger('offline_attendance_day_id')->nullable();
+            $table->unsignedBigInteger('offline_work_mode_interval_id')->nullable();
+            $table->unsignedBigInteger('active_employee_id')->nullable();
+            $table->string('active_client_device_uuid')->nullable();
             $table->string('status')->default('active');
             $table->timestamps();
         });
@@ -564,5 +647,258 @@ class SystemWorkDesktopEnforcementTest extends TestCase
         $this->getJson('/api/v1/attendance/system-work/invalid-checkins')
             ->assertOk()
             ->assertJsonPath('data.count', 1);
+    }
+
+    public function test_scheduled_heartbeat_loss_command_and_grace_period_config(): void
+    {
+        $empUser = User::factory()->create([
+            'email' => 'sched@example.com', 'account_status' => 'active',
+            'must_change_password' => false, 'email_verified_at' => now(),
+        ]);
+        $empId = DB::table('employees')->insertGetId([
+            'user_id' => $empUser->id, 'employee_number' => 'EMP-SCH', 'full_name' => 'Sched Worker',
+            'official_email' => 'sched@example.com', 'status' => 'active',
+        ]);
+        $now = CarbonImmutable::now('UTC');
+        $lastHb = $now->subSeconds(400);
+        DB::table('desktop_devices')->insert([
+            'employee_id' => $empId, 'device_name' => 'Win', 'status' => 'active',
+            'last_heartbeat_at_utc' => $lastHb->format('Y-m-d H:i:s.u'),
+        ]);
+        $dayId = DB::table('attendance_days')->insertGetId([
+            'employee_id' => $empId, 'work_date' => $now->toDateString(), 'work_timezone' => 'Asia/Kolkata', 'status' => 'present',
+        ]);
+        $sessId = DB::table('attendance_sessions')->insertGetId([
+            'attendance_day_id' => $dayId, 'employee_id' => $empId,
+            'check_in_at_utc' => $lastHb->subMinutes(10)->format('Y-m-d H:i:s.u'),
+            'work_mode' => 'remote', 'status' => 'active',
+        ]);
+        $intId = DB::table('attendance_work_mode_intervals')->insertGetId([
+            'employee_id' => $empId, 'attendance_day_id' => $dayId, 'attendance_session_id' => $sessId,
+            'mode' => 'SYSTEM_WORK', 'started_at_utc' => $lastHb->subMinutes(10)->format('Y-m-d H:i:s.u'),
+        ]);
+
+        config()->set('desktop.count_grace_period_as_tracked', false);
+        $this->artisan('attendance:close-stale-system-work')
+            ->expectsOutputToContain('Closed 1 stale System Work interval(s)')
+            ->assertExitCode(0);
+
+        $closed = DB::table('attendance_work_mode_intervals')->where('id', $intId)->first();
+        $this->assertSame('heartbeat_lost', $closed->ended_reason);
+        $this->assertSame($lastHb->format('Y-m-d H:i:s'), CarbonImmutable::parse($closed->ended_at_utc, 'UTC')->format('Y-m-d H:i:s'));
+
+        // Idempotent second run closes 0
+        $this->artisan('attendance:close-stale-system-work')
+            ->expectsOutputToContain('Closed 0 stale System Work interval(s)')
+            ->assertExitCode(0);
+
+        // With count_grace_period_as_tracked = true, ends at last_heartbeat + grace (180s)
+        config()->set('desktop.count_grace_period_as_tracked', true);
+        $intId2 = DB::table('attendance_work_mode_intervals')->insertGetId([
+            'employee_id' => $empId, 'attendance_day_id' => $dayId, 'attendance_session_id' => $sessId,
+            'mode' => 'SYSTEM_WORK', 'started_at_utc' => $lastHb->subMinutes(5)->format('Y-m-d H:i:s.u'),
+        ]);
+        $this->artisan('attendance:close-stale-system-work')
+            ->expectsOutputToContain('Closed 1 stale System Work interval(s)')
+            ->assertExitCode(0);
+        $closed2 = DB::table('attendance_work_mode_intervals')->where('id', $intId2)->first();
+        $this->assertSame($lastHb->addSeconds(180)->format('Y-m-d H:i:s'), CarbonImmutable::parse($closed2->ended_at_utc, 'UTC')->format('Y-m-d H:i:s'));
+    }
+
+    public function test_reconciliation_has_no_false_exceptions_for_non_system_work_or_heartbeat_lost_interval(): void
+    {
+        Permission::findOrCreate('attendance.reconciliation.run', 'web');
+        Permission::findOrCreate('attendance.history.view.all', 'web');
+        $hrRole = Role::findOrCreate('HR', 'web');
+        $hrRole->syncPermissions(['attendance.reconciliation.run', 'attendance.history.view.all']);
+        app(\Spatie\Permission\PermissionRegistrar::class)->forgetCachedPermissions();
+
+        $hrUser = User::factory()->create([
+            'email' => 'hr-rec@example.com', 'account_status' => 'active',
+            'must_change_password' => false, 'email_verified_at' => now(),
+        ]);
+        $hrUser->assignRole($hrRole);
+        $this->selectWorkspaceForTest($hrUser, 'HR');
+
+        $empUser = User::factory()->create([
+            'email' => 'emp-rec@example.com', 'account_status' => 'active',
+            'must_change_password' => false, 'email_verified_at' => now(),
+        ]);
+        $empId = DB::table('employees')->insertGetId([
+            'user_id' => $empUser->id, 'employee_number' => 'EMP-REC', 'full_name' => 'Rec Worker',
+            'official_email' => 'emp-rec@example.com', 'status' => 'active',
+        ]);
+
+        $workDate = '2026-12-08';
+        $inUtc = CarbonImmutable::parse('2026-12-08 04:00:00', 'UTC');
+        $outUtc = CarbonImmutable::parse('2026-12-08 13:00:00', 'UTC');
+
+        $pIn = DB::table('biometric_attendance_punches')->insertGetId(['employee_id' => $empId, 'occurred_at_utc' => $inUtc]);
+        $pOut = DB::table('biometric_attendance_punches')->insertGetId(['employee_id' => $empId, 'occurred_at_utc' => $outUtc]);
+        $dayId = DB::table('attendance_days')->insertGetId([
+            'employee_id' => $empId, 'work_date' => $workDate, 'work_timezone' => 'Asia/Kolkata', 'status' => 'present',
+        ]);
+        $sessId = DB::table('attendance_sessions')->insertGetId([
+            'attendance_day_id' => $dayId, 'employee_id' => $empId,
+            'check_in_at_utc' => $inUtc, 'check_out_at_utc' => $outUtc,
+            'check_in_punch_id' => $pIn, 'check_out_punch_id' => $pOut,
+            'work_mode' => 'office', 'status' => 'completed',
+        ]);
+        DB::table('system_access_sessions')->insert([
+            'user_id' => $empUser->id, 'employee_id' => $empId, 'web_session_id' => 'tok-rec',
+            'logged_in_at_utc' => $inUtc, 'logged_out_at_utc' => $outUtc, 'status' => 'completed',
+        ]);
+        $tcrId = DB::table('daily_tcr_reports')->insertGetId([
+            'employee_id' => $empId, 'work_date' => $workDate, 'version' => 1, 'status' => 'approved',
+        ]);
+        DB::table('tcr_entries')->insert([
+            'daily_tcr_report_id' => $tcrId, 'duration_minutes' => 480,
+        ]);
+        // Both a NON_SYSTEM_WORK interval and a heartbeat_lost-closed interval
+        DB::table('attendance_work_mode_intervals')->insert([
+            [
+                'employee_id' => $empId, 'attendance_day_id' => $dayId, 'attendance_session_id' => $sessId,
+                'mode' => 'SYSTEM_WORK', 'started_at_utc' => $inUtc, 'ended_at_utc' => $inUtc->addHours(3),
+                'ended_reason' => 'heartbeat_lost',
+            ],
+            [
+                'employee_id' => $empId, 'attendance_day_id' => $dayId, 'attendance_session_id' => $sessId,
+                'mode' => 'NON_SYSTEM_WORK', 'started_at_utc' => $inUtc->addHours(4), 'ended_at_utc' => $outUtc,
+                'ended_reason' => 'check_out',
+            ],
+        ]);
+
+        $result = app(\App\Services\Attendance\AttendanceReconciliationService::class)->reconcile($hrUser->fresh(), $dayId);
+        $this->assertSame('present', $result->biometric_status);
+        $this->assertSame('present', $result->system_session_status);
+        $this->assertSame(0, DB::table('attendance_exceptions')->where('attendance_day_id', $dayId)->count());
+    }
+
+    public function test_invalid_checkins_report_respects_deploy_date_cutoff_and_exports_csv_without_modifying_rows(): void
+    {
+        Permission::findOrCreate('attendance.reports.view.all', 'web');
+        $adminRole = Role::findOrCreate('Admin', 'web');
+        $adminRole->syncPermissions(['attendance.reports.view.all']);
+        app(\Spatie\Permission\PermissionRegistrar::class)->forgetCachedPermissions();
+
+        $admin = User::factory()->create(['email' => 'admin-csv@example.com', 'account_status' => 'active', 'must_change_password' => false, 'email_verified_at' => now()]);
+        $admin->assignRole($adminRole);
+        DB::table('employees')->insert([
+            'user_id' => $admin->id, 'employee_number' => 'EMP-ADM-CSV', 'full_name' => 'Admin CSV',
+            'official_email' => 'admin-csv@example.com', 'status' => 'active',
+        ]);
+        app('auth')->forgetGuards();
+        $this->selectWorkspaceForTest($admin, 'Admin');
+        Sanctum::actingAs($admin->fresh(), [], 'web');
+
+        $empUser = User::factory()->create(['email' => 'bhardwaj@example.com', 'account_status' => 'active', 'must_change_password' => false, 'email_verified_at' => now()]);
+        $empId = DB::table('employees')->insertGetId([
+            'user_id' => $empUser->id, 'employee_number' => 'EMP-BH', 'full_name' => 'Bhardwaj',
+            'official_email' => 'bhardwaj@example.com', 'status' => 'active',
+        ]);
+        $dayId = DB::table('attendance_days')->insertGetId(['employee_id' => $empId, 'work_date' => '2026-12-09', 'work_timezone' => 'Asia/Kolkata', 'status' => 'present']);
+
+        // Legacy session before deploy cutoff
+        $legacySess = DB::table('attendance_sessions')->insertGetId([
+            'attendance_day_id' => $dayId, 'employee_id' => $empId,
+            'check_in_at_utc' => '2026-12-01 08:00:00', 'work_mode' => 'office', 'status' => 'completed',
+        ]);
+        DB::table('attendance_work_mode_intervals')->insert([
+            'employee_id' => $empId, 'attendance_day_id' => $dayId, 'attendance_session_id' => $legacySess,
+            'mode' => 'SYSTEM_WORK', 'started_at_utc' => '2026-12-01 08:00:00', 'ended_at_utc' => '2026-12-01 17:00:00',
+        ]);
+
+        // Active session after deploy cutoff (e.g., Bhardwaj 02:04 pm IST = 08:34 UTC)
+        $activeSess = DB::table('attendance_sessions')->insertGetId([
+            'attendance_day_id' => $dayId, 'employee_id' => $empId,
+            'check_in_at_utc' => '2026-12-09 08:34:00', 'work_mode' => 'office', 'status' => 'active',
+        ]);
+        DB::table('attendance_work_mode_intervals')->insert([
+            'employee_id' => $empId, 'attendance_day_id' => $dayId, 'attendance_session_id' => $activeSess,
+            'mode' => 'SYSTEM_WORK', 'started_at_utc' => '2026-12-09 08:34:00', 'ended_at_utc' => null,
+        ]);
+
+        config()->set('desktop.invalid_checkins_feature_deployed_at', '2026-12-09T00:00:00Z');
+        $this->getJson('/api/v1/attendance/system-work/invalid-checkins')
+            ->assertOk()
+            ->assertJsonPath('data.count', 1)
+            ->assertJsonPath('data.flagged_only', true)
+            ->assertJsonPath('data.items.0.attendance_session_id', $activeSess);
+
+        $this->getJson('/api/v1/attendance/system-work/invalid-checkins?include_legacy=1')
+            ->assertOk()
+            ->assertJsonPath('data.count', 2);
+
+        $csvRes = $this->get('/api/v1/attendance/system-work/invalid-checkins?format=csv');
+        $csvRes->assertOk();
+        $this->assertStringContainsString('flagged_no_desktop_binding', $csvRes->streamedContent());
+        // Active session remains untouched
+        $this->assertSame('active', DB::table('attendance_sessions')->where('id', $activeSess)->value('status'));
+    }
+
+    public function test_companion_token_requires_pairing_flow_and_91st_heartbeat_returns_429(): void
+    {
+        Permission::findOrCreate('desktop.devices.manage-own', 'web');
+        $empRole = Role::findOrCreate('Employee', 'web');
+        $empRole->syncPermissions(['desktop.devices.manage-own']);
+        app(\Spatie\Permission\PermissionRegistrar::class)->forgetCachedPermissions();
+
+        $empUser = User::factory()->create([
+            'email' => 'rl@example.com', 'account_status' => 'active',
+            'must_change_password' => false, 'email_verified_at' => now(),
+        ]);
+        $empUser->assignRole($empRole);
+        $empId = DB::table('employees')->insertGetId([
+            'user_id' => $empUser->id, 'employee_number' => 'EMP-RL', 'full_name' => 'Rate Limit',
+            'official_email' => 'rl@example.com', 'status' => 'active',
+        ]);
+        DB::table('employee_onboarding_records')->insert(['employee_id' => $empId, 'status' => 'approved']);
+        config()->set('app.env', 'local');
+        config()->set('desktop.allow_loopback_http', true);
+        app('auth')->forgetGuards();
+        $this->selectWorkspaceForTest($empUser, 'Employee');
+        Sanctum::actingAs($empUser->fresh(), [], 'web');
+
+        $uuid = (string) Str::uuid();
+        // Real enrollment -> consume flow issues desktop:companion token
+        $enrollRes = $this->postJson('/api/v1/desktop/enrollments', [
+            'client_device_uuid' => $uuid, 'device_name' => 'Win', 'platform' => 'windows',
+        ]);
+        $this->assertSame(201, $enrollRes->status(), $enrollRes->getContent());
+        $pairingCode = $enrollRes->json('data.pairing_code');
+
+        // Cannot mint desktop:companion token without valid pairing code
+        $this->postJson('https://localhost/api/v1/desktop/enrollments/consume', [
+            'pairing_code' => 'forged-code', 'client_device_uuid' => $uuid,
+        ])->assertStatus(422);
+
+        $consumeRes = $this->postJson('https://localhost/api/v1/desktop/enrollments/consume', [
+            'pairing_code' => $pairingCode, 'client_device_uuid' => $uuid,
+        ])->assertStatus(201);
+        $token = $consumeRes->json('data.access_token');
+        $this->assertNotEmpty($token);
+
+        // One-time pairing code cannot be reused
+        $this->postJson('https://localhost/api/v1/desktop/enrollments/consume', [
+            'pairing_code' => $pairingCode, 'client_device_uuid' => $uuid,
+        ])->assertStatus(422);
+
+        // 90 heartbeats succeed, 91st returns 429
+        $this->travel(2)->minutes();
+        $accessSessionId = DB::table('system_access_sessions')->insertGetId([
+            'user_id' => $empUser->id, 'employee_id' => $empId, 'web_session_id' => 'rl-sess',
+            'logged_in_at_utc' => now('UTC')->subMinutes(5), 'status' => 'active',
+        ]);
+        app('auth')->forgetGuards();
+        $hbPayload = [
+            'activity_state' => 'system_active',
+            'work_state' => 'system_work',
+            'client_time_utc' => now('UTC')->format('Y-m-d\TH:i:s\Z'),
+            'system_access_session_id' => $accessSessionId,
+        ];
+        for ($i = 1; $i <= 90; $i++) {
+            $this->withToken($token)->postJson('https://localhost/api/v1/desktop/heartbeat', $hbPayload)->assertOk();
+        }
+        $this->withToken($token)->postJson('https://localhost/api/v1/desktop/heartbeat', $hbPayload)->assertStatus(429);
     }
 }

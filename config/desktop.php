@@ -16,6 +16,8 @@ return [
     'heartbeat_seconds' => 15,
     'system_work_required_heartbeat_max_age_seconds' => (int) env('DESKTOP_HEARTBEAT_FRESHNESS_SECONDS', 90),
     'mid_session_heartbeat_grace_seconds' => (int) env('DESKTOP_MID_SESSION_HEARTBEAT_GRACE_SECONDS', 180),
+    'count_grace_period_as_tracked' => (bool) env('DESKTOP_COUNT_GRACE_AS_TRACKED', false),
+    'invalid_checkins_feature_deployed_at' => env('SYSTEM_WORK_ENFORCEMENT_DEPLOYED_AT'),
     'presence_online_seconds' => 45,
     'allow_loopback_http' => filter_var(env('DESKTOP_ALLOW_LOOPBACK_HTTP', false), FILTER_VALIDATE_BOOL),
     'session_handoff_ttl_seconds' => 90,

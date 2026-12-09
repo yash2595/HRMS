@@ -13,7 +13,7 @@ describe('employee page API contracts', () => {
     expect(attendanceDaysFromResponse([{ id: 7, work_date: '2026-12-04', status: 'present', sessions: [
       { id: 9, check_in_at_utc: '2026-12-04T03:30:00Z', check_out_at_utc: null, breaks: [{ id: 12, ended_at_utc: null }] },
     ] }])).toEqual([{ id: 7, work_date: '2026-12-04', status: 'present', sessions: [
-      { id: 9, check_in_at_utc: '2026-12-04T03:30:00Z', check_out_at_utc: null, breaks: [{ id: 12, ended_at_utc: null }] },
+      { id: 9, check_in_at_utc: '2026-12-04T03:30:00Z', check_out_at_utc: null, breaks: [{ id: 12, started_at_utc: null, ended_at_utc: null }] },
     ] }]);
   });
 });

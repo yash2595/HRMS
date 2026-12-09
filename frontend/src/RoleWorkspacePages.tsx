@@ -102,6 +102,7 @@ export function roleWorkspacePanels(role: Role, path: string): Panel[] {
   if (path === '/attendance') return [
     { title: 'Attendance discrepancies', endpoint: `/api/v1/attendance/discrepancies?${period}&per_page=50` },
     { title: 'Attendance corrections', endpoint: '/api/v1/attendance/corrections/review-queue?per_page=50' },
+    ...(['Admin', 'HR'].includes(role) ? [{ title: 'Invalid System Work check-ins (flagged)', endpoint: '/api/v1/attendance/system-work/invalid-checkins?per_page=50' }] : []),
   ];
   if (path === '/work-summary') return [{ title: 'Scoped work summary evidence', endpoint: `/api/v1/dashboard?from=${dateOffset(-7)}&to=${today()}` }];
   if (path === '/tcr') return [{ title: 'TCR approvals', endpoint: '/api/v1/approvals?category=tcr&per_page=50' }];
@@ -138,8 +139,16 @@ export function roleWorkspacePanels(role: Role, path: string): Panel[] {
   ];
   if (path === '/notices') return [{ title: 'Notices', endpoint: '/api/v1/hr/notices?per_page=50' }];
   if (path === '/reports') return role === 'Admin'
-    ? [{ title: 'Finance report', endpoint: '/api/v1/finance/reports' }, { title: 'Attendance discrepancy report', endpoint: `/api/v1/attendance/discrepancies?${period}&per_page=50` }]
-    : [{ title: 'Attendance discrepancy report', endpoint: `/api/v1/attendance/discrepancies?${period}&per_page=50` }, { title: 'Employee directory report', endpoint: '/api/v1/employee-directory?per_page=50' }];
+    ? [
+        { title: 'Finance report', endpoint: '/api/v1/finance/reports' },
+        { title: 'Attendance discrepancy report', endpoint: `/api/v1/attendance/discrepancies?${period}&per_page=50` },
+        { title: 'Invalid System Work check-ins (flagged)', endpoint: '/api/v1/attendance/system-work/invalid-checkins?per_page=50' },
+      ]
+    : [
+        { title: 'Attendance discrepancy report', endpoint: `/api/v1/attendance/discrepancies?${period}&per_page=50` },
+        ...(role === 'HR' ? [{ title: 'Invalid System Work check-ins (flagged)', endpoint: '/api/v1/attendance/system-work/invalid-checkins?per_page=50' }] : []),
+        { title: 'Employee directory report', endpoint: '/api/v1/employee-directory?per_page=50' },
+      ];
   if (path === '/organization') return [
     { title: 'Departments', endpoint: '/api/v1/organization/departments?per_page=100' },
     { title: 'Designations', endpoint: '/api/v1/organization/designations?per_page=100' },
