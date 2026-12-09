@@ -7,11 +7,13 @@ use App\Models\AttendanceWorkModeInterval;
 use App\Models\Employee;
 use App\Models\User;
 use App\Services\Attendance\WorkModeService;
+use App\Services\Employees\OrganizationAudit;
 use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
@@ -160,15 +162,140 @@ class WorkModeController extends Controller
         return (int) ($data['per_page'] ?? 20);
     }
 
-    public function blockedAttempts(Request $request): JsonResponse
+    public function blockedAttempts(Request $request, OrganizationAudit $audit): JsonResponse|StreamedResponse
     {
         $actor = $this->actor($request);
-        abort_unless($actor->can('attendance.reports.view.all') || $actor->can('attendance.discrepancies.view.all'), 403);
-        $data = $request->validate(['per_page' => ['sometimes', 'integer', 'min:1', 'max:100']]);
-        $page = DB::table('audit_logs')
-            ->where('action', 'attendance.system_work.blocked')
-            ->orderByDesc('id')
-            ->paginate((int) ($data['per_page'] ?? 20));
+        abort_unless($actor->can('attendance.reports.view.all') || $actor->can('attendance.discrepancies.view.all') || $actor->can('attendance.history.view.all'), 403);
+        $data = $request->validate([
+            'from' => ['sometimes', 'date_format:Y-m-d'],
+            'to' => ['sometimes', 'date_format:Y-m-d', 'after_or_equal:from'],
+            'employee_id' => ['sometimes', 'integer', 'min:1'],
+            'per_page' => ['sometimes', 'integer', 'min:1', 'max:100'],
+            'format' => ['sometimes', 'string', 'in:json,csv'],
+        ]);
+
+        $query = DB::table('audit_logs as al')
+            ->leftJoin('users as u', 'u.id', '=', 'al.actor_user_id')
+            ->leftJoin('employees as e', 'e.user_id', '=', 'al.actor_user_id')
+            ->where('al.action', 'attendance.system_work.blocked')
+            ->when(isset($data['employee_id']), fn ($q) => $q->where('e.id', (int) $data['employee_id']))
+            ->when(isset($data['from']), fn ($q) => $q->where('al.created_at', '>=', $data['from'].' 00:00:00'))
+            ->when(isset($data['to']), fn ($q) => $q->where('al.created_at', '<=', $data['to'].' 23:59:59'))
+            ->select([
+                'al.id', 'al.actor_user_id', 'e.id as employee_id', 'e.employee_number',
+                'u.name as full_name', 'al.after_state', 'al.created_at',
+            ])
+            ->orderByDesc('al.id');
+
+        $format = $data['format'] ?? 'json';
+        $audit->record($actor, $format === 'csv' ? 'attendance.system_work.blocked.exported' : 'attendance.system_work.blocked.viewed', 'audit_log', null, null, [
+            'filters' => array_filter($data, fn ($v) => $v !== null),
+            'ip' => $request->ip(),
+        ]);
+
+        if ($format === 'csv') {
+            $rows = $query->limit((int) config('attendance.export_max_rows', 5000))->get();
+
+            return response()->streamDownload(function () use ($rows): void {
+                $out = fopen('php://output', 'w');
+                if ($out === false) {
+                    return;
+                }
+                fputcsv($out, ['id', 'employee_id', 'employee_number', 'full_name', 'reason_code', 'work_mode', 'occurred_at_utc']);
+                foreach ($rows as $row) {
+                    $state = is_string($row->after_state) ? json_decode($row->after_state, true) : (array) $row->after_state;
+                    fputcsv($out, [
+                        $row->id,
+                        $row->employee_id,
+                        $row->employee_number,
+                        $row->full_name,
+                        $state['code'] ?? $state['reason_code'] ?? '',
+                        $state['work_mode'] ?? '',
+                        $row->created_at,
+                    ]);
+                }
+                fclose($out);
+            }, 'blocked-system-work-attempts.csv', ['Content-Type' => 'text/csv; charset=UTF-8']);
+        }
+
+        $page = $query->paginate((int) ($data['per_page'] ?? 20));
+        $items = collect($page->items())->map(function (object $row): array {
+            $state = is_string($row->after_state) ? json_decode($row->after_state, true) : (array) $row->after_state;
+
+            return [
+                'id' => (int) $row->id,
+                'actor_user_id' => $row->actor_user_id === null ? null : (int) $row->actor_user_id,
+                'employee_id' => $row->employee_id === null ? null : (int) $row->employee_id,
+                'employee_number' => $row->employee_number,
+                'full_name' => $row->full_name,
+                'reason_code' => $state['code'] ?? $state['reason_code'] ?? null,
+                'work_mode' => $state['work_mode'] ?? null,
+                'after_state' => $row->after_state,
+                'occurred_at_utc' => $row->created_at,
+            ];
+        })->all();
+
+        return response()->json([
+            'data' => $items,
+            'meta' => ['current_page' => $page->currentPage(), 'per_page' => $page->perPage(), 'total' => $page->total()],
+        ]);
+    }
+
+    public function heartbeatLossClosures(Request $request, OrganizationAudit $audit): JsonResponse|StreamedResponse
+    {
+        $actor = $this->actor($request);
+        abort_unless($actor->can('attendance.reports.view.all') || $actor->can('attendance.discrepancies.view.all') || $actor->can('attendance.history.view.all'), 403);
+        $data = $request->validate([
+            'from' => ['sometimes', 'date_format:Y-m-d'],
+            'to' => ['sometimes', 'date_format:Y-m-d', 'after_or_equal:from'],
+            'employee_id' => ['sometimes', 'integer', 'min:1'],
+            'per_page' => ['sometimes', 'integer', 'min:1', 'max:100'],
+            'format' => ['sometimes', 'string', 'in:json,csv'],
+        ]);
+
+        $query = DB::table('attendance_work_mode_intervals as wmi')
+            ->join('employees as e', 'e.id', '=', 'wmi.employee_id')
+            ->join('users as u', 'u.id', '=', 'e.user_id')
+            ->join('attendance_days as d', 'd.id', '=', 'wmi.attendance_day_id')
+            ->join('attendance_sessions as s', 's.id', '=', 'wmi.attendance_session_id')
+            ->where('wmi.ended_reason', 'heartbeat_lost')
+            ->when(isset($data['employee_id']), fn ($q) => $q->where('wmi.employee_id', (int) $data['employee_id']))
+            ->when(isset($data['from']), fn ($q) => $q->where('d.work_date', '>=', $data['from']))
+            ->when(isset($data['to']), fn ($q) => $q->where('d.work_date', '<=', $data['to']))
+            ->select([
+                'wmi.id as interval_id', 'wmi.attendance_session_id', 'wmi.employee_id',
+                'e.employee_number', 'u.name as full_name', 'd.work_date',
+                's.work_mode', 'wmi.started_at_utc', 'wmi.ended_at_utc', 'wmi.ended_reason',
+            ])
+            ->orderByDesc('wmi.id');
+
+        $format = $data['format'] ?? 'json';
+        $audit->record($actor, $format === 'csv' ? 'attendance.heartbeat_loss.exported' : 'attendance.heartbeat_loss.viewed', 'attendance_work_mode_interval', null, null, [
+            'filters' => array_filter($data, fn ($v) => $v !== null),
+            'ip' => $request->ip(),
+        ]);
+
+        if ($format === 'csv') {
+            $rows = $query->limit((int) config('attendance.export_max_rows', 5000))->get();
+
+            return response()->streamDownload(function () use ($rows): void {
+                $out = fopen('php://output', 'w');
+                if ($out === false) {
+                    return;
+                }
+                fputcsv($out, ['interval_id', 'attendance_session_id', 'employee_id', 'employee_number', 'full_name', 'work_date', 'work_mode', 'started_at_utc', 'ended_at_utc', 'ended_reason']);
+                foreach ($rows as $row) {
+                    fputcsv($out, [
+                        $row->interval_id, $row->attendance_session_id, $row->employee_id,
+                        $row->employee_number, $row->full_name, $row->work_date,
+                        $row->work_mode, $row->started_at_utc, $row->ended_at_utc, $row->ended_reason,
+                    ]);
+                }
+                fclose($out);
+            }, 'heartbeat-loss-closures.csv', ['Content-Type' => 'text/csv; charset=UTF-8']);
+        }
+
+        $page = $query->paginate((int) ($data['per_page'] ?? 50));
 
         return response()->json([
             'data' => $page->items(),
@@ -176,33 +303,102 @@ class WorkModeController extends Controller
         ]);
     }
 
-    public function invalidSystemWorkCheckins(Request $request): JsonResponse
+    public function invalidSystemWorkCheckins(Request $request, OrganizationAudit $audit): JsonResponse|StreamedResponse
     {
         $actor = $this->actor($request);
-        abort_unless($actor->can('attendance.reports.view.all') || $actor->can('attendance.discrepancies.view.all'), 403);
-        $data = $request->validate(['per_page' => ['sometimes', 'integer', 'min:1', 'max:100']]);
+        abort_unless($actor->can('attendance.reports.view.all') || $actor->can('attendance.discrepancies.view.all') || $actor->can('attendance.history.view.all'), 403);
+        $data = $request->validate([
+            'from' => ['sometimes', 'date_format:Y-m-d'],
+            'to' => ['sometimes', 'date_format:Y-m-d', 'after_or_equal:from'],
+            'employee_id' => ['sometimes', 'integer', 'min:1'],
+            'per_page' => ['sometimes', 'integer', 'min:1', 'max:100'],
+            'format' => ['sometimes', 'string', 'in:json,csv'],
+            'include_legacy' => ['sometimes', 'boolean'],
+        ]);
+
+        $deployedRaw = config('desktop.invalid_checkins_feature_deployed_at');
+        $cutoff = is_string($deployedRaw) && trim($deployedRaw) !== ''
+            ? CarbonImmutable::parse($deployedRaw, 'UTC')
+            : null;
+        $includeLegacy = $request->boolean('include_legacy');
+        $hasHandoffTable = Schema::hasTable('desktop_session_handoffs');
 
         $query = DB::table('attendance_work_mode_intervals as wmi')
             ->join('employees as e', 'e.id', '=', 'wmi.employee_id')
+            ->join('users as u', 'u.id', '=', 'e.user_id')
             ->join('attendance_sessions as s', 's.id', '=', 'wmi.attendance_session_id')
             ->where('wmi.mode', 'SYSTEM_WORK')
-            ->whereNotExists(function ($q): void {
-                $q->selectRaw('1')->from('desktop_session_handoffs as h')
-                    ->whereColumn('h.employee_id', 'wmi.employee_id')
-                    ->where('h.status', 'consumed');
+            ->when(isset($data['employee_id']), fn ($q) => $q->where('wmi.employee_id', (int) $data['employee_id']))
+            ->when(isset($data['from']), fn ($q) => $q->where('s.check_in_at_utc', '>=', $data['from'].' 00:00:00'))
+            ->when(isset($data['to']), fn ($q) => $q->where('s.check_in_at_utc', '<=', $data['to'].' 23:59:59'))
+            ->when($cutoff !== null && ! $includeLegacy, function ($q) use ($cutoff): void {
+                $q->where('s.check_in_at_utc', '>=', $cutoff->format('Y-m-d H:i:s.u'));
+            })
+            ->whereNotExists(function ($q) use ($hasHandoffTable): void {
+                if ($hasHandoffTable) {
+                    $q->selectRaw('1')->from('desktop_session_handoffs as h')
+                        ->whereColumn('h.employee_id', 'wmi.employee_id')
+                        ->where('h.status', 'consumed');
+                } else {
+                    $q->selectRaw('1')->from('desktop_devices as dd')
+                        ->whereColumn('dd.employee_id', 'wmi.employee_id')
+                        ->where('dd.status', 'active')
+                        ->whereColumn('dd.enrolled_at_utc', '<=', 'wmi.started_at_utc');
+                }
             })
             ->select([
                 'wmi.id as interval_id', 'wmi.attendance_session_id', 'wmi.employee_id',
-                'e.employee_number', 'e.full_name', 's.check_in_at_utc', 's.work_mode',
+                'e.employee_number', 'u.name as full_name', 's.check_in_at_utc', 's.work_mode',
                 'wmi.started_at_utc', 'wmi.ended_at_utc', 'wmi.ended_reason',
             ])
             ->orderByDesc('wmi.id');
+
+        $format = $data['format'] ?? 'json';
+        $audit->record($actor, $format === 'csv' ? 'attendance.invalid_checkins.exported' : 'attendance.invalid_checkins.viewed', 'attendance_work_mode_interval', null, null, [
+            'filters' => array_filter($data, fn ($v) => $v !== null),
+            'ip' => $request->ip(),
+        ]);
+
+        if ($format === 'csv') {
+            $rows = $query->limit((int) config('attendance.export_max_rows', 5000))->get();
+
+            return response()->streamDownload(function () use ($rows): void {
+                $out = fopen('php://output', 'w');
+                if ($out === false) {
+                    return;
+                }
+                fputcsv($out, [
+                    'interval_id', 'attendance_session_id', 'employee_id', 'employee_number',
+                    'full_name', 'check_in_at_utc', 'work_mode', 'started_at_utc',
+                    'ended_at_utc', 'ended_reason', 'flag_status',
+                ]);
+                foreach ($rows as $row) {
+                    fputcsv($out, [
+                        $row->interval_id,
+                        $row->attendance_session_id,
+                        $row->employee_id,
+                        $row->employee_number,
+                        $row->full_name,
+                        $row->check_in_at_utc,
+                        $row->work_mode,
+                        $row->started_at_utc,
+                        $row->ended_at_utc,
+                        $row->ended_reason,
+                        'flagged_no_desktop_binding',
+                    ]);
+                }
+                fclose($out);
+            }, 'invalid-system-work-checkins.csv', ['Content-Type' => 'text/csv; charset=UTF-8']);
+        }
 
         $page = $query->paginate((int) ($data['per_page'] ?? 50));
 
         return response()->json([
             'data' => [
                 'count' => $page->total(),
+                'feature_deployed_at_utc' => $cutoff?->toIso8601String(),
+                'include_legacy' => $includeLegacy,
+                'flagged_only' => true,
                 'items' => $page->items(),
             ],
             'meta' => ['current_page' => $page->currentPage(), 'per_page' => $page->perPage(), 'total' => $page->total()],

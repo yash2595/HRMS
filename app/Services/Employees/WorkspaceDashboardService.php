@@ -4,6 +4,7 @@ namespace App\Services\Employees;
 
 use App\Models\Employee;
 use App\Models\User;
+use App\Services\Attendance\AdminAttendanceVisibilityService;
 use App\Services\Attendance\AttendanceAuthorization;
 use App\Services\Attendance\AttendanceQueryService;
 use App\Services\Attendance\WorkModeService;
@@ -28,6 +29,7 @@ class WorkspaceDashboardService
         private readonly ProjectFinanceService $finance,
         private readonly CentralApprovalService $approvals,
         private readonly EmployeeOfficeAssignmentResolver $offices,
+        private readonly AdminAttendanceVisibilityService $adminAttendance,
     ) {}
 
     /** @return array<string, mixed> */
@@ -340,7 +342,8 @@ class WorkspaceDashboardService
         $sections = [
             'workforce' => $this->ready(['status_counts' => $statusRows, 'departments' => $departments,
                 'designations' => $designationDistribution]),
-            'attendance_trend' => $this->ready($this->attendanceTrend(clone $employees, $from, $to)),
+            'attendance_trend' => $this->ready($this->attendanceTrend(clone $employees, $from, $to), '/api/v1/attendance/admin/records'),
+            'attendance_today_summary' => $this->ready($this->adminAttendance->todaySummaryForDashboard($to), '/api/v1/attendance/admin/records?from='.$to.'&to='.$to),
             'attendance_discrepancies' => $this->ready(['open_count' => $this->exceptionCount(clone $employees, $from, $to)],
                 '/api/v1/attendance/discrepancies'),
             'projects' => $this->scope->hasPermission($actor, 'projects.view.all')
@@ -572,7 +575,7 @@ class WorkspaceDashboardService
             'Employee' => 'tcr.view.own',
             'Manager' => 'tcr.review.direct',
             'Team Leader' => 'tcr.review.team',
-            'HR', 'Admin' => 'tcr.review.all',
+            'HR', 'Admin' => 'tcr.view.all',
             default => null,
         };
         $tcrAllowed = $tcrPermission !== null && $this->scope->hasPermission($actor, $tcrPermission);
@@ -597,7 +600,7 @@ class WorkspaceDashboardService
                 DB::table('leave_applications')->whereBetween('starts_on', [$from, $to])
                     ->when($employeeId !== null, fn ($query) => $query->where('employee_id', $employeeId),
                         fn ($query) => $query->whereIn('employee_id', (clone $employees)->select('employees.id'))), 'status')],
-                $workspace === 'Employee' ? '/api/v1/leave/me/applications' : '/api/v1/leave/review-queue')
+                $workspace === 'Employee' ? '/api/v1/leave/me/applications' : '/api/v1/approvals?category=leave')
             : $this->unavailable('permission_required');
 
         $meetingPermission = $workspace === 'Employee' ? 'meetings.view.own'

@@ -1,6 +1,7 @@
 <?php
 
 use App\Jobs\DeliverNotificationEmail;
+use App\Services\Attendance\WorkModeService;
 use App\Services\Employees\ApprovalReminderService;
 use App\Services\Employees\AutomationControlService;
 use App\Services\Employees\LeaveBalanceService;
@@ -16,7 +17,13 @@ Artisan::command('inspire', function () {
 })->purpose('Display an inspiring quote');
 
 Schedule::command('attendance:reconcile-expired-work-modes')->everyMinute()->withoutOverlapping();
+Schedule::command('attendance:close-stale-system-work')->everyMinute()->withoutOverlapping();
 Schedule::command('task-time:reconcile-expired')->everyMinute()->withoutOverlapping();
+
+Artisan::command('attendance:close-stale-system-work', function (WorkModeService $workModes): void {
+    $closed = $workModes->closeAllStaleSystemWorkOnHeartbeatLoss();
+    $this->info("Closed {$closed} stale System Work interval(s) on heartbeat loss.");
+})->purpose('Close open System Work intervals whose desktop heartbeat exceeded the grace window');
 
 Artisan::command('notifications:dispatch', function (): void {
     if (config('queue.default') !== 'database') {

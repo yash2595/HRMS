@@ -262,15 +262,15 @@ export function RoleDashboardRouter({ role, name, unread = 0 }: { role: Role; na
           </div>
         </div>
 
-        {/* 4 Sparkline KPI cards */}
+        {/* 4 Sparkline KPI cards (clickable drill-downs) */}
         <div className="r r4">
           {[
-            { label: 'Total Employees', value: String(totalEmployees), sub: `Active: ${activeEmployees} · Archived: ${archivedEmployees}`, tone: G, icon: 'users' as const, spark: trendSpark.length > 1 ? trendSpark : [activeEmployees, totalEmployees] },
-            { label: 'Pending Approvals', value: String(totalApprovals), sub: `Leave (${Number(approvalsByCat.leave ?? 0)}) · WFH (${Number(approvalsByCat.wfh ?? 0)}) · OT (${Number(approvalsByCat.overtime ?? 0)})`, tone: P, icon: 'clip' as const, spark: [totalApprovals, totalApprovals] },
-            { label: 'Active Offices', value: String(activeOffices), sub: `${offices.length} configured office location(s)`, tone: G, icon: 'building' as const },
-            { label: 'Attendance Today', value: `${todayPresent} / ${activeEmployees}`, sub: `${presentPct}% active today`, tone: B, icon: 'cal' as const, spark: trendSpark.length > 1 ? trendSpark : [todayPresent, activeEmployees] },
+            { label: 'Total Employees', to: '/employees', value: String(totalEmployees), sub: `Active: ${activeEmployees} · Archived: ${archivedEmployees}`, tone: G, icon: 'users' as const, spark: trendSpark.length > 1 ? trendSpark : [activeEmployees, totalEmployees] },
+            { label: 'Pending Approvals', to: '/approvals', value: String(totalApprovals), sub: `Leave (${Number(approvalsByCat.leave ?? 0)}) · WFH (${Number(approvalsByCat.wfh ?? 0)}) · OT (${Number(approvalsByCat.overtime ?? 0)})`, tone: P, icon: 'clip' as const, spark: [totalApprovals, totalApprovals] },
+            { label: 'Active Offices', to: '/offices', value: String(activeOffices), sub: `${offices.length} configured office location(s)`, tone: G, icon: 'building' as const },
+            { label: 'Attendance Today', to: `/attendance?tab=records&status=Present`, value: `${todayPresent} / ${activeEmployees}`, sub: `${presentPct}% active today · Click to drill down`, tone: B, icon: 'cal' as const, spark: trendSpark.length > 1 ? trendSpark : [todayPresent, activeEmployees] },
           ].map((k) => (
-            <div className="c kc" key={k.label} style={{ '--k': k.tone } as CSSProperties}>
+            <Link to={k.to} className="c kc" key={k.label} style={{ '--k': k.tone, textDecoration: 'none', color: 'inherit' } as CSSProperties}>
               <span className="ic" style={{ width: 48, height: 48, color: k.tone }}><PortalIcon name={k.icon} size={24} /></span>
               <div style={{ minWidth: 0, flex: 1 }}>
                 <small>{k.label}</small>
@@ -282,7 +282,7 @@ export function RoleDashboardRouter({ role, name, unread = 0 }: { role: Role; na
                   <SparklineSvg values={k.spark} color={k.tone} />
                 </div>
               )}
-            </div>
+            </Link>
           ))}
         </div>
 

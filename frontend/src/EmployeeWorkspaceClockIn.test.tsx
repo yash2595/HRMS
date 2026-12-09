@@ -1,0 +1,99 @@
+// @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { EmployeeWorkspaceDashboard } from './EmployeeWorkspace';
+
+function mockApiFetch(desktopStatusData: Record<string, unknown>) {
+  return vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    const okJson = (payload: unknown) =>
+      new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+
+    if (url.includes('/api/v1/desktop/status')) {
+      return okJson({ data: desktopStatusData });
+    }
+    if (url.includes('/api/v1/dashboard')) {
+      return okJson({ data: { meetings: [], tasks: [] } });
+    }
+    if (url.includes('/api/v1/attendance/me/days')) {
+      return okJson({ data: { data: [] } });
+    }
+    if (url.includes('/api/v1/task-time/current')) {
+      return okJson({ data: { active: null, day_total_seconds: 0 } });
+    }
+    return okJson({ data: [] });
+  });
+}
+
+describe('EmployeeWorkspaceDashboard Clock in desktop guard', () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it('disables Clock in with inline message when SYSTEM_WORK and desktop not ready, and enables on Non-System Work', async () => {
+    mockApiFetch({
+      connected: false,
+      state: 'expired_link',
+      code: 'DESKTOP_SESSION_EXPIRED',
+      message: 'Connect EEV Workforce Desktop to clock in for System Work, or choose Non-System Work.',
+    });
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <EmployeeWorkspaceDashboard name="Bhardwaj" userId={7} officeId={1} />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+
+    const clockInButton = await screen.findByRole('button', { name: 'Clock in' });
+    expect((clockInButton as HTMLButtonElement).disabled).toBe(true);
+
+    const statusBanner = await screen.findByRole('status');
+    expect(statusBanner.textContent).toContain(
+      'Connect EEV Workforce Desktop to clock in for System Work, or choose Non-System Work.',
+    );
+
+    const manualModeButton = screen.getByRole('button', { name: /Non-System Work/i });
+    fireEvent.click(manualModeButton);
+
+    await waitFor(() => {
+      expect((screen.getByRole('button', { name: 'Clock in' }) as HTMLButtonElement).disabled).toBe(false);
+    });
+  });
+
+  it('enables Clock in under SYSTEM_WORK when desktop status is connected', async () => {
+    mockApiFetch({
+      connected: true,
+      state: 'connected',
+      code: 'DESKTOP_CONNECTED',
+      message: 'Connected with fresh desktop heartbeat.',
+    });
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <EmployeeWorkspaceDashboard name="Bhardwaj" userId={7} officeId={1} />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect((screen.getByRole('button', { name: 'Clock in' }) as HTMLButtonElement).disabled).toBe(false);
+    });
+  });
+});

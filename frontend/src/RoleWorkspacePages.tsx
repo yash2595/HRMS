@@ -2,6 +2,7 @@
 import { useMemo, useRef, useState, type FormEvent } from 'react';
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
+import { AdminAttendancePanel } from './AdminAttendancePanel';
 import { EevLogo } from './BrandLogo';
 import { ApiError, api, apiBlob } from './api';
 import { CandidateReviewSummary } from './OnboardingWorkflow';
@@ -102,6 +103,7 @@ export function roleWorkspacePanels(role: Role, path: string): Panel[] {
   if (path === '/attendance') return [
     { title: 'Attendance discrepancies', endpoint: `/api/v1/attendance/discrepancies?${period}&per_page=50` },
     { title: 'Attendance corrections', endpoint: '/api/v1/attendance/corrections/review-queue?per_page=50' },
+    ...(['Admin', 'HR'].includes(role) ? [{ title: 'Invalid System Work check-ins (flagged)', endpoint: '/api/v1/attendance/system-work/invalid-checkins?per_page=50' }] : []),
   ];
   if (path === '/work-summary') return [{ title: 'Scoped work summary evidence', endpoint: `/api/v1/dashboard?from=${dateOffset(-7)}&to=${today()}` }];
   if (path === '/tcr') return [{ title: 'TCR approvals', endpoint: '/api/v1/approvals?category=tcr&per_page=50' }];
@@ -138,8 +140,16 @@ export function roleWorkspacePanels(role: Role, path: string): Panel[] {
   ];
   if (path === '/notices') return [{ title: 'Notices', endpoint: '/api/v1/hr/notices?per_page=50' }];
   if (path === '/reports') return role === 'Admin'
-    ? [{ title: 'Finance report', endpoint: '/api/v1/finance/reports' }, { title: 'Attendance discrepancy report', endpoint: `/api/v1/attendance/discrepancies?${period}&per_page=50` }]
-    : [{ title: 'Attendance discrepancy report', endpoint: `/api/v1/attendance/discrepancies?${period}&per_page=50` }, { title: 'Employee directory report', endpoint: '/api/v1/employee-directory?per_page=50' }];
+    ? [
+        { title: 'Finance report', endpoint: '/api/v1/finance/reports' },
+        { title: 'Attendance discrepancy report', endpoint: `/api/v1/attendance/discrepancies?${period}&per_page=50` },
+        { title: 'Invalid System Work check-ins (flagged)', endpoint: '/api/v1/attendance/system-work/invalid-checkins?per_page=50' },
+      ]
+    : [
+        { title: 'Attendance discrepancy report', endpoint: `/api/v1/attendance/discrepancies?${period}&per_page=50` },
+        ...(role === 'HR' ? [{ title: 'Invalid System Work check-ins (flagged)', endpoint: '/api/v1/attendance/system-work/invalid-checkins?per_page=50' }] : []),
+        { title: 'Employee directory report', endpoint: '/api/v1/employee-directory?per_page=50' },
+      ];
   if (path === '/organization') return [
     { title: 'Departments', endpoint: '/api/v1/organization/departments?per_page=100' },
     { title: 'Designations', endpoint: '/api/v1/organization/designations?per_page=100' },
@@ -1774,6 +1784,7 @@ export function RoleWorkspacePage({ role, item }: { role: Role; item: Item }) {
     {(role === 'HR' || role === 'Admin') && item.path === '/onboarding' && <OnboardingDocumentReviewQueue />}
     {(role === 'HR' || role === 'Admin') && item.path === '/assets' && <AssetAssignments />}
     {role === 'HR' && item.path === '/exit' && <EmployeeExitManagement />}
+    {(role === 'HR' || role === 'Admin') && item.path === '/attendance' && <AdminAttendancePanel />}
     {(role === 'HR' || role === 'Admin') && item.path === '/attendance' && <AttendanceExportPanel />}
     {role === 'Admin' && item.path === '/automations' && <AutomationControlCentre />}
     {role === 'Admin' && item.path === '/settings' && <><AdminSystemSettings /><AdminNotificationRules /></>}
@@ -2699,6 +2710,7 @@ export function BiometricSyncPanel({ compact = false }: { compact?: boolean }) {
   return <section className={`glass-card employee-data-card ${compact ? 'biometric-compact' : ''}`}><h2>Biometric synchronization status</h2>
     <p className="status">Shows server-received ingestion status. It does not confirm a direct live connection to the terminal or its ADMS service.</p>
     {devices.isPending && <p role="status">Loading authorized biometric devices…</p>}{devices.isError && <p role="alert" className="status error">Biometric device status is unavailable for this workspace.</p>}
+    {!devices.isPending && !devices.isError && deviceRows.length === 0 && <p className="status">No biometric devices registered.</p>}
     {deviceRows.length > 0 && <label className="role-form">Device<select value={deviceId} onChange={(event) => { setDeviceId(event.target.value); preview.reset(); confirm.reset(); }}><option value="">Select a registered device</option>{deviceRows.map((device) => <option key={String(device.id)} value={String(device.id)}>{String(device.name ?? device.code ?? device.id)} · {String(device.serial_number ?? 'serial unavailable')}</option>)}</select></label>}
     {selectedDevice && <p className="biometric-state">{cleanRecordFields(selectedDevice).filter(([key]) => /Status|Serial|Last seen|Last synced|Timezone|Office|Manufacturer|Model/.test(key)).map(([key,value]) => `${key}: ${value}`).join(' · ') || 'Device registered; no synchronization metadata returned.'}</p>}
     {deviceId && <>

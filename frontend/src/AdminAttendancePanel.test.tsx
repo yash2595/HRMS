@@ -1,0 +1,73 @@
+// @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AdminAttendancePanel } from './AdminAttendancePanel';
+
+describe('AdminAttendancePanel', () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it('renders org attendance rows, switches tabs, and isolates errors', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/v1/attendance/admin/records')) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                attendance_day_id: 10,
+                work_date: '2026-12-09',
+                employee_id: 7,
+                employee_number: 'EMP-7',
+                full_name: 'Bhardwaj',
+                department_name: 'Engineering',
+                designation_name: 'Engineer',
+                status: 'Present',
+                work_mode: 'office',
+                check_in_ist: '09:30 am',
+                check_out_ist: null,
+                worked_minutes: 120,
+                break_minutes: 10,
+                biometric_status: 'present',
+                system_session_status: 'present',
+                tcr_status: 'submitted',
+                system_status: 'Verified',
+                final_status: null,
+                override_reason: null,
+                open_exceptions_count: 0,
+                resolved_exceptions_count: 0,
+              },
+            ],
+            summary: { total: 1, present: 1, absent: 0 },
+            meta: { current_page: 1, per_page: 25, total: 1, last_page: 1 },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ message: 'Server error' }), {
+        status: 500,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <MemoryRouter initialEntries={['/attendance?tab=records']}>
+        <QueryClientProvider client={queryClient}>
+          <AdminAttendancePanel />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText(/Bhardwaj \(EMP-7\)/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Exceptions & TCR' }));
+    await waitFor(() => {
+      expect(screen.getByText(/Failed to load exceptions & TCR reports/i)).toBeTruthy();
+    });
+  });
+});
