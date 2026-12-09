@@ -9,6 +9,7 @@ use App\Services\Employees\NotificationPublisher;
 use App\Services\Employees\OrganizationAudit;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 
 class AttendanceReconciliationService
@@ -103,18 +104,51 @@ class AttendanceReconciliationService
                 && DB::table('daily_tcr_reports')->where('id', $tcr['report_id'])
                     ->whereIn('status', ['approved', 'locked'])->exists();
 
+            $workDate = $day->work_date->toDateString();
+            $hasApprovedLeave = Schema::hasTable('leave_applications') && DB::table('leave_applications')
+                ->where('employee_id', $day->employee_id)
+                ->where('status', 'approved')
+                ->where('starts_on', '<=', $workDate)
+                ->where('ends_on', '>=', $workDate)
+                ->exists();
+            $isHoliday = Schema::hasTable('holidays') && DB::table('holidays')
+                ->where('holiday_date', $workDate)
+                ->where('status', 'active')
+                ->exists();
+            $isWeeklyOff = (bool) ($schedule['is_weekly_off'] ?? false);
+            $isAuthorizedAbsenceDay = $hasApprovedLeave || $isHoliday || $isWeeklyOff;
+
+            $hasApprovedWfh = Schema::hasTable('employee_wfh_requests') && DB::table('employee_wfh_requests')
+                ->where('employee_id', $day->employee_id)
+                ->where('status', 'approved')
+                ->whereNull('revoked_at_utc')
+                ->where('starts_at_utc', '<', $rangeEnd)
+                ->where('ends_at_utc', '>', $rangeStart)
+                ->exists();
+            $hasApprovedDuty = Schema::hasTable('official_duty_requests') && DB::table('official_duty_requests')
+                ->where('employee_id', $day->employee_id)
+                ->where('status', 'approved')
+                ->where('starts_at_utc', '<', $rangeEnd)
+                ->where('ends_at_utc', '>', $rangeStart)
+                ->exists();
+            $biometricExempt = $isAuthorizedAbsenceDay || $hasApprovedWfh || $hasApprovedDuty;
+
             $reconciliationId = DB::table('attendance_reconciliations')
                 ->where('attendance_day_id', $day->getKey())
                 ->value('id');
+            $needsBiometricReview = ! $biometricExempt && $biometricStatus !== 'present';
+            $needsBiometricPartial = $biometricExempt && $biometricStatus === 'partial';
+            $needsSessionReview = ! $isAuthorizedAbsenceDay && ($systemStatus !== 'present' || $workSessionStatus !== 'present');
+            $needsTcrReview = ! $isAuthorizedAbsenceDay && ! $approvedTcr;
             $values = [
                 'employee_id' => $day->employee_id,
                 'daily_tcr_report_id' => $tcr['report_id'],
                 'biometric_status' => $biometricStatus,
                 'system_session_status' => $systemStatus,
                 'tcr_status' => $tcr['status'],
-                'result_status' => $biometricStatus !== 'present' || $systemStatus !== 'present' || $workSessionStatus !== 'present'
+                'result_status' => ($needsBiometricReview || $needsBiometricPartial || $needsSessionReview)
                     ? 'review_required'
-                    : ($approvedTcr ? 'verified' : 'tcr_pending'),
+                    : ($needsTcrReview ? 'tcr_pending' : 'verified'),
                 'rules_version' => 1,
                 'reconciled_at_utc' => CarbonImmutable::now('UTC'),
                 'updated_at' => CarbonImmutable::now('UTC'),
@@ -128,7 +162,7 @@ class AttendanceReconciliationService
                 DB::table('attendance_reconciliations')->where('id', $reconciliationId)->update($values);
             }
 
-            $this->recordExceptions($actor, $day, (int) $reconciliationId, $biometricStatus, $systemStatus, $workSessionStatus, $tcr['status']);
+            $this->recordExceptions($actor, $day, (int) $reconciliationId, $biometricStatus, $systemStatus, $workSessionStatus, $tcr['status'], $isAuthorizedAbsenceDay, $biometricExempt);
             $this->audit->record($actor, 'attendance.reconciled', 'attendance_reconciliation', (int) $reconciliationId, null, [
                 'biometric_status' => $biometricStatus,
                 'system_session_status' => $systemStatus,
@@ -167,18 +201,20 @@ class AttendanceReconciliationService
         string $systemStatus,
         string $workSessionStatus,
         string $tcrStatus,
+        bool $isAuthorizedAbsenceDay = false,
+        bool $biometricExempt = false,
     ): void {
         $exceptions = [];
-        if ($biometricStatus !== 'present') {
+        if ($biometricStatus !== 'present' && (! $biometricExempt || $biometricStatus === 'partial')) {
             $exceptions[] = ['code' => 'BIOMETRIC_'.$biometricStatus, 'source' => 'biometric'];
         }
-        if ($systemStatus !== 'present') {
+        if (! $isAuthorizedAbsenceDay && $systemStatus !== 'present') {
             $exceptions[] = ['code' => 'SYSTEM_LOGIN_LOGOUT_'.$systemStatus, 'source' => 'system_session'];
         }
-        if ($workSessionStatus !== 'present') {
+        if (! $isAuthorizedAbsenceDay && $workSessionStatus !== 'present') {
             $exceptions[] = ['code' => 'WORK_SESSION_'.$workSessionStatus, 'source' => 'policy'];
         }
-        if ($tcrStatus !== 'submitted') {
+        if (! $isAuthorizedAbsenceDay && $tcrStatus !== 'submitted') {
             $exceptions[] = ['code' => 'TCR_'.$tcrStatus, 'source' => 'tcr'];
         }
 

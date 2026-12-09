@@ -2,6 +2,7 @@
 import { useMemo, useRef, useState, type FormEvent } from 'react';
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
+import { AdminAttendancePanel } from './AdminAttendancePanel';
 import { EevLogo } from './BrandLogo';
 import { ApiError, api, apiBlob } from './api';
 import { CandidateReviewSummary } from './OnboardingWorkflow';
@@ -1783,6 +1784,7 @@ export function RoleWorkspacePage({ role, item }: { role: Role; item: Item }) {
     {(role === 'HR' || role === 'Admin') && item.path === '/onboarding' && <OnboardingDocumentReviewQueue />}
     {(role === 'HR' || role === 'Admin') && item.path === '/assets' && <AssetAssignments />}
     {role === 'HR' && item.path === '/exit' && <EmployeeExitManagement />}
+    {(role === 'HR' || role === 'Admin') && item.path === '/attendance' && <AdminAttendancePanel />}
     {(role === 'HR' || role === 'Admin') && item.path === '/attendance' && <AttendanceExportPanel />}
     {role === 'Admin' && item.path === '/automations' && <AutomationControlCentre />}
     {role === 'Admin' && item.path === '/settings' && <><AdminSystemSettings /><AdminNotificationRules /></>}
