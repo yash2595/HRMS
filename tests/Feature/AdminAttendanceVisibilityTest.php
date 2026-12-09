@@ -251,7 +251,14 @@ class AdminAttendanceVisibilityTest extends TestCase
         Schema::create('official_duty_requests', function (Blueprint $table): void {
             $table->id();
             $table->unsignedBigInteger('employee_id');
+            $table->date('duty_date')->nullable();
             $table->string('status')->default('approved');
+            $table->timestamps();
+        });
+        Schema::create('official_duty_intervals', function (Blueprint $table): void {
+            $table->id();
+            $table->unsignedBigInteger('official_duty_request_id');
+            $table->unsignedBigInteger('employee_id');
             $table->timestamp('starts_at_utc')->nullable();
             $table->timestamp('ends_at_utc')->nullable();
             $table->timestamps();
@@ -433,12 +440,25 @@ class AdminAttendanceVisibilityTest extends TestCase
             ->assertOk()
             ->assertJsonPath('meta.total', 1);
 
-        // 4. Reconciliation respects approved Leave without false exceptions
+        // 4. Reconciliation respects approved Leave and approved Official Duty without false exceptions
         $leaveEmpId = DB::table('employees')->insertGetId(['user_id' => $empUser->id, 'designation_id' => $desId, 'employee_number' => 'EMP-LV', 'status' => 'active']);
         $leaveDayId = DB::table('attendance_days')->insertGetId(['employee_id' => $leaveEmpId, 'work_date' => '2026-12-07', 'work_timezone' => 'Asia/Kolkata', 'status' => 'open']);
         DB::table('leave_applications')->insert(['employee_id' => $leaveEmpId, 'status' => 'approved', 'starts_on' => '2026-12-07', 'ends_on' => '2026-12-07']);
         $rec = app(AttendanceReconciliationService::class)->reconcile($hrUser->fresh(), $leaveDayId);
         $this->assertSame('verified', $rec->result_status);
         $this->assertSame(0, DB::table('attendance_exceptions')->where('attendance_day_id', $leaveDayId)->count());
+
+        $odReqId = DB::table('official_duty_requests')->insertGetId([
+            'employee_id' => $empId, 'duty_date' => $workDate, 'status' => 'approved',
+        ]);
+        DB::table('official_duty_intervals')->insert([
+            'official_duty_request_id' => $odReqId, 'employee_id' => $empId,
+            'starts_at_utc' => $inUtc, 'ends_at_utc' => $outUtc,
+        ]);
+        $odSummary = app(AdminAttendanceVisibilityService::class)->todaySummaryForDashboard($workDate);
+        $this->assertGreaterThanOrEqual(1, $odSummary['on_duty_count']);
+        $odRec = app(AttendanceReconciliationService::class)->reconcile($hrUser->fresh(), $dayId);
+        $this->assertNotNull($odRec);
+        $this->assertSame(0, DB::table('attendance_exceptions')->where('attendance_day_id', $dayId)->where('exception_code', 'like', 'BIOMETRIC_%')->count());
     }
 }

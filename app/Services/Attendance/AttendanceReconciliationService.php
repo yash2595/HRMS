@@ -125,12 +125,15 @@ class AttendanceReconciliationService
                 ->where('starts_at_utc', '<', $rangeEnd)
                 ->where('ends_at_utc', '>', $rangeStart)
                 ->exists();
-            $hasApprovedDuty = Schema::hasTable('official_duty_requests') && DB::table('official_duty_requests')
-                ->where('employee_id', $day->employee_id)
-                ->where('status', 'approved')
-                ->where('starts_at_utc', '<', $rangeEnd)
-                ->where('ends_at_utc', '>', $rangeStart)
-                ->exists();
+            $hasApprovedDuty = Schema::hasTable('official_duty_requests')
+                && Schema::hasTable('official_duty_intervals')
+                && DB::table('official_duty_requests as requests')
+                    ->join('official_duty_intervals as intervals', 'intervals.official_duty_request_id', '=', 'requests.id')
+                    ->where('requests.employee_id', $day->employee_id)
+                    ->where('requests.status', 'approved')
+                    ->where('intervals.starts_at_utc', '<', $rangeEnd)
+                    ->where('intervals.ends_at_utc', '>', $rangeStart)
+                    ->exists();
             $biometricExempt = $isAuthorizedAbsenceDay || $hasApprovedWfh || $hasApprovedDuty;
 
             $reconciliationId = DB::table('attendance_reconciliations')

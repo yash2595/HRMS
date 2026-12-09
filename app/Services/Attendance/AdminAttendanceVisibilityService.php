@@ -745,13 +745,14 @@ class AdminAttendanceVisibilityService
                 ->groupBy('employee_id')
             : collect();
 
-        $od = Schema::hasTable('official_duty_requests')
-            ? DB::table('official_duty_requests')
-                ->whereIn('employee_id', $employeeIds)
-                ->where('status', 'approved')
-                ->where('starts_at_utc', '<=', $toUtc)
-                ->where('ends_at_utc', '>=', $fromUtc)
-                ->get(['employee_id', 'starts_at_utc', 'ends_at_utc'])
+        $od = (Schema::hasTable('official_duty_requests') && Schema::hasTable('official_duty_intervals'))
+            ? DB::table('official_duty_requests as requests')
+                ->join('official_duty_intervals as intervals', 'intervals.official_duty_request_id', '=', 'requests.id')
+                ->whereIn('requests.employee_id', $employeeIds)
+                ->where('requests.status', 'approved')
+                ->where('intervals.starts_at_utc', '<=', $toUtc)
+                ->where('intervals.ends_at_utc', '>=', $fromUtc)
+                ->get(['requests.employee_id', 'intervals.starts_at_utc', 'intervals.ends_at_utc'])
                 ->groupBy('employee_id')
             : collect();
 
