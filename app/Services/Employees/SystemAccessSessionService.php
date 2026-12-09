@@ -23,7 +23,7 @@ class SystemAccessSessionService
 
         $fingerprint = hash('sha256', $request->session()->getId());
         $now = CarbonImmutable::now('UTC');
-        $accessSessionId = DB::transaction(function () use ($user, $fingerprint, $now): ?int {
+        $result = DB::transaction(function () use ($user, $fingerprint, $now): array {
             $employee = Employee::query()
                 ->where('user_id', $user->getKey())
                 ->where('status', 'active')
@@ -33,7 +33,7 @@ class SystemAccessSessionService
                 ->first();
 
             if ($employee === null) {
-                return null;
+                return ['id' => null, 'employee_id' => null, 'previous_session_ids' => []];
             }
 
             $existing = DB::table('system_access_sessions')
@@ -45,22 +45,61 @@ class SystemAccessSessionService
                 if ((int) $existing->employee_id !== (int) $employee->getKey() || $existing->status !== 'active') {
                     throw new RuntimeException('The authenticated system session cannot be safely recorded.');
                 }
-
-                return (int) $existing->id;
             }
 
-            return (int) DB::table('system_access_sessions')->insertGetId([
-                'employee_id' => $employee->getKey(),
-                'session_fingerprint' => $fingerprint,
-                'logged_in_at_utc' => $now,
-                'status' => 'active',
-                'created_at' => $now,
-                'updated_at' => $now,
-            ]);
+            $previousSessions = DB::table('system_access_sessions')
+                ->where('employee_id', $employee->getKey())
+                ->where('status', 'active')
+                ->whereNull('logged_out_at_utc')
+                ->where('session_fingerprint', '!=', $fingerprint)
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get(['id']);
+
+            $previousSessionIds = [];
+            foreach ($previousSessions as $previousSession) {
+                $previousSessionIds[] = (int) $previousSession->id;
+                DB::table('system_access_sessions')->where('id', $previousSession->id)
+                    ->where('status', 'active')->whereNull('logged_out_at_utc')
+                    ->update([
+                        'logged_out_at_utc' => $now,
+                        'status' => 'closed',
+                        'closure_reason' => 'Replaced by a newer sign-in; only one active employee login is allowed.',
+                        'updated_at' => $now,
+                    ]);
+
+                app(EmployeeTaskTimeTrackingService::class)->closeEmployeeWithinTransaction(
+                    (int) $employee->getKey(), $now, 'access_session_ended', null,
+                    accessSessionId: (int) $previousSession->id,
+                );
+            }
+
+            $accessSessionId = $existing !== null
+                ? (int) $existing->id
+                : (int) DB::table('system_access_sessions')->insertGetId([
+                    'employee_id' => $employee->getKey(),
+                    'session_fingerprint' => $fingerprint,
+                    'logged_in_at_utc' => $now,
+                    'status' => 'active',
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ]);
+
+            return [
+                'id' => $accessSessionId,
+                'employee_id' => (int) $employee->getKey(),
+                'previous_session_ids' => $previousSessionIds,
+            ];
         }, 3);
 
+        $accessSessionId = $result['id'];
         if ($accessSessionId === null) {
             return;
+        }
+
+        if ($result['previous_session_ids'] !== []) {
+            app(\App\Services\Desktop\DesktopSessionHandoffService::class)
+                ->revokeEmployeeHandoffs((int) $result['employee_id'], $result['previous_session_ids']);
         }
 
         $employee = Employee::query()->findOrFail(DB::table('system_access_sessions')->where('id', $accessSessionId)->value('employee_id'));

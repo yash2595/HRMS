@@ -9,11 +9,13 @@ use App\Services\Employees\AuthenticationSecurityAudit;
 use App\Services\Employees\EmployeeOnboardingService;
 use App\Services\Employees\InitialOrganizationSetupService;
 use App\Services\Employees\MfaSessionVerifier;
+use App\Services\Employees\SystemAccessSessionService;
 use App\Services\Employees\WfhEligibilityResolver;
 use Carbon\CarbonImmutable;
 use Closure;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use Laravel\Sanctum\TransientToken;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -61,6 +63,20 @@ class EnsureAccountIsEligible
             $session->regenerateToken();
 
             return response()->json(['message' => 'Unauthenticated.'], 401);
+        }
+
+        $employee = $user->employee;
+        if ($employee !== null && $employee->status === 'active'
+            && $employee->archived_at === null && $employee->employment_ended_at === null
+            && DB::table('system_access_sessions')->where('employee_id', $employee->getKey())->exists()
+            && app(SystemAccessSessionService::class)->activeSessionIdForEmployee((int) $employee->getKey(), $request) === null) {
+            Auth::guard('web')->logout();
+            $session->invalidate();
+            $session->regenerateToken();
+
+            return response()->json([
+                'message' => 'This account was signed in on another device. Sign in again to use the current session.',
+            ], 401);
         }
 
         if ($session->has('auth.wfh_exempt')) {
