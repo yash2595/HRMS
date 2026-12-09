@@ -31,7 +31,7 @@ export function DesktopPresencePanel({ enabled = true }: { enabled?: boolean }) 
     queryFn: () => api<PresencePayload>('/api/v1/desktop/presence?per_page=100'),
     enabled,
     retry: false,
-    refetchInterval: (q) => (q.state.error instanceof ApiError && q.state.error.status === 426 ? false : 45_000),
+    refetchInterval: (q) => (q.state.error instanceof ApiError && q.state.error.status === 426 ? false : 15_000),
     refetchIntervalInBackground: false,
   });
   const rows = Array.isArray(query.data?.data) ? query.data.data : [];

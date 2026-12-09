@@ -3077,7 +3077,7 @@ function LiveDesktopPresencePanel() {
     queryKey: ['desktop-live-presence'],
     queryFn: () => api<PagePayload>('/api/v1/desktop/presence?per_page=50'),
     retry: false,
-    refetchInterval: (q) => (q.state.error instanceof ApiError && q.state.error.status === 426 ? false : 45_000),
+    refetchInterval: (q) => (q.state.error instanceof ApiError && q.state.error.status === 426 ? false : 15_000),
     refetchIntervalInBackground: false,
   });
   const items = rows(query.data?.data);

@@ -24,6 +24,9 @@ const packagedMetadata = app.isPackaged
 if (packagedMetadata) configureUserDataPath(app, packagedMetadata.eevBuildMode);
 
 const OFFLINE_WINDOW_MS = 5 * 60 * 1000;
+const configuredHeartbeatSeconds = Number(process.env.EEV_DESKTOP_HEARTBEAT_SECONDS || 15);
+const heartbeatIntervalMs = Math.max(10, Math.min(60,
+  Number.isFinite(configuredHeartbeatSeconds) && configuredHeartbeatSeconds > 0 ? configuredHeartbeatSeconds : 15)) * 1000;
 const INITIAL_HEARTBEAT_RETRY_MS = 5000;
 const MAX_HEARTBEAT_RETRY_MS = 120000;
 const INITIAL_SYNC_RETRY_MS = 30000;
@@ -434,7 +437,7 @@ async function handleDeepLink(url) {
       try {
         await heartbeatNow();
         heartbeatRetryCapMs = INITIAL_HEARTBEAT_RETRY_MS;
-        scheduleHeartbeat(Number(process.env.EEV_DESKTOP_HEARTBEAT_SECONDS || 30) * 1000);
+        scheduleHeartbeat(heartbeatIntervalMs);
       } catch {
         heartbeatRetryCapMs = nextBackoffCap(heartbeatRetryCapMs, INITIAL_HEARTBEAT_RETRY_MS, MAX_HEARTBEAT_RETRY_MS);
         scheduleHeartbeat(jitteredBackoff(heartbeatRetryCapMs, INITIAL_HEARTBEAT_RETRY_MS, MAX_HEARTBEAT_RETRY_MS));
@@ -534,8 +537,10 @@ async function heartbeatNow() {
   try {
     const activityState = engine.activeInterval?.state ?? 'unknown';
     engine.checkpoint('heartbeat_checkpoint');
-    await flushPending();
     await rotateIfRequired();
+    // Activity records are durable locally; their upload must not hold up the
+    // lease/heartbeat that keeps the current System Work session authorized.
+    const pendingSync = flushPending().catch(() => null);
     const response = await api().heartbeat(
       credentials.accessToken,
       normalizeServerState(activityState),
@@ -568,6 +573,7 @@ async function heartbeatNow() {
         : 'The server has not authorized System Work collection.';
     }
     publish();
+    void pendingSync.then(() => publish());
   } catch (error) {
     networkState = 'offline';
     lastMessage = 'HRMS connection unavailable. Any collection stops when the signed offline authorization expires.';
@@ -588,7 +594,7 @@ function scheduleHeartbeat(delayMs = 0) {
     try {
       await heartbeatNow();
       heartbeatRetryCapMs = INITIAL_HEARTBEAT_RETRY_MS;
-      if (credentials?.systemAccessSessionId) scheduleHeartbeat(Number(process.env.EEV_DESKTOP_HEARTBEAT_SECONDS || 30) * 1000);
+      if (credentials?.systemAccessSessionId) scheduleHeartbeat(heartbeatIntervalMs);
     } catch {
       if (credentials?.systemAccessSessionId) {
         const delay = jitteredBackoff(heartbeatRetryCapMs, INITIAL_HEARTBEAT_RETRY_MS, MAX_HEARTBEAT_RETRY_MS);
@@ -849,7 +855,7 @@ async function restoreSessionAuthorization() {
   try {
     await heartbeatNow();
     heartbeatRetryCapMs = INITIAL_HEARTBEAT_RETRY_MS;
-    if (credentials?.systemAccessSessionId) scheduleHeartbeat(Number(process.env.EEV_DESKTOP_HEARTBEAT_SECONDS || 30) * 1000);
+    if (credentials?.systemAccessSessionId) scheduleHeartbeat(heartbeatIntervalMs);
   } catch (error) {
     if (error?.status === 401 || error?.status === 403 || !credentials?.systemAccessSessionId) return;
 
