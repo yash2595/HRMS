@@ -245,7 +245,6 @@ export function EmployeeWorkspaceDashboard({
   const activeTimer = timerQuery.data?.data ?? null;
   const taskTimerStartedAtMs = utcMilliseconds(activeTimer?.started_at_utc);
   const isTaskTimerRunning = Boolean(activeTimer && !activeTimer.ended_at_utc && Number.isFinite(taskTimerStartedAtMs));
-  const isWorkdayTimerRunning = Boolean(activeSession && !activeBreak);
 
   useEffect(() => {
     if (!activeSession) return;
