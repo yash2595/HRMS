@@ -1,5 +1,6 @@
 const pairingSection = document.querySelector('#pairing');
 const deviceControls = document.querySelector('#device-controls');
+const linkSection = document.querySelector('#link-section');
 const errorBox = document.querySelector('#error');
 const portalLinkInput = document.querySelector('#portal-link-input');
 const applyLinkButton = document.querySelector('#apply-link-btn');
@@ -50,6 +51,7 @@ function render(status) {
   document.querySelector('#encryption-warning').hidden = status.credentialEncryptionAvailable;
   pairingSection.hidden = status.paired;
   deviceControls.hidden = !status.paired;
+  if (linkSection) linkSection.hidden = Boolean(status.paired);
   document.querySelector('#open-portal').hidden = !status.paired || status.sessionBound || !status.portalUrl;
   document.querySelector('#pause-collection').textContent = status.collectionPaused ? 'Resume collection' : 'Pause collection';
   const locationControls = document.querySelector('#location-controls');
@@ -85,7 +87,13 @@ function render(status) {
   const idleEl = document.querySelector('#idle-counter');
   idleEl.textContent = idleSec < 2 ? 'Just now (0s)' : `${idleSec}s ago`;
   idleEl.style.color = Number.isInteger(idleThreshold) && idleThreshold > 0 && idleSec >= idleThreshold ? '#ffd089' : '#5ee0a0';
-  document.querySelector('#server-work-state').textContent = `Server Mode: ${String(status.serverWorkState ?? 'unknown').replaceAll('_', ' ')}`;
+  const portalState = !status.paired ? 'not paired'
+    : status.networkState === 'offline' ? 'reconnecting'
+      : !status.sessionBound ? 'waiting for portal'
+        : status.serverWorkState === 'system_work' ? 'System Work'
+          : status.serverWorkState === 'break' ? 'on break'
+            : 'waiting for clock-in';
+  document.querySelector('#server-work-state').textContent = `Portal: ${portalState}`;
 
   const stats = status.stats ?? {};
   document.querySelector('#stat-active').textContent = formatDuration(stats.activeSeconds ?? 0);

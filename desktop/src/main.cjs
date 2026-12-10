@@ -517,7 +517,7 @@ async function pairFromDeepLink(intent) {
   if (result.status === 'paired') {
     deviceUuid = intent.clientDeviceUuid;
     networkState = 'online';
-    lastMessage = 'Desktop paired securely. Sign in to the HRMS to link a work session.';
+    lastMessage = 'Desktop paired securely. Sign in to the EEV portal with the same employee account; the session connects automatically.';
     scheduleHeartbeat(0);
   } else if (result.status === 'already_paired') lastMessage = 'This desktop is already paired. Revoke it before pairing another account.';
   else if (result.status === 'encryption_unavailable') lastMessage = 'Operating-system credential encryption is unavailable. Pairing was not completed.';
@@ -678,7 +678,9 @@ async function heartbeatNow() {
       }
       lastMessage = response?.work_state === 'break'
         ? 'Collection is paused during the recorded break.'
-        : 'The server has not authorized System Work collection.';
+        : !Number.isInteger(credentials.systemAccessSessionId)
+          ? 'EEV is online. Sign in to the portal with the same employee account; it will connect automatically. Clock in and select System Work to start tracking.'
+          : 'The server has not authorized System Work collection.';
     }
     publish();
     void pendingSync.then(() => publish());

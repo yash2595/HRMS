@@ -657,7 +657,10 @@ export function App() {
     queryKey: ['desktop-devices', user?.id, workspace?.id],
     queryFn: ownDesktopDevices,
     enabled: Boolean(user && !user.initial_setup_required && onboardingAllowed && workspace?.permissions.includes('desktop.devices.manage-own')),
-    staleTime: 60_000,
+    staleTime: 5_000,
+    refetchInterval: 10_000,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: true,
   });
   const activeDesktopDevices = useMemo(
     () => desktopDevicesQuery.data?.filter((device) => device.status === 'active') ?? [],
@@ -763,7 +766,8 @@ export function App() {
   }, [desktopHandoff, desktopHeartbeatFresh]);
   useEffect(() => {
     if (!user || user.initial_setup_required || !role || !onboardingAllowed) return;
-    if (desktopHandoff || desktopHeartbeatFresh || !desktopDevicesQuery.isSuccess || activeDesktopDevices.length === 0) return;
+    if ((desktopHandoff && desktopHandoff.status !== 'not_paired') || desktopHeartbeatFresh
+      || !desktopDevicesQuery.isSuccess || activeDesktopDevices.length === 0) return;
     if (role === 'Employee' && desktopPresenceQuery.isPending) return;
     const preferredDeviceId = activeDesktopDevices.length === 1
       ? activeDesktopDevices[0].id

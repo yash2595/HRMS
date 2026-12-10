@@ -2,21 +2,29 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { connectionPresentation } = require('../src/companion-display.cjs');
 
-test('paired device without a browser session is shown as awaiting sign-in, not offline', () => {
+test('paired device without a browser session explains that portal connection is automatic', () => {
   assert.deepEqual(connectionPresentation({ paired: true, sessionBound: false, networkState: 'offline' }), {
-    heading: 'Paired; awaiting browser sign-in',
-    detail: 'This computer can detect idle input, but work time cannot be recorded until this employee’s portal session is linked and System Work is authorized. Open the portal and connect this desktop.',
-    pill: 'Awaiting sign-in',
-    activityHint: 'Waiting for portal sign-in',
-    syncHint: 'No session linked; activity collection has not started.',
+    heading: 'EEV connection lost · retrying',
+    detail: 'EEV could not reach the server. Connection checks will retry automatically; no new tracked time is recorded without server authorization.',
+    pill: 'Reconnecting',
+    activityHint: 'Waiting for HRMS connection',
+    syncHint: 'No server connection; tracking has not started.',
   });
+});
+
+test('paired online desktop asks for the matching employee portal account and describes automatic linking', () => {
+  const view = connectionPresentation({ paired: true, sessionBound: false, networkState: 'online' });
+  assert.equal(view.heading, 'Paired · waiting for portal session');
+  assert.match(view.detail, /same employee account that paired this computer/);
+  assert.match(view.detail, /connect automatically/);
+  assert.equal(view.pill, 'Waiting for portal');
 });
 
 test('locally detected idle is visible without claiming recorded work time', () => {
   const view = connectionPresentation({ paired: true, sessionBound: false, inputState: 'idle' });
-  assert.equal(view.heading, 'Idle detected · work session not linked');
+  assert.equal(view.heading, 'Idle detected · portal session not linked');
   assert.equal(view.pill, 'Idle · not recorded');
-  assert.equal(view.syncHint, 'No session linked; activity collection has not started.');
+  assert.equal(view.syncHint, 'Waiting for the employee portal session; tracking has not started.');
 });
 
 test('linked session without a server lease explains that System Work authorization is needed', () => {
