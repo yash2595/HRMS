@@ -539,9 +539,29 @@ function DesktopHandoffNotice({ handoff, onRefresh, onHandoffReady, refreshing, 
         setEnrollment({ clientDeviceUuid, expiresAt, launchUrl: pairUrl });
         setPairingMessage('Choose Pair this desktop below. Your system may ask permission to open EEV Workforce.');
       } catch (failure) {
+        if (failure instanceof ApiError && failure.status === 409) {
+          try {
+            const devices = await ownDesktopDevices();
+            const active = devices.filter((device) => device.status === 'active');
+            if (active.length > 0) {
+              const preferred = active.find((device) => device.id === getLastDesktopDeviceId()) ?? active[0];
+              rememberLastDesktopDeviceId(preferred.id);
+              rememberDesktopPairedOnThisBrowser();
+              setDesktopPairedHere(true);
+              const nextHandoff = await issueDesktopHandoff(preferred.id);
+              onHandoffReady(nextHandoff);
+              setPairingMessage('Existing paired desktop found. Open the companion to link this browser session.');
+              return;
+            }
+          } catch (recoveryError) {
+            setPairingError(recoveryError instanceof ApiError ? recoveryError.message : 'Could not reconnect the paired desktop. Check desktop availability and try again.');
+            return;
+          }
+        }
         setPairingError(failure instanceof ApiError && failure.status === 426
           ? 'Desktop companion pairing requires an HTTPS connection.'
-          : 'A secure pairing request could not be created. Check account eligibility and try again.');
+          : failure instanceof ApiError ? failure.message
+            : 'A secure pairing request could not be created. Check your connection and try again.');
       } finally { setCreatingEnrollment(false); }
     }}>{creatingEnrollment ? 'Preparing pairing…' : 'Pair this desktop'}</button>}
     {enrollment && <div className="desktop-actions"><a className="desktop-launch" href={enrollment.launchUrl}>Pair this desktop</a><button type="button" onClick={() => void copyLink(enrollment.launchUrl, 'Pairing link')}>Copy pairing link</button><small>The one-time pairing link expires shortly. No code is saved in browser storage.</small></div>}
@@ -702,6 +722,9 @@ export function App() {
   }, [queryClient]);
 
   const changeWorkspace = useMutation({ mutationFn: switchWorkspace, onSuccess: async (active) => {
+    setDesktopHandoff(null);
+    autoHandoffKeyRef.current = null;
+    autoHandoffRetryCountRef.current = 0;
     queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== 'me' });
     queryClient.setQueryData<CurrentUser>(['me'], (previous) => previous ? { ...previous, active_workspace: active } : previous);
     await queryClient.invalidateQueries({ queryKey: ['me'] }); navigate('/'); setSwitchError(''); setMenuOpen(false);
