@@ -355,7 +355,11 @@ class TeamLeadershipService
             $user->assignRole($role);
         } else {
             $hasLeadershipHistory = DB::table('team_lead_assignments')->where('employee_id', $employeeId)->exists();
-            if ($hasLeadershipHistory && ! $user->hasRole('Manager', 'web')) {
+            $hasLeaderDesignation = DB::table('designations')
+                ->where('id', $employee->designation_id)
+                ->whereIn('name', ['Team Lead', 'Team Leader'])
+                ->exists();
+            if ($hasLeadershipHistory && ! $hasLeaderDesignation && ! $user->hasRole('Manager', 'web')) {
                 $user->removeRole($role);
             }
         }

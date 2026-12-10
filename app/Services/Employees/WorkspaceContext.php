@@ -421,6 +421,13 @@ class WorkspaceContext
             return false;
         }
 
+        if (DB::table('employees')->join('designations', 'designations.id', '=', 'employees.designation_id')
+            ->where('employees.id', $employeeId)
+            ->whereIn('designations.name', ['Team Lead', 'Team Leader'])
+            ->exists()) {
+            return true;
+        }
+
         $history = DB::table('team_lead_assignments')->where('employee_id', $employeeId)->exists();
         if (! $history) {
             return true;
