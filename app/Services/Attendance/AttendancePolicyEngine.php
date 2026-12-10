@@ -61,6 +61,13 @@ class AttendancePolicyEngine
         if (! $isWorkingDay) {
             $window = 'NON_WORKING_DAY';
         } elseif ($start === null || $end === null || $end <= $start) {
+            if (($input['attendance_session_start'] ?? false) === true
+                && $location === 'INSIDE'
+                && ($config['pending_login_on_missing_shift'] ?? false) === true) {
+                return $this->decision(true, 'UNKNOWN', $location, false, 'NO_SHIFT_ASSIGNED', null, 'ASSIGN_SHIFT',
+                    ['NO_SHIFT_ASSIGNED', 'PENDING_REVIEW'], $policyVersion);
+            }
+
             return $this->decision(false, 'UNKNOWN', $location, false, 'NO_SHIFT_ASSIGNED', null, 'CONTACT_HR', ['NO_SHIFT_ASSIGNED'], $policyVersion);
         } elseif ($now < $start) {
             $window = 'PRE_SHIFT';
@@ -215,6 +222,7 @@ class AttendancePolicyEngine
         return is_string($config['policy_version'] ?? null)
             && preg_match('/\A[A-Za-z0-9._-]{1,64}\z/D', $config['policy_version']) === 1
             && is_bool($config['pending_login_on_unverifiable'] ?? null)
+            && is_bool($config['pending_login_on_missing_shift'] ?? null)
             && is_int($config['min_base_shift_percent'] ?? null)
             && $config['min_base_shift_percent'] >= 0 && $config['min_base_shift_percent'] <= 100
             && is_int($config['max_ot_per_day_minutes'] ?? null)

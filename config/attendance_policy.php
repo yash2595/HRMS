@@ -5,6 +5,9 @@ return [
     // the overtime limits before individual standing approvals are activated.
     'policy_version' => env('ATTENDANCE_POLICY_VERSION', 'location-shift-v1'),
     'pending_login_on_unverifiable' => (bool) env('ATTENDANCE_PENDING_LOGIN_ON_UNVERIFIABLE', false),
+    // A verified in-office check-in can start without a shift, but remains non-countable
+    // and pending review until HR assigns the employee's schedule.
+    'pending_login_on_missing_shift' => (bool) env('ATTENDANCE_PENDING_LOGIN_ON_MISSING_SHIFT', true),
     'min_base_shift_percent' => (int) env('ATTENDANCE_MIN_BASE_SHIFT_PERCENT', 100),
     'max_ot_per_day_minutes' => (int) env('ATTENDANCE_MAX_OT_PER_DAY_MINUTES', 180),
     'max_ot_per_week_minutes' => (int) env('ATTENDANCE_MAX_OT_PER_WEEK_MINUTES', 900),

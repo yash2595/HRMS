@@ -339,7 +339,7 @@ export function EmployeeWorkspaceDashboard({
     mutationFn: async (kind: 'checkin' | 'checkout' | 'break-start' | 'break-end') => {
       if (kind === 'checkin') {
         const loc = await getGeoLocation();
-        const attendance = await api<{ data?: { id?: number } }>('/api/v1/attendance/work-sessions', {
+        const attendance = await api<{ data?: { id?: number; policy_outcome?: { count_reason?: string | null; countable?: boolean } } }>('/api/v1/attendance/work-sessions', {
           method: 'POST',
           body: JSON.stringify({
             work_mode: effectiveWorkMode,
@@ -398,9 +398,12 @@ export function EmployeeWorkspaceDashboard({
         setActionNotice({ text: `${label} ${response.activityError}`, error: true });
       }
       const locationOutcome = asRecord(asRecord(payload.data).location_outcome);
-      const notice = locationOutcome.geofence_test_bypassed === true
-        ? `${label} Temporary geofence test mode was used; this location is pending review.`
-        : label;
+      const policyOutcome = asRecord(asRecord(payload.data).policy_outcome);
+      const notice = kind === 'checkin' && policyOutcome.count_reason === 'NO_SHIFT_ASSIGNED'
+        ? `${label} No shift is assigned, so today's attendance is saved pending review and won't count toward approved shift time. Ask your team lead or HR to assign your shift.`
+        : locationOutcome.geofence_test_bypassed === true
+          ? `${label} Temporary geofence test mode was used; this location is pending review.`
+          : label;
       if (!(kind === 'checkin' && response.activityStarted !== true && typeof response.activityError === 'string')) {
         setActionNotice({ text: notice });
       }

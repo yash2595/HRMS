@@ -98,6 +98,7 @@ class AttendanceSessionController extends Controller
             'office_id' => $session->office_id === null ? null : (int) $session->office_id,
             'location_outcome' => $session->getAttribute('location_outcome'),
             'status' => $session->status,
+            'policy_outcome' => $session->getAttribute('attendance_policy_outcome'),
         ];
     }
 

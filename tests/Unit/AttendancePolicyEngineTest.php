@@ -26,7 +26,7 @@ class AttendancePolicyEngineTest extends TestCase
                 '07:00:00Z', 'OUTSIDE', true, false, true, 'IN_SHIFT', null, true,
             ],
             'confirmed walk-out makes the live interval not countable' => [
-                '07:00:00Z', 'OUTSIDE', false, false, true, 'IN_SHIFT', 'OUTSIDE_OFFICE', false,
+                '07:00:00Z', 'OUTSIDE', false, true, true, 'IN_SHIFT', 'OUTSIDE_OFFICE', true,
             ],
             'inside early login changes to in-shift at the inclusive boundary' => [
                 '03:30:00Z', 'INSIDE', false, false, false, 'IN_SHIFT', null, true,
@@ -90,10 +90,27 @@ class AttendancePolicyEngineTest extends TestCase
     {
         $engine = new AttendancePolicyEngine;
         $missingShift = $engine->evaluate($this->input('07:00:00Z', 'INSIDE', false, false, false, [
-            'shift_instance' => [],
+            'shift_instance' => ['start_at_utc' => null, 'end_at_utc' => null],
         ]));
         $this->assertFalse($missingShift['allowed']);
         $this->assertSame('NO_SHIFT_ASSIGNED', $missingShift['count_reason']);
+
+        $pendingOfficeCheckIn = $engine->evaluate($this->input('07:00:00Z', 'INSIDE', false, false, false, [
+            'shift_instance' => ['start_at_utc' => null, 'end_at_utc' => null],
+            'attendance_session_start' => true,
+            'policy_config' => ['pending_login_on_missing_shift' => true],
+        ]));
+        $this->assertTrue($pendingOfficeCheckIn['allowed']);
+        $this->assertFalse($pendingOfficeCheckIn['countable']);
+        $this->assertSame('NO_SHIFT_ASSIGNED', $pendingOfficeCheckIn['count_reason']);
+        $this->assertSame('ASSIGN_SHIFT', $pendingOfficeCheckIn['required_action']);
+
+        $unverifiedOfficeCheckIn = $engine->evaluate($this->input('07:00:00Z', 'UNVERIFIABLE', false, false, false, [
+            'shift_instance' => ['start_at_utc' => null, 'end_at_utc' => null],
+            'attendance_session_start' => true,
+            'policy_config' => ['pending_login_on_missing_shift' => true],
+        ]));
+        $this->assertFalse($unverifiedOfficeCheckIn['allowed']);
 
         $holiday = $engine->evaluate($this->input('07:00:00Z', 'OUTSIDE', false, false, false, [
             'working_day_info' => ['is_working_day' => false, 'is_holiday' => true, 'approved_leave' => false],
@@ -159,6 +176,7 @@ class AttendancePolicyEngineTest extends TestCase
             'policy_config' => [
                 'policy_version' => 'test-v1',
                 'pending_login_on_unverifiable' => false,
+                'pending_login_on_missing_shift' => false,
                 'min_base_shift_percent' => 100,
                 'max_ot_per_day_minutes' => 180,
                 'max_ot_per_week_minutes' => 900,

@@ -64,13 +64,23 @@ class AttendanceService
                 (string) ($location['policy_location_status'] ?? 'UNVERIFIABLE'),
                 isset($location['official_duty_id']) ? (int) $location['official_duty_id'] : null,
             );
+            $policyInput['attendance_session_start'] = true;
             $policyInput['policy_config'] = config('attendance_policy');
             $policyDecision = app(AttendancePolicyEngine::class)->evaluate($policyInput);
             if (! $policyDecision['allowed']) {
+                $policyError = match ($policyDecision['count_reason']) {
+                    'POLICY_CONFIGURATION_INVALID' => 'Attendance policy configuration is invalid. Ask an administrator to review it.',
+                    'INVALID_SERVER_TIME' => 'The server time could not be verified. Retry shortly or contact support.',
+                    'NO_SHIFT_ASSIGNED' => 'No active shift is assigned to your account. Ask your team lead or HR to assign one, then retry.',
+                    'PREVIOUS_OVERTIME_WINDOW_UNRESOLVED' => 'Your previous shift is still unresolved. Ask HR to review your schedule before clocking in.',
+                    'OVERTIME_CUTOFF_REACHED' => 'The attendance window is closed for today. Contact HR to record any additional work.',
+                    'LOCATION_UNVERIFIABLE' => 'Your location could not be verified. Allow location access and retry from your assigned work area.',
+                    default => 'The attendance policy could not verify this session. Check your location and shift, then retry.',
+                };
                 throw ValidationException::withMessages([
                     'attendance_policy' => $policyDecision['required_action'] === 'REQUEST_WFH'
                         ? 'You are outside the office during your shift. Request WFH approval before starting remote work.'
-                        : 'The attendance policy could not verify this session. Check your location and shift, then retry.',
+                        : $policyError,
                 ]);
             }
 
@@ -170,6 +180,12 @@ class AttendanceService
                 'radius_meters' => $location['radius_meters'] ?? null,
                 'accuracy_meters' => $location['accuracy_meters'],
                 'geofence_test_bypassed' => (bool) ($location['geofence_test_bypassed'] ?? false),
+            ]);
+            $result->setAttribute('attendance_policy_outcome', [
+                'countable' => (bool) $recordedPolicyDecision['countable'],
+                'count_reason' => $recordedPolicyDecision['count_reason'],
+                'required_action' => $recordedPolicyDecision['required_action'],
+                'flags' => $recordedPolicyDecision['flags'],
             ]);
             DB::afterCommit(fn () => app(AttendanceReconciliationService::class)->refreshFromSource(
                 $actor, (int) $employee->getKey(), $day->work_date->toDateString()));
