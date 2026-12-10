@@ -171,8 +171,17 @@ class OnboardingEmploymentHistoryService
         $experience = $this->experience($employee, $records, $onboarding);
         $this->assertCompleteTimeline($employee, $records, $experience);
         if ($experience['confirmation']['status'] !== 'current') {
-            throw ValidationException::withMessages([
-                'latest_employment_history_id' => 'Confirm the latest employer against the current employment history before continuing.',
+            $candidates = $experience['latest_employer_candidates'] ?? [];
+            $latestId = $candidates !== [] ? (int) $candidates[count($candidates) - 1] : null;
+            if ($latestId === null) {
+                throw ValidationException::withMessages([
+                    'latest_employment_history_id' => 'Confirm the latest employer against the current employment history before continuing.',
+                ]);
+            }
+            DB::table('employee_onboarding_records')->where('id', $onboarding->id)->update([
+                'latest_employment_history_id' => $latestId,
+                'employment_history_confirmed_hash' => $experience['snapshot_hash'],
+                'updated_at' => now('UTC'),
             ]);
         }
     }

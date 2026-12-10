@@ -9,6 +9,7 @@ use App\Services\Employees\NotificationPublisher;
 use App\Services\Employees\OrganizationAudit;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 
 class AttendanceReconciliationService
@@ -106,25 +107,49 @@ class AttendanceReconciliationService
                 (int) $day->employee_id,
                 $day->work_date->toDateString(),
             );
+            $workDate = $day->work_date->toDateString();
+            $leaveStatus = (string) ($day->leave_status ?? '');
+            $hasApprovedLeave = Schema::hasTable('leave_applications') && DB::table('leave_applications')
+                ->where('employee_id', $day->employee_id)->where('status', 'approved')
+                ->where('starts_on', '<=', $workDate)->where('ends_on', '>=', $workDate)->exists();
+            $approvedLeave = $leaveStatus === 'on_leave' || $hasApprovedLeave;
+            $approvedHalfDayLeave = $leaveStatus === 'half_day_leave';
+            $isWeeklyOff = (bool) ($schedule['is_weekly_off'] ?? false);
+            $holiday = Schema::hasTable('holidays') && DB::table('holidays')
+                ->where('holiday_date', $workDate)->where('status', 'active')
+                ->where(fn ($query) => $query->whereNull('office_id')->orWhere('office_id', $day->office_id))->exists();
+            $holidayScopeUnknown = ! $holiday && $day->office_id === null && Schema::hasTable('holidays')
+                && DB::table('holidays')->where('holiday_date', $workDate)->where('status', 'active')->whereNotNull('office_id')->exists();
+            $isAuthorizedAbsenceDay = $approvedLeave || $holiday || $isWeeklyOff;
+
+            $hasApprovedWfh = Schema::hasTable('employee_wfh_requests') && DB::table('employee_wfh_requests')
+                ->where('employee_id', $day->employee_id)->where('status', 'approved')->whereNull('revoked_at_utc')
+                ->where('starts_at_utc', '<', $rangeEnd)->where('ends_at_utc', '>', $rangeStart)->exists();
+            $hasApprovedDuty = Schema::hasTable('official_duty_requests') && Schema::hasTable('official_duty_intervals')
+                && DB::table('official_duty_requests as requests')
+                    ->join('official_duty_intervals as intervals', 'intervals.official_duty_request_id', '=', 'requests.id')
+                    ->where('requests.employee_id', $day->employee_id)->where('requests.status', 'approved')
+                    ->where('intervals.starts_at_utc', '<', $rangeEnd)->where('intervals.ends_at_utc', '>', $rangeStart)->exists();
+            $biometricExempt = $isAuthorizedAbsenceDay || $hasApprovedWfh || $hasApprovedDuty;
+
             $contextFlags = [];
-            if (($schedule['is_weekly_off'] ?? false) === true) {
+            if ($isWeeklyOff) {
                 $contextFlags[] = 'weekly_off';
             }
-            $holiday = DB::table('holidays')->where('holiday_date', $day->work_date->toDateString())
-                ->where('status', 'active')->where(fn ($query) => $query->whereNull('office_id')->orWhere('office_id', $day->office_id))
-                ->exists();
             if ($holiday) {
                 $contextFlags[] = 'holiday';
-            } elseif ($day->office_id === null && DB::table('holidays')->where('holiday_date', $day->work_date->toDateString())
-                ->where('status', 'active')->whereNotNull('office_id')->exists()) {
+            } elseif ($holidayScopeUnknown) {
                 $contextFlags[] = 'holiday_scope_unknown';
+            }
+            if ($hasApprovedWfh) {
+                $contextFlags[] = 'approved_wfh';
+            }
+            if ($hasApprovedDuty) {
+                $contextFlags[] = 'approved_official_duty';
             }
             if ($workSessionStatus !== 'present') {
                 $contextFlags[] = 'work_session_'.$workSessionStatus;
             }
-            $leaveStatus = DB::table('attendance_days')->where('id', $day->getKey())->value('leave_status');
-            $approvedLeave = $leaveStatus === 'on_leave';
-            $approvedHalfDayLeave = $leaveStatus === 'half_day_leave';
             if ($approvedLeave) {
                 $contextFlags[] = 'approved_leave';
             } elseif ($approvedHalfDayLeave) {
@@ -132,7 +157,7 @@ class AttendanceReconciliationService
             }
             $ruleSet = DB::table('attendance_reconciliation_rule_sets')->where('status', 'active')
                 ->orderByDesc('version')->first();
-            if ($ruleSet !== null
+            if (! $isAuthorizedAbsenceDay && $ruleSet !== null
                 && $tcr['status'] === 'submitted'
                 && is_string($tcr['submitted_at_utc'])
                 && is_string($schedule['end_at_utc'] ?? null)) {
@@ -150,19 +175,23 @@ class AttendanceReconciliationService
             } catch (\Throwable) {
                 $activeRules = [];
             }
-            $systemLoginRuleStatus = $contextFlags !== [] ? 'context_review'
+            $systemLoginRuleStatus = $holidayScopeUnknown ? 'context_review'
                 : ($systemStatus === 'present' ? 'completed' : $systemStatus);
             $tcrRuleStatus = $tcr['status'] === 'submitted' ? 'submitted' : 'missing';
-            $computedStatus = $approvedLeave ? 'excused' : $this->rules->evaluate(
-                $biometricStatus,
+            $ruleBiometricStatus = $biometricExempt || ($approvedHalfDayLeave && $biometricStatus === 'partial')
+                ? 'present' : $biometricStatus;
+            $computedStatus = $approvedLeave ? 'excused' : ($isAuthorizedAbsenceDay ? 'verified' : $this->rules->evaluate(
+                $ruleBiometricStatus,
                 $systemLoginRuleStatus,
                 $tcrRuleStatus,
                 $activeRules,
-            );
-            if ($computedStatus === 'verified' && $workSessionStatus !== 'present') {
+            ));
+            if (in_array('late_tcr', $contextFlags, true)) {
                 $computedStatus = 'review_required';
             }
-
+            if (! $isAuthorizedAbsenceDay && $computedStatus === 'verified' && $workSessionStatus !== 'present') {
+                $computedStatus = 'review_required';
+            }
             $reconciliationId = DB::table('attendance_reconciliations')
                 ->where('attendance_day_id', $day->getKey())
                 ->value('id');
@@ -188,7 +217,10 @@ class AttendanceReconciliationService
                 DB::table('attendance_reconciliations')->where('id', $reconciliationId)->update($values);
             }
 
-            $this->recordExceptions($actor, $day, (int) $reconciliationId, $biometricStatus, $systemStatus, $workSessionStatus, $tcr['status'], $computedStatus);
+            $this->recordExceptions(
+                $actor, $day, (int) $reconciliationId, $biometricStatus, $systemStatus, $workSessionStatus,
+                $tcr['status'], $computedStatus, $isAuthorizedAbsenceDay, $biometricExempt, $approvedHalfDayLeave,
+            );
             $this->audit->record($actor, 'attendance.reconciled', 'attendance_reconciliation', (int) $reconciliationId, null, [
                 'biometric_status' => $biometricStatus,
                 'system_session_status' => $systemStatus,
@@ -257,19 +289,22 @@ class AttendanceReconciliationService
         string $workSessionStatus,
         string $tcrStatus,
         string $computedStatus,
+        bool $isAuthorizedAbsenceDay,
+        bool $biometricExempt,
+        bool $approvedHalfDayLeave,
     ): void {
         $exceptions = [];
-        $fullDayLeave = $day->leave_status === 'on_leave';
-        if (! $fullDayLeave && $biometricStatus !== 'present') {
+        $halfDayBiometricPartialIsExpected = $approvedHalfDayLeave && $biometricStatus === 'partial';
+        if ($biometricStatus !== 'present' && ! $biometricExempt && ! $halfDayBiometricPartialIsExpected) {
             $exceptions[] = ['code' => 'BIOMETRIC_'.$biometricStatus, 'source' => 'biometric'];
         }
-        if (! $fullDayLeave && $systemStatus !== 'present') {
+        if (! $isAuthorizedAbsenceDay && $systemStatus !== 'present') {
             $exceptions[] = ['code' => 'SYSTEM_LOGIN_LOGOUT_'.$systemStatus, 'source' => 'system_session'];
         }
-        if (! $fullDayLeave && $workSessionStatus !== 'present') {
+        if (! $isAuthorizedAbsenceDay && $workSessionStatus !== 'present') {
             $exceptions[] = ['code' => 'WORK_SESSION_'.$workSessionStatus, 'source' => 'policy'];
         }
-        if (! $fullDayLeave && $tcrStatus !== 'submitted') {
+        if (! $isAuthorizedAbsenceDay && $tcrStatus !== 'submitted') {
             $exceptions[] = ['code' => 'TCR_'.$tcrStatus, 'source' => 'tcr'];
         }
         if (! in_array($computedStatus, ['verified', 'excused'], true) && $exceptions === []) {

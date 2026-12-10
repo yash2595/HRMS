@@ -2,6 +2,7 @@
 import { useMemo, useRef, useState, type FormEvent } from 'react';
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useLocation } from 'react-router-dom';
+import { AdminAttendancePanel } from './AdminAttendancePanel';
 import { EevLogo } from './BrandLogo';
 import { ApiError, api, apiBlob } from './api';
 import { CandidateReviewSummary } from './OnboardingWorkflow';
@@ -1784,6 +1785,7 @@ export function RoleWorkspacePage({ role, item }: { role: Role; item: Item }) {
     {(role === 'HR' || role === 'Admin') && item.path === '/onboarding' && <OnboardingDocumentReviewQueue />}
     {(role === 'HR' || role === 'Admin') && item.path === '/assets' && <AssetAssignments />}
     {role === 'HR' && item.path === '/exit' && <EmployeeExitManagement />}
+    {(role === 'HR' || role === 'Admin') && item.path === '/attendance' && <AdminAttendancePanel />}
     {(role === 'HR' || role === 'Admin') && item.path === '/attendance' && <AttendanceExportPanel />}
     {(role === 'HR' || role === 'Admin') && item.path === '/attendance-reconciliation' && <AttendanceReconciliationDashboard />}
     {role === 'Admin' && item.path === '/automations' && <AutomationControlCentre />}
@@ -2716,6 +2718,7 @@ export function BiometricSyncPanel({ compact = false }: { compact?: boolean }) {
   return <section className={`glass-card employee-data-card ${compact ? 'biometric-compact' : ''}`}><h2>Biometric synchronization status</h2>
     <p className="status">Shows server-received ingestion status. It does not confirm a direct live connection to the terminal or its ADMS service.</p>
     {devices.isPending && <p role="status">Loading authorized biometric devices…</p>}{devices.isError && <p role="alert" className="status error">Biometric device status is unavailable for this workspace.</p>}
+    {!devices.isPending && !devices.isError && deviceRows.length === 0 && <p className="status">No biometric devices registered.</p>}
     {deviceRows.length > 0 && <label className="role-form">Device<select value={deviceId} onChange={(event) => { setDeviceId(event.target.value); preview.reset(); confirm.reset(); }}><option value="">Select a registered device</option>{deviceRows.map((device) => <option key={String(device.id)} value={String(device.id)}>{String(device.name ?? device.code ?? device.id)} · {String(device.serial_number ?? 'serial unavailable')}</option>)}</select></label>}
     {selectedDevice && <p className="biometric-state">{cleanRecordFields(selectedDevice).filter(([key]) => /Status|Serial|Last seen|Last synced|Timezone|Office|Manufacturer|Model/.test(key)).map(([key,value]) => `${key}: ${value}`).join(' · ') || 'Device registered; no synchronization metadata returned.'}</p>}
     {deviceId && <>

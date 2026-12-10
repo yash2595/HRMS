@@ -60,6 +60,20 @@ function clearInFlightGetRequests(): void {
   inFlightGetRequests.clear();
 }
 
+function fallbackApiErrorMessage(status: number, errors?: ApiValidationErrors): string {
+  const validationMessage = Object.values(errors ?? {}).flat().find((message) => message.trim().length > 0);
+  if (validationMessage) return validationMessage;
+
+  if (status === 401) return 'Your session has expired. Sign in again.';
+  if (status === 403) return 'You do not have permission to perform this action.';
+  if (status === 404) return 'The requested information could not be found. Refresh and try again.';
+  if (status === 409) return 'This action conflicts with the latest saved data. Refresh and try again.';
+  if (status === 422) return 'Some details need attention. Review the form and try again.';
+  if (status === 429) return 'Too many requests. Wait a moment, then try again.';
+  if (status >= 500) return 'The server could not complete this request. Try again later.';
+  return `The request could not be completed (HTTP ${status}). Check the details and try again.`;
+}
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -67,14 +81,18 @@ export class ApiError extends Error {
     public code?: string,
     public errors?: ApiValidationErrors,
     public data?: Record<string, unknown>,
-  ) { super(message); }
+  ) {
+    super(typeof message === 'string' && message.trim() ? message.trim() : fallbackApiErrorMessage(status, errors));
+  }
 }
 
 function readValidationErrors(payload: unknown): ApiValidationErrors | undefined {
   if (!payload || typeof payload !== 'object' || !('errors' in payload) || !payload.errors || typeof payload.errors !== 'object') return undefined;
   const errors = Object.fromEntries(Object.entries(payload.errors).flatMap(([field, messages]) => {
     const list = Array.isArray(messages) ? messages : [messages];
-    const strings = list.filter((message): message is string => typeof message === 'string');
+    const strings = list
+      .filter((message): message is string => typeof message === 'string' && message.trim().length > 0)
+      .map((message) => message.trim());
     return strings.length > 0 ? [[field, strings]] : [];
   }));
   return Object.keys(errors).length > 0 ? errors : undefined;

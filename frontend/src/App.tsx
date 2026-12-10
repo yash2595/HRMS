@@ -177,6 +177,7 @@ const navigation: Record<Role, NavItem[]> = {
     { label: 'Organization', path: '/organization', icon: 'layers', group: 'Directory' },
     { label: 'Projects', path: '/projects', icon: 'layers', group: 'Operations' },
     { label: 'Tasks', path: '/tasks', icon: 'task', group: 'Operations' },
+    { label: 'Attendance', path: '/attendance', icon: 'cal', endpoint: '/api/v1/attendance/admin/records', group: 'Operations' },
     { label: 'Finance', path: '/finance', icon: 'coins', group: 'Operations' },
     { label: 'Approvals', path: '/approvals', icon: 'ok', endpoint: '/api/v1/approvals', group: 'Operations' },
     { label: 'Offices', path: '/offices', icon: 'building', group: 'Infrastructure' },

@@ -3,6 +3,7 @@
 use App\Http\Controllers\Api\V1\AdminConfigurationController;
 use App\Http\Controllers\Api\V1\AiAssistantController;
 use App\Http\Controllers\Api\V1\AssetController;
+use App\Http\Controllers\Api\V1\AdminAttendanceController;
 use App\Http\Controllers\Api\V1\AttendanceCorrectionController;
 use App\Http\Controllers\Api\V1\AttendanceDiscrepancyController;
 use App\Http\Controllers\Api\V1\AttendanceQueryController;
@@ -372,8 +373,26 @@ Route::prefix('v1')
             ->whereNumber('employee')->middleware('throttle:5,1')->name('api.v1.attendance.employees.activity-export');
         Route::get('/attendance/system-work/blocked-attempts', [WorkModeController::class, 'blockedAttempts'])
             ->name('api.v1.attendance.system-work.blocked-attempts');
+        Route::get('/attendance/system-work/heartbeat-loss-closures', [WorkModeController::class, 'heartbeatLossClosures'])
+            ->name('api.v1.attendance.system-work.heartbeat-loss-closures');
         Route::get('/attendance/system-work/invalid-checkins', [WorkModeController::class, 'invalidSystemWorkCheckins'])
             ->name('api.v1.attendance.system-work.invalid-checkins');
+        Route::get('/attendance/admin/records', [AdminAttendanceController::class, 'records'])
+            ->name('api.v1.attendance.admin.records');
+        Route::get('/attendance/admin/reconciliation', [AdminAttendanceController::class, 'reconciliation'])
+            ->name('api.v1.attendance.admin.reconciliation');
+        Route::get('/attendance/admin/login-logout', [AdminAttendanceController::class, 'loginLogout'])
+            ->name('api.v1.attendance.admin.login-logout');
+        Route::get('/attendance/admin/exceptions', [AdminAttendanceController::class, 'exceptionsAndTcr'])
+            ->name('api.v1.attendance.admin.exceptions');
+        Route::get('/attendance/admin/overrides', [AdminAttendanceController::class, 'overrides'])
+            ->name('api.v1.attendance.admin.overrides');
+        Route::post('/attendance/admin/days/{day}/override', [AdminAttendanceController::class, 'overrideFinalStatus'])
+            ->whereNumber('day')->middleware('throttle:20,1')->name('api.v1.attendance.admin.days.override');
+        Route::post('/attendance/admin/exceptions/{exception}/resolve', [AdminAttendanceController::class, 'resolveException'])
+            ->whereNumber('exception')->middleware('throttle:20,1')->name('api.v1.attendance.admin.exceptions.resolve');
+        Route::get('/attendance/admin/employees/{employee}/profile', [AdminAttendanceController::class, 'employeeProfile'])
+            ->whereNumber('employee')->name('api.v1.attendance.admin.employees.profile');
         Route::get('/attendance/me/days/{date}/work-summary', [AttendanceWorkSummaryController::class, 'own'])
             ->name('api.v1.attendance.me.work-summary');
         Route::get('/attendance/me/work-sessions/{session}/work-summary', [AttendanceWorkSummaryController::class, 'ownSession'])
