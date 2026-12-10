@@ -13,7 +13,9 @@ const { DEVICE_UUID, loadOrCreateDeviceUuid, saveDeviceUuid } = require('./devic
 const { parseDeepLink, registerProtocolHandling } = require('./deep-link.cjs');
 const { resolvePortalUrl } = require('./portal-url.cjs');
 const { DesktopPairingLifecycle } = require('./pairing-lifecycle.cjs');
-const { consumePendingHandoff } = require('./pending-handoff.cjs');
+const { tryConsumePendingHandoff } = require('./pending-handoff.cjs');
+const { isRetryableRequestFailure, requestFailureReason } = require('./request-failure.cjs');
+const { runManualSync } = require('./manual-sync.cjs');
 const { nextHeartbeatDelayMs } = require('./heartbeat-policy.cjs');
 const { nextBackoffCap, jitteredBackoff } = require('./retry-backoff.cjs');
 const { DesktopSessionLifecycle, startupAuthorizationIntent } = require('./session-lifecycle.cjs');
@@ -58,6 +60,7 @@ let syncInFlight;
 let heartbeatRetryCapMs = INITIAL_HEARTBEAT_RETRY_MS;
 let collectionPaused = false;
 let networkState = 'offline';
+let handoffRetrying = false;
 let lastMessage = '';
 let idleThresholdSeconds = DEFAULT_IDLE_THRESHOLD_SECONDS;
 let idleThresholdConfirmed = false;
@@ -161,6 +164,7 @@ function snapshot() {
     deviceUuid,
     deviceId: credentials?.deviceId ?? null,
     sessionBound: Number.isInteger(credentials?.systemAccessSessionId),
+    handoffRetrying,
     networkState,
     collectionPaused,
     idleThresholdSeconds,
@@ -488,6 +492,7 @@ async function handleDeepLink(url) {
   try {
     const result = await sessionLifecycle.handle(url);
     if (result.status === 'started') {
+      handoffRetrying = false;
       networkState = 'online';
       lastMessage = 'Browser session linked. Collection still requires current server-authorized System Work.';
       publish();
@@ -501,14 +506,23 @@ async function handleDeepLink(url) {
       }
       return;
     }
+    if (result.status === 'retrying') {
+      handoffRetrying = true;
+      lastMessage = 'The portal link could not be confirmed yet. EEV is keeping this device paired and will retry automatically; keep the portal and companion open.';
+      scheduleHeartbeat(INITIAL_HEARTBEAT_RETRY_MS);
+    }
     if (result.status === 'not_paired') lastMessage = 'Pair this desktop with the HRMS before opening a browser session.';
     else if (result.status === 'session_mismatch') lastMessage = 'The logout link belongs to a different browser session; current tracking was left unchanged.';
     else if (result.status === 'ended') lastMessage = 'Browser session ended. Pending local activity will be retained if synchronization is unavailable.';
     else if (result.status === 'duplicate') lastMessage = 'This session handoff was already processed.';
-    else lastMessage = 'The desktop handoff was not accepted. Sign in again to create a fresh link.';
+    else if (result.status !== 'retrying') lastMessage = 'The one-time portal link was not accepted. Keep the portal open so it can provide a fresh secure link.';
     publish();
-  } catch {
-    lastMessage = 'The desktop session could not be linked. Sign in again when the HRMS is available.';
+  } catch (error) {
+    handoffRetrying = isRetryableRequestFailure(error);
+    lastMessage = handoffRetrying
+      ? `The portal link could not be confirmed because ${requestFailureReason(error)}. EEV will retry automatically; keep the portal and companion open.`
+      : 'The one-time portal link expired or was rejected. Keep the signed-in portal open so it can create a fresh secure link.';
+    scheduleHeartbeat(INITIAL_HEARTBEAT_RETRY_MS);
     publish();
   }
 }
@@ -612,13 +626,30 @@ async function heartbeatNow() {
       credentials.systemAccessSessionId,
       { locationSharingEnabled, locationSample },
     );
-    if (await consumePendingHandoff(response, sessionLifecycle)) {
+    let handoffResult;
+    try {
+      handoffResult = await sessionLifecycle.retryPendingHandoff();
+    } catch (error) {
+      handoffResult = { status: 'failed', error };
+    }
+    if (handoffResult.status === 'none') {
+      const pending = await tryConsumePendingHandoff(response, sessionLifecycle);
+      handoffResult = pending.consumed ? { status: 'started' }
+        : pending.retrying || (pending.error && isRetryableRequestFailure(pending.error))
+          ? { status: 'retrying', error: pending.error }
+          : pending.error ? { status: 'failed', error: pending.error } : { status: 'none' };
+    }
+    if (handoffResult.status === 'started') {
+        handoffRetrying = false;
         networkState = 'online';
         lastMessage = 'Desktop connected to the signed-in portal. Clock in and select System Work to start activity tracking.';
         publish();
         scheduleHeartbeat(0);
         return;
     }
+    handoffRetrying = handoffResult.status === 'retrying'
+      || (handoffResult.status === 'failed' && isRetryableRequestFailure(handoffResult.error));
+    const handoffLinkFailed = handoffResult.status === 'failed';
     if (typeof response?.business_timezone === 'string') {
       try {
         const calculatedBounds = businessDayBounds(new Date(), response.business_timezone);
@@ -658,11 +689,11 @@ async function heartbeatNow() {
       locationCaptureStatus = response?.location_status ?? (locationSample ? 'checking' : 'waiting_for_location');
       if (!locationSample) latestLocationSample = null;
     }
-    if (response?.browser_session_active === false && Number.isInteger(credentials.systemAccessSessionId)) {
+    if (response?.browser_session_active === false && Number.isInteger(credentials.systemAccessSessionId)
+      && !handoffRetrying && !handoffLinkFailed) {
       clearBoundSession();
-      lastMessage = 'The browser session ended or expired. Collection stopped; local records are preserved.';
+      lastMessage = 'The previous browser session ended or expired. This desktop stays paired and will reconnect when you sign in to the portal again; local records are preserved.';
       publish();
-      await requestQuit('browser_session_expired', { clearSession: true });
       return;
     }
     if (response?.authorized_for_collection === true && response.offline_authorization) {
@@ -677,7 +708,11 @@ async function heartbeatNow() {
         credentials.offlineAuthorization = null;
         saveCredentials();
       }
-      lastMessage = response?.work_state === 'break'
+      lastMessage = handoffRetrying
+        ? `The HRMS is reachable, but the secure portal link is still retrying (${requestFailureReason(handoffResult.error)}). Keep the portal and companion open; no work time is recorded until the session is confirmed.`
+        : handoffLinkFailed
+          ? 'The secure portal link expired or was rejected. Keep the signed-in portal open so it can create a fresh link; activity remains paused until the session is confirmed.'
+        : response?.work_state === 'break'
         ? 'Collection is paused during the recorded break.'
         : !Number.isInteger(credentials.systemAccessSessionId)
           ? 'EEV is online. Sign in to the portal with the same employee account; it will connect automatically. Clock in and select System Work to start tracking.'
@@ -690,7 +725,7 @@ async function heartbeatNow() {
     const failure = Number.isInteger(error?.status)
       ? `HTTP ${error.status}`
       : error?.name === 'TimeoutError' ? 'request timed out' : 'network request failed';
-    lastMessage = `HRMS heartbeat failed (${failure}). Any collection stops when the signed offline authorization expires.`;
+    lastMessage = `HRMS heartbeat failed (${failure}). EEV will retry automatically; unsynced activity remains saved on this computer. Any collection stops when the signed offline authorization expires.`;
     if (error?.status === 401 || error?.status === 403) {
       clearLocalAuthorization();
       void requestQuit('desktop_authorization_revoked', { clearSession: true });
@@ -894,9 +929,29 @@ function registerIpc() {
   ipcMain.handle('desktop:sync-now', async (event) => {
     if (!isTrustedRenderer(event)) throw new Error('Untrusted renderer.');
     if (!credentials?.accessToken) throw new Error('Pair this desktop with the web portal before syncing.');
-    await heartbeatNow();
-    if (!Number.isInteger(credentials.systemAccessSessionId)) {
-      lastMessage = 'Device is online. Open the web portal to link this browser session; activity collection is still paused.';
+    const syncResult = await runManualSync({ heartbeat: heartbeatNow, flushPending });
+    if (syncResult.status === 'complete') {
+      const syncedCount = syncResult.syncedCount;
+      syncRetryCapMs = INITIAL_SYNC_RETRY_MS;
+      if (syncedCount > 0) {
+        lastMessage = `Synced ${syncedCount} saved activity record${syncedCount === 1 ? '' : 's'} to the HRMS.`;
+      } else if (!Number.isInteger(credentials.systemAccessSessionId)) {
+        lastMessage = 'Device is online. Keep the web portal signed in to link its session; activity collection is paused until then.';
+      } else if (snapshot().stats.pendingCount === 0) {
+        lastMessage = 'Connection checked. No pending activity records need syncing.';
+      }
+    } else {
+      const error = syncResult.error;
+      if (error?.status === 401 || error?.status === 403) {
+        clearLocalAuthorization();
+        void requestQuit('desktop_authorization_revoked', { clearSession: true });
+        lastMessage = 'The HRMS rejected this desktop authorization. Pair the desktop again to resume syncing.';
+      } else {
+        lastMessage = `Sync could not finish because ${requestFailureReason(error)}. Saved activity stays on this computer and will retry automatically.`;
+        if (!Number.isInteger(error?.status) || error.status >= 500) networkState = 'offline';
+        scheduleHeartbeat(INITIAL_HEARTBEAT_RETRY_MS);
+        scheduleSync(INITIAL_SYNC_RETRY_MS);
+      }
     }
     publish();
     return snapshot();

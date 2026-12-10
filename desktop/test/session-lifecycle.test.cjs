@@ -52,6 +52,25 @@ test('session handoff exchanges a one-use code using the paired-device bearer an
   assert.equal(f.calls.consume.length, 1);
 });
 
+test('transient handoff failures retain the one-time code in memory and retry it automatically', async () => {
+  let attempts = 0;
+  const f = fixture({ api: { async consumeSessionHandoff() {
+    attempts += 1;
+    if (attempts === 1) throw new TypeError('fetch failed');
+    return {
+      device_id: 8, employee_id: 21, system_access_session_id: 34,
+      session_ref: sessionRef, server_now_utc: '2026-12-03T06:00:00.000000Z',
+    };
+  } } });
+
+  assert.deepEqual(await f.lifecycle.handle(startUrl), { status: 'retrying' });
+  assert.equal(f.credentials.systemAccessSessionId, null);
+  assert.deepEqual(await f.lifecycle.retryPendingHandoff(), { status: 'started', deviceId: 8 });
+  assert.equal(attempts, 2);
+  assert.equal(f.credentials.systemAccessSessionId, 34);
+  assert.equal(f.calls.save, 1);
+});
+
 test('concurrent duplicate launch links exchange the one-time handoff only once', async () => {
   let release;
   let consumeCalls = 0;

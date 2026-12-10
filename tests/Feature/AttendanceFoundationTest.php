@@ -3330,9 +3330,11 @@ class AttendanceFoundationTest extends TestCase
         $this->assertNull(app(DesktopSessionHandoffService::class)->pendingHandoffForDevice(
             \App\Models\DesktopDevice::query()->findOrFail($deviceId),
         ));
-        $this->withToken($credential['access_token'])->postJson('https://localhost/api/v1/desktop/session-handoffs/consume', [
+        $replayedConsume = $this->withToken($credential['access_token'])->postJson('https://localhost/api/v1/desktop/session-handoffs/consume', [
             'handoff_code' => $query['handoff'] ?? '',
-        ])->assertUnprocessable();
+        ])->assertOk();
+        $this->assertSame($sessionId, $replayedConsume->json('data.system_access_session_id'));
+        $this->assertSame($consume->json('data.session_ref'), $replayedConsume->json('data.session_ref'));
 
         $this->withToken($credential['access_token'])->postJson('https://localhost/api/v1/desktop/heartbeat', [
             'activity_state' => 'system_active',

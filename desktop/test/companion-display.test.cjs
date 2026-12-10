@@ -20,6 +20,14 @@ test('paired online desktop asks for the matching employee portal account and de
   assert.equal(view.pill, 'Waiting for portal');
 });
 
+test('a reachable HRMS with a pending handoff retry does not tell an already-signed-in employee to sign in again', () => {
+  const view = connectionPresentation({ paired: true, sessionBound: false, networkState: 'online', handoffRetrying: true });
+  assert.equal(view.heading, 'Portal link retrying');
+  assert.equal(view.pill, 'Link retrying');
+  assert.match(view.detail, /retry automatically/);
+  assert.match(view.detail, /Work time starts only after/);
+});
+
 test('locally detected idle is visible without claiming recorded work time', () => {
   const view = connectionPresentation({ paired: true, sessionBound: false, inputState: 'idle' });
   assert.equal(view.heading, 'Idle detected · portal session not linked');

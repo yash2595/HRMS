@@ -364,11 +364,19 @@ class DesktopSessionHandoffService
         $hash = hash('sha256', $code);
         $current = $cache->get($this->currentHandoffKey((int) $device->getKey()));
         $handoff = $cache->get($this->handoffKey($hash));
+        try {
+            $expiresAt = is_array($handoff) && is_string($handoff['expires_at_utc'] ?? null)
+                ? CarbonImmutable::parse($handoff['expires_at_utc'], 'UTC')
+                : null;
+        } catch (\Throwable) {
+            $expiresAt = null;
+        }
 
         return is_string($current) && hash_equals($current, $hash)
             && is_array($handoff)
             && (int) ($handoff['device_id'] ?? 0) === (int) $device->getKey()
             && (int) ($handoff['employee_id'] ?? 0) === (int) $device->employee_id
+            && $expiresAt !== null && $expiresAt->greaterThan(CarbonImmutable::now('UTC'))
             ? $code : null;
     }
 
@@ -578,6 +586,22 @@ class DesktopSessionHandoffService
             $accessTokenId,
             $handoffHash,
         ): ?array {
+            $receipt = $cache->get($this->consumedHandoffKey($handoffHash));
+            $receiptResult = is_array($receipt) ? ($receipt['result'] ?? null) : null;
+            if (is_array($receiptResult)
+                && (int) ($receipt['device_id'] ?? 0) === (int) $device->getKey()
+                && (int) ($receipt['employee_id'] ?? 0) === (int) $device->employee_id
+                && (int) ($receipt['access_token_id'] ?? 0) === $accessTokenId
+                && (int) ($device->employee?->user_id ?? 0) === (int) $actor->getKey()
+                && $this->isBoundSessionActive(
+                    (int) $device->getKey(),
+                    (int) $device->employee_id,
+                    (int) ($receiptResult['system_access_session_id'] ?? 0),
+                    CarbonImmutable::now('UTC'),
+                )) {
+                return $receiptResult;
+            }
+
             $handoff = $cache->get($this->handoffKey($handoffHash));
             $currentHash = $cache->get($this->currentHandoffKey((int) $device->getKey()));
 
@@ -646,7 +670,7 @@ class DesktopSessionHandoffService
                 'confirmed' => true,
             ], $this->sessionBindingTtl($accessSession->logged_in_at_utc));
 
-            return [
+            $consumeResult = [
                 'device_id' => (int) $device->getKey(),
                 'employee_id' => (int) $employee->getKey(),
                 'system_access_session_id' => $accessSessionId,
@@ -654,6 +678,14 @@ class DesktopSessionHandoffService
                 'workspace_role_id' => $workspaceRoleId,
                 'server_now_utc' => CarbonImmutable::now('UTC')->format('Y-m-d\TH:i:s.u\Z'),
             ];
+            $cache->put($this->consumedHandoffKey($handoffHash), [
+                'device_id' => (int) $device->getKey(),
+                'employee_id' => (int) $employee->getKey(),
+                'access_token_id' => $accessTokenId,
+                'result' => $consumeResult,
+            ], 120);
+
+            return $consumeResult;
         });
 
         if ($result === null) {
@@ -888,6 +920,11 @@ class DesktopSessionHandoffService
     private function handoffKey(string $handoffHash): string
     {
         return 'desktop:session-handoff:code:'.$handoffHash;
+    }
+
+    private function consumedHandoffKey(string $handoffHash): string
+    {
+        return 'desktop:session-handoff:consumed:'.$handoffHash;
     }
 
     private function currentHandoffKey(int $deviceId): string
