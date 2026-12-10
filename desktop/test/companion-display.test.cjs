@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { connectionPresentation } = require('../src/companion-display.cjs');
+const { connectionPresentation, idleTelemetryPresentation } = require('../src/companion-display.cjs');
 
 test('paired device without a browser session explains that portal connection is automatic', () => {
   assert.deepEqual(connectionPresentation({ paired: true, sessionBound: false, networkState: 'offline' }), {
@@ -47,4 +47,15 @@ test('tracking and system security states take precedence over connection guidan
   assert.equal(connectionPresentation({ paired: true, sessionBound: true, tracking: true, state: 'active' }).pill, 'Active (Input observed)');
   assert.equal(connectionPresentation({ paired: true, sessionBound: true, suspended: true }).pill, 'System suspended');
   assert.equal(connectionPresentation({ paired: true, sessionBound: true, screenLocked: true }).pill, 'Screen locked');
+});
+
+test('missing Windows idle telemetry is shown as unavailable instead of false recent input', () => {
+  assert.deepEqual(idleTelemetryPresentation(null, 300), { label: 'Unavailable', color: '#aab8be' });
+  assert.deepEqual(idleTelemetryPresentation(Number.NaN, 300), { label: 'Unavailable', color: '#aab8be' });
+});
+
+test('idle display reflects whole-second input telemetry and the HRMS threshold', () => {
+  assert.deepEqual(idleTelemetryPresentation(0, 300), { label: 'Just now (0s)', color: '#5ee0a0' });
+  assert.deepEqual(idleTelemetryPresentation(299.8, 300), { label: '299s ago', color: '#5ee0a0' });
+  assert.deepEqual(idleTelemetryPresentation(300, 300), { label: '300s ago', color: '#ffd089' });
 });

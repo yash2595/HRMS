@@ -6,4 +6,25 @@ function classifyInactivity(idleSeconds, thresholdSeconds = DEFAULT_IDLE_THRESHO
   return idleSeconds >= thresholdSeconds ? 'idle' : 'active';
 }
 
-module.exports = { DEFAULT_IDLE_THRESHOLD_SECONDS, classifyInactivity };
+function estimateClassificationTransitionMs({
+  previousState,
+  nextState,
+  sampledAtMs,
+  idleSeconds,
+  thresholdSeconds,
+  previousSampleAtMs,
+}) {
+  if (!Number.isFinite(sampledAtMs)) return null;
+  let transitionAtMs = sampledAtMs;
+  if (Number.isFinite(idleSeconds) && idleSeconds >= 0 && Number.isInteger(thresholdSeconds) && thresholdSeconds > 0) {
+    if (previousState === 'active' && nextState === 'idle') {
+      transitionAtMs = sampledAtMs - Math.max(0, idleSeconds - thresholdSeconds) * 1000;
+    } else if (previousState === 'idle' && nextState === 'active') {
+      transitionAtMs = sampledAtMs - idleSeconds * 1000;
+    }
+  }
+  const lowerBound = Number.isFinite(previousSampleAtMs) ? Math.min(sampledAtMs, previousSampleAtMs) : sampledAtMs;
+  return Math.max(lowerBound, Math.min(sampledAtMs, transitionAtMs));
+}
+
+module.exports = { DEFAULT_IDLE_THRESHOLD_SECONDS, classifyInactivity, estimateClassificationTransitionMs };

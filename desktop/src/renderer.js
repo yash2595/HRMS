@@ -78,15 +78,15 @@ function render(status) {
   ensureLocationWatch(status.locationSampleRequired === true && status.locationSharingEnabled === true);
 
   // Live idle timer + productivity metrics
-  const idleSec = Number(status.currentIdleSeconds ?? 0);
   const idleThreshold = Number(status.idleThresholdSeconds);
   const idlePolicy = document.querySelector('#idle-threshold-value');
   idlePolicy.textContent = status.idleThresholdConfirmed && Number.isInteger(idleThreshold) && idleThreshold > 0
     ? `${formatDuration(idleThreshold)} (${idleThreshold}s)`
     : 'Waiting for HRMS policy…';
   const idleEl = document.querySelector('#idle-counter');
-  idleEl.textContent = idleSec < 2 ? 'Just now (0s)' : `${idleSec}s ago`;
-  idleEl.style.color = Number.isInteger(idleThreshold) && idleThreshold > 0 && idleSec >= idleThreshold ? '#ffd089' : '#5ee0a0';
+  const idleTelemetry = idleTelemetryPresentation(status.currentIdleSeconds, idleThreshold);
+  idleEl.textContent = idleTelemetry.label;
+  idleEl.style.color = idleTelemetry.color;
   const portalState = !status.paired ? 'not paired'
     : status.networkState === 'offline' ? 'reconnecting'
       : !status.sessionBound ? 'waiting for portal'

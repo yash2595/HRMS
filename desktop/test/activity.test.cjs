@@ -6,7 +6,7 @@ const { DatabaseSync } = require('node:sqlite');
 const test = require('node:test');
 const { ActivityEngine } = require('../src/activity-engine.cjs');
 const { ActivityStore } = require('../src/activity-store.cjs');
-const { DEFAULT_IDLE_THRESHOLD_SECONDS, classifyInactivity } = require('../src/activity-classifier.cjs');
+const { DEFAULT_IDLE_THRESHOLD_SECONDS, classifyInactivity, estimateClassificationTransitionMs } = require('../src/activity-classifier.cjs');
 
 function fixture() {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'eev-work-mode-'));
@@ -31,13 +31,13 @@ function fixture() {
 
 function time(second) { return new Date(Date.UTC(2026, 0, 1, 9, 0, second)); }
 
-function authorize(engine, sessionId, workMode = 'SYSTEM_WORK', connected = true) {
+function authorize(engine, sessionId, workMode = 'SYSTEM_WORK', connected = true, leaseDurationMs = 5 * 60 * 1000) {
   if (workMode !== 'SYSTEM_WORK' || !connected) {
     engine.setEligibility({ authorized: false, connected, sessionId, workMode });
     return;
   }
   const issued = new Date(engine.now()).toISOString();
-  const expiry = new Date(Date.parse(issued) + 5 * 60 * 1000).toISOString();
+  const expiry = new Date(Date.parse(issued) + leaseDurationMs).toISOString();
   engine.setEligibility({
     authorized: true,
     connected: true,
@@ -63,6 +63,56 @@ test('idle threshold separates active, idle, locked, suspended and unknown telem
   assert.equal(classifyInactivity(0, 300, { screenLocked: true }), 'unknown');
   assert.equal(classifyInactivity(900, 300, { suspended: true }), 'unknown');
   assert.equal(classifyInactivity(Number.NaN, 300), 'unknown');
+});
+
+test('idle state transitions are estimated at the input or HRMS threshold boundary', () => {
+  assert.equal(estimateClassificationTransitionMs({
+    previousState: 'active', nextState: 'idle', sampledAtMs: 312_000,
+    idleSeconds: 302, thresholdSeconds: 300, previousSampleAtMs: 10_000,
+  }), 310_000);
+  assert.equal(estimateClassificationTransitionMs({
+    previousState: 'idle', nextState: 'active', sampledAtMs: 322_000,
+    idleSeconds: 2, thresholdSeconds: 300, previousSampleAtMs: 312_000,
+  }), 320_000);
+  assert.equal(estimateClassificationTransitionMs({
+    previousState: 'active', nextState: 'idle', sampledAtMs: 312_000,
+    idleSeconds: 302, thresholdSeconds: 300, previousSampleAtMs: 311_500,
+  }), 311_500);
+});
+
+test('delayed idle samples store threshold-accurate boundaries and current totals', () => {
+  const { engine, store, cleanup } = fixture();
+  try {
+    authorize(engine, 'session-boundary', 'SYSTEM_WORK', true, 10 * 60 * 1000);
+    engine.sample('active', time(0), 0);
+    engine.sample('active', time(10), 10_000);
+    engine.sample('idle', time(312), 312_000, time(310));
+
+    let [idle, active] = store.recent();
+    assert.equal(active.ended_at_utc, time(310).toISOString());
+    assert.equal(idle.started_at_utc, time(310).toISOString());
+    assert.deepEqual(store.todaySummary(time(0).toISOString(), time(313).toISOString()), {
+      activeSeconds: 310, idleSeconds: 2, unverifiedSeconds: 0,
+      pendingCount: 1, syncedCount: 0, rejectedCount: 0, productivityPercent: 99,
+    });
+
+    engine.sample('active', time(322), 322_000, time(320));
+    [active, idle] = store.recent();
+    assert.equal(idle.ended_at_utc, time(320).toISOString());
+    assert.equal(active.started_at_utc, time(320).toISOString());
+    assert.deepEqual(store.todaySummary(time(0).toISOString(), time(323).toISOString()), {
+      activeSeconds: 312, idleSeconds: 10, unverifiedSeconds: 0,
+      pendingCount: 2, syncedCount: 0, rejectedCount: 0, productivityPercent: 97,
+    });
+  } finally { cleanup(); }
+});
+
+test('desktop sampler limits polling to five seconds for fresh status updates', () => {
+  const html = fs.readFileSync(path.join(__dirname, '../src/index.html'), 'utf8');
+  const main = fs.readFileSync(path.join(__dirname, '../src/main.cjs'), 'utf8');
+  assert.match(html, /id="sample-interval"[^>]*min="2" max="5"/);
+  assert.match(main, /sampleInterval > 5/);
+  assert.match(main, /Math\.min\(settings\.sampleIntervalSeconds, 5\)/);
 });
 
 test('companion exposes idle threshold as a read-only HRMS policy', () => {

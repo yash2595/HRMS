@@ -52,7 +52,7 @@ class ActivityEngine {
     this.lastSample = null;
   }
 
-  sample(idleState, wall = this.now(), monotonicMs = Number(process.hrtime.bigint() / 1_000_000n)) {
+  sample(idleState, wall = this.now(), monotonicMs = Number(process.hrtime.bigint() / 1_000_000n), transitionAt = wall) {
     if (this.eligibility && (wall.getTime() >= this.eligibility.leaseExpiry || monotonicMs >= this.eligibility.monotonicExpiry)) {
       this.stop(this.lastSample?.wall ?? wall, 'authorization_expired');
       this.eligibility = null;
@@ -74,8 +74,15 @@ class ActivityEngine {
 
     const sessionRef = this.eligibility.sessionId;
     const state = idleState === 'idle' ? 'idle' : 'active';
-    if (this.activeInterval && this.activeInterval.state !== state) {
-      this.store.end(this.activeInterval.sessionRef, wall.toISOString(), 'classification_changed');
+    const classificationChanged = this.activeInterval && this.activeInterval.state !== state;
+    let intervalStartMs = wall.getTime();
+    if (classificationChanged) {
+      const requestedTransitionMs = transitionAt instanceof Date ? transitionAt.getTime() : Number(transitionAt);
+      const lowerBound = this.lastSample?.wall?.getTime() ?? wall.getTime();
+      intervalStartMs = Number.isFinite(requestedTransitionMs)
+        ? Math.max(Math.min(lowerBound, wall.getTime()), Math.min(wall.getTime(), requestedTransitionMs))
+        : wall.getTime();
+      this.store.end(this.activeInterval.sessionRef, new Date(intervalStartMs).toISOString(), 'classification_changed');
       this.activeInterval = false;
     }
     if (this.activeInterval && wall.getTime() - this.activeInterval.startedAtMs >= this.maxSegmentMs) {
@@ -84,16 +91,16 @@ class ActivityEngine {
     }
     if (!this.activeInterval) {
       const effectiveStartMs = this.eligibility.leaseIssuedMs !== null
-        ? Math.max(wall.getTime(), this.eligibility.leaseIssuedMs)
-        : wall.getTime();
-      const effectiveWall = effectiveStartMs === wall.getTime() ? wall : new Date(effectiveStartMs);
+        ? Math.max(intervalStartMs, this.eligibility.leaseIssuedMs)
+        : intervalStartMs;
+      const effectiveWall = effectiveStartMs === intervalStartMs ? new Date(intervalStartMs) : new Date(effectiveStartMs);
       this.store.start({
         sessionRef, state, connectivityState: this.connectivityState(),
         startedAt: effectiveWall.toISOString(), authorization: this.eligibility.authorization,
       });
       this.activeInterval = { sessionRef, state, startedAtMs: effectiveStartMs };
-      this.store.touch(sessionRef, effectiveWall.toISOString());
-      this.lastSample = { wall: effectiveWall, monotonicMs };
+      this.store.touch(sessionRef, new Date(Math.max(effectiveStartMs, wall.getTime())).toISOString());
+      this.lastSample = { wall, monotonicMs };
       return this.status();
     }
     this.store.touch(sessionRef, wall.toISOString());

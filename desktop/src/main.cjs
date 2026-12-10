@@ -6,7 +6,7 @@ const { autoUpdater } = require('electron-updater');
 const { ActivityEngine } = require('./activity-engine.cjs');
 const { ActivityStore } = require('./activity-store.cjs');
 const { businessDayBounds } = require('./business-day.cjs');
-const { DEFAULT_IDLE_THRESHOLD_SECONDS, classifyInactivity } = require('./activity-classifier.cjs');
+const { DEFAULT_IDLE_THRESHOLD_SECONDS, classifyInactivity, estimateClassificationTransitionMs } = require('./activity-classifier.cjs');
 const { CredentialStore } = require('./credential-store.cjs');
 const { DesktopApiClient } = require('./desktop-api-client.cjs');
 const { DEVICE_UUID, loadOrCreateDeviceUuid, saveDeviceUuid } = require('./device-identity.cjs');
@@ -68,7 +68,7 @@ let businessTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
 let currentBusinessDayBounds = businessDayBounds(new Date(), businessTimeZone);
 let sampleIntervalSeconds = 2;
 let configuredApiBaseUrl = '';
-let lastIdleSeconds = 0;
+let lastIdleSeconds = null;
 let lastServerWorkState = 'unknown';
 let locationSampleRequired = false;
 let locationSharingEnabled = false;
@@ -274,9 +274,11 @@ function applyStoredLease() {
 function sample() {
   if (!engine) return;
   let state = 'unknown';
+  lastIdleSeconds = null;
   try {
     const idleTimeSeconds = powerMonitor.getSystemIdleTime();
-    lastIdleSeconds = Number.isFinite(idleTimeSeconds) ? Math.max(0, Math.floor(idleTimeSeconds)) : 0;
+    lastIdleSeconds = Number.isFinite(idleTimeSeconds) && idleTimeSeconds >= 0
+      ? Math.floor(idleTimeSeconds) : null;
     const lockCheck = powerMonitor.getSystemIdleState(idleThresholdSeconds);
     if (lockCheck === 'locked') {
       state = 'locked';
@@ -293,8 +295,18 @@ function sample() {
     publish();
     return;
   }
+  const wall = new Date();
+  const monotonicMs = Number(process.hrtime.bigint() / 1_000_000n);
   const previousState = engine.activeInterval?.state ?? null;
-  const nextStatus = engine.sample(state, new Date(), Number(process.hrtime.bigint() / 1_000_000n));
+  const transitionAtMs = estimateClassificationTransitionMs({
+    previousState,
+    nextState: state,
+    sampledAtMs: wall.getTime(),
+    idleSeconds: lastIdleSeconds,
+    thresholdSeconds: idleThresholdSeconds,
+    previousSampleAtMs: engine.lastSample?.wall?.getTime(),
+  });
+  const nextStatus = engine.sample(state, wall, monotonicMs, new Date(transitionAtMs ?? wall.getTime()));
   if (previousState && previousState !== nextStatus.state && credentials?.accessToken) {
     setTimeout(() => { void flushPending().then(publish).catch(() => {}); }, 250);
   }
@@ -962,8 +974,8 @@ function registerIpc() {
       throw new Error('The idle threshold is controlled by HRMS and cannot be changed on this device.');
     }
     const sampleInterval = Number(settings?.sampleIntervalSeconds);
-    if (!Number.isInteger(sampleInterval) || sampleInterval < 2 || sampleInterval > 60) {
-      throw new Error('Choose a sampling interval from 2 to 60 seconds.');
+    if (!Number.isInteger(sampleInterval) || sampleInterval < 2 || sampleInterval > 5) {
+      throw new Error('Choose a sampling interval from 2 to 5 seconds for live activity updates.');
     }
     if (!app.isPackaged && typeof settings?.apiBaseUrl === 'string' && settings.apiBaseUrl.trim()) {
       const nextUrl = settings.apiBaseUrl.trim();
@@ -998,7 +1010,9 @@ if (protocolRegistration.primary) {
     settingsPath = path.join(userData, 'desktop-settings.json');
     try {
       const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
-      if (Number.isInteger(settings.sampleIntervalSeconds) && settings.sampleIntervalSeconds >= 2 && settings.sampleIntervalSeconds <= 60) sampleIntervalSeconds = settings.sampleIntervalSeconds;
+      if (Number.isInteger(settings.sampleIntervalSeconds) && settings.sampleIntervalSeconds >= 2 && settings.sampleIntervalSeconds <= 60) {
+        sampleIntervalSeconds = Math.min(settings.sampleIntervalSeconds, 5);
+      }
       if (typeof settings.apiBaseUrl === 'string' && settings.apiBaseUrl.trim()) configuredApiBaseUrl = settings.apiBaseUrl.trim();
       if (typeof settings.businessTimeZone === 'string') {
         try {

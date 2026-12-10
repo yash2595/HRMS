@@ -38,6 +38,17 @@ function connectionPresentation(status = {}) {
   return { heading, detail, pill, activityHint, syncHint };
 }
 
+function idleTelemetryPresentation(seconds, thresholdSeconds) {
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) {
+    return { label: 'Unavailable', color: '#aab8be' };
+  }
+  const threshold = Number.isInteger(thresholdSeconds) && thresholdSeconds > 0 ? thresholdSeconds : null;
+  return {
+    label: seconds < 2 ? 'Just now (0s)' : `${Math.floor(seconds)}s ago`,
+    color: threshold !== null && seconds >= threshold ? '#ffd089' : '#5ee0a0',
+  };
+}
+
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { connectionPresentation };
+  module.exports = { connectionPresentation, idleTelemetryPresentation };
 }
