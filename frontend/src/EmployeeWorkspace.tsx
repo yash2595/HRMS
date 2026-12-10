@@ -160,8 +160,7 @@ export function EmployeeWorkspaceDashboard({
     queryKey: ['desktop-readiness-status'],
     queryFn: () => api<{ data?: { connected?: boolean; state?: string; code?: string | null; message?: string } }>('/api/v1/desktop/status'),
     staleTime: 5_000,
-    refetchInterval: 10_000,
-    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: false,
     retry: false,
   });
   const desktopReady = desktopReadinessQuery.data?.data?.connected === true;
@@ -200,9 +199,7 @@ export function EmployeeWorkspaceDashboard({
   const presenceQuery = useQuery({
     queryKey: ['employee-dashboard-desktop-presence', userId, workspaceId],
     queryFn: () => api<{ data?: { device_name?: string; connection_state?: string; work_state?: string; today_active_seconds?: number; today_idle_seconds?: number; today_productivity_percent?: number | null; last_heartbeat_at_utc?: string | null }[] }>('/api/v1/desktop/presence?per_page=5'),
-    staleTime: 10_000,
-    refetchInterval: 15_000,
-    refetchIntervalInBackground: false,
+    enabled: false,
     retry: false,
   });
 

@@ -836,6 +836,8 @@ class ProjectFinanceService
             ->groupBy('invoices.project_id')->get()->mapWithKeys(fn ($row) => [
                 (int) $row->project_id => FinancialDecimal::amount((string) $row->total, true),
             ])->all();
+
+        return $value;
     }
 
     /** @param list<int> $projectIds @return array<int,string> */

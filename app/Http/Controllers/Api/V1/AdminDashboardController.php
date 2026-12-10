@@ -39,9 +39,15 @@ class AdminDashboardController extends Controller
         $data = $dashboard->dashboard($actor, $this->filters($request), true);
         $finance = $data['finance'];
         abort_unless(($finance['availability'] ?? null) === 'available', 503, 'The finance export is temporarily unavailable.');
+        $financeData = $finance['data'] ?? null;
+        abort_unless(
+            is_array($financeData) && is_array($financeData['table']['data'] ?? null),
+            503,
+            'The finance export is temporarily unavailable.',
+        );
 
         $rows = [['Project', 'Revenue (Earned)', 'Employee Cost', 'Fixed Cost', 'Vendor Cost', 'Other Expenses', 'Total Cost', 'Profit/Loss']];
-        foreach ($finance['table']['data'] as $row) {
+        foreach ($financeData['table']['data'] as $row) {
             $rows[] = [
                 $this->safeCsvText(trim(($row['project']['code'] ?? '').' · '.($row['project']['name'] ?? ''))),
                 $row['currency'].' '.(string) $row['earned_revenue'], $row['currency'].' '.(string) $row['employee_cost'],
@@ -50,9 +56,9 @@ class AdminDashboardController extends Controller
                 $row['currency'].' '.(string) $row['profit'],
             ];
         }
-        if (is_array($finance['totals'] ?? null)) {
-            $totals = $finance['totals'];
-            $currency = (string) $finance['reporting_currency'];
+        if (is_array($financeData['totals'] ?? null)) {
+            $totals = $financeData['totals'];
+            $currency = (string) $financeData['reporting_currency'];
             $rows[] = ['Company totals', $currency.' '.$totals['earned_revenue'], $currency.' '.$totals['employee_cost'],
                 $currency.' '.$totals['fixed_expenses'], $currency.' '.$totals['vendor_expenses'],
                 $currency.' '.$totals['other_expenses'], $currency.' '.$totals['total_project_cost'], $currency.' '.$totals['profit']];
@@ -69,8 +75,8 @@ class AdminDashboardController extends Controller
         abort_if($csv === false, 500);
 
         $audit->record($actor, 'organization.dashboard.finance.exported', 'organization_dashboard_export', null, null, [
-            'filters' => $data['filters'], 'row_count' => count($finance['table']['data']),
-            'reporting_currency' => $finance['reporting_currency'], 'generated_at_utc' => $data['generated_at_utc'],
+            'filters' => $data['filters'], 'row_count' => count($financeData['table']['data']),
+            'reporting_currency' => $financeData['reporting_currency'], 'generated_at_utc' => $data['generated_at_utc'],
         ]);
 
         return response($csv, 200, [
