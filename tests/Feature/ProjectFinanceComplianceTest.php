@@ -531,6 +531,12 @@ class ProjectFinanceComplianceTest extends TestCase
         $this->assertStringContainsString('"Profit / Loss","38333.34"', $csv);
         $this->assertStringContainsString('"Outstanding Receivables","29000.00"', $csv);
 
+        // Regression check for BUG-02: organization-wide finance report returns 200 with receivables totals
+        $orgFin = $this->getJson('/api/v1/finance/reports')->assertStatus(200)->json('data');
+        $this->assertCount(2, $orgFin);
+        $this->assertSame('29000.00', collect($orgFin)->firstWhere('project.id', $p1)['outstanding_receivables']);
+        $this->assertSame('0.00', collect($orgFin)->firstWhere('project.id', $p2)['outstanding_receivables']);
+
         // Lock period 2026-11 and verify new entries in 2026-11 are blocked (409)
         $this->postJson('/api/v1/finance/periods/lock', ['period_month' => '2026-11', 'reason' => 'Month-end close'])->assertStatus(201);
         $this->postJson("/api/v1/projects/{$p1}/finance/invoices", [

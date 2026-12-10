@@ -827,7 +827,7 @@ class ProjectFinanceService
         $payments = DB::table('project_invoice_payments')->select('project_invoice_id')
             ->selectRaw("SUM(CASE WHEN entry_type = 'reversal' THEN -amount ELSE amount END) AS received")
             ->when($to, fn (Builder $query) => $query->where('paid_on', '<=', $to))->groupBy('project_invoice_id');
-        $value = DB::table('project_invoices as invoices')->leftJoinSub($payments, 'payments', 'payments.project_invoice_id', '=', 'invoices.id')
+        return DB::table('project_invoices as invoices')->leftJoinSub($payments, 'payments', 'payments.project_invoice_id', '=', 'invoices.id')
             ->whereIn('invoices.project_id', $projectIds)->whereNotIn('invoices.status', ['draft', 'pending_approval', 'cancelled'])
             ->when($from, fn (Builder $query) => $query->where('invoices.issued_on', '>=', $from))
             ->when($to, fn (Builder $query) => $query->where('invoices.issued_on', '<=', $to))
