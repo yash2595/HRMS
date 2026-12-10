@@ -137,10 +137,10 @@ class WorkspaceDashboardService
                 ->first(['m.full_name', 'm.official_email', 'd.name as designation'])
             : null;
 
-        $photoDocId = Schema::hasTable('employee_documents')
+        $photoDocId = Schema::hasTable('employee_documents') && Schema::hasColumn('employee_documents', 'document_type')
             ? DB::table('employee_documents')
                 ->where('employee_id', $employeeId)
-                ->where('category', 'passport_photo')
+                ->where('document_type', 'passport_photo')
                 ->orderByDesc('id')
                 ->value('id')
             : null;

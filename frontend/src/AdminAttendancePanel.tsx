@@ -363,7 +363,7 @@ export function AdminAttendancePanel() {
         <div style={{ display: 'grid', gap: 16 }}>
           <div>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <h3>Blocked System Work Attempts</h3>
+              <h3>Blocked Desktop-Required Clock-ins</h3>
               <button type="button" className="secondary-button" onClick={() => void downloadCsv(`/api/v1/attendance/system-work/blocked-attempts?from=${from}&to=${to}&format=csv`, 'blocked-attempts.csv')}>Export CSV</button>
             </div>
             {blockedQuery.isError ? <p className="status error">Unable to load blocked attempts.</p> : (
