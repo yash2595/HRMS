@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { app, BrowserWindow, ipcMain, Menu, nativeImage, powerMonitor, safeStorage, Tray } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, nativeImage, powerMonitor, safeStorage, session, Tray } = require('electron');
 const { autoUpdater } = require('electron-updater');
 const { ActivityEngine } = require('./activity-engine.cjs');
 const { ActivityStore } = require('./activity-store.cjs');
@@ -12,7 +12,7 @@ const { DEVICE_UUID, loadOrCreateDeviceUuid, saveDeviceUuid } = require('./devic
 const { parseDeepLink, registerProtocolHandling } = require('./deep-link.cjs');
 const { DesktopPairingLifecycle } = require('./pairing-lifecycle.cjs');
 const { nextBackoffCap, jitteredBackoff } = require('./retry-backoff.cjs');
-const { DesktopSessionLifecycle } = require('./session-lifecycle.cjs');
+const { DesktopSessionLifecycle, startupAuthorizationIntent } = require('./session-lifecycle.cjs');
 const { shouldContinueForNewSession } = require('./session-shutdown.cjs');
 const { updateInstallBlockReason } = require('./update-install-gate.cjs');
 const { enableSignInStartup } = require('./windows-startup.cjs');
@@ -59,6 +59,10 @@ let sampleIntervalSeconds = 2;
 let configuredApiBaseUrl = '';
 let lastIdleSeconds = 0;
 let lastServerWorkState = 'unknown';
+let locationSampleRequired = false;
+let locationSharingEnabled = false;
+let latestLocationSample = null;
+let locationCaptureStatus = 'not_requested';
 let settingsPath;
 let shutdownPromise;
 let allowQuit = false;
@@ -146,6 +150,9 @@ function snapshot() {
     sampleIntervalSeconds,
     currentIdleSeconds: lastIdleSeconds,
     serverWorkState: lastServerWorkState,
+    locationSampleRequired,
+    locationSharingEnabled,
+    locationCaptureStatus,
     apiBaseUrl: resolvedUrl,
     isPackaged: app.isPackaged,
     stats: store?.todaySummary(utcDayStartIso()) ?? {
@@ -280,6 +287,16 @@ function buildWindow() {
     },
   });
   windowRef.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
+    const trusted = windowRef !== undefined && webContents === windowRef.webContents
+      && webContents.getURL() === windowRef.webContents.getURL();
+    callback(permission === 'geolocation' && trusted && locationSampleRequired && locationSharingEnabled);
+  });
+  session.defaultSession.setPermissionCheckHandler((webContents, permission) => {
+    if (permission !== 'geolocation') return false;
+    return windowRef !== undefined && webContents === windowRef.webContents
+      && locationSampleRequired && locationSharingEnabled;
+  });
   windowRef.webContents.on('will-navigate', (event, url) => {
     if (url !== windowRef.webContents.getURL()) event.preventDefault();
   });
@@ -388,6 +405,10 @@ function requestQuit(reason = 'application_exit', { clearSession = false } = {})
 
 function clearLocalAuthorization() {
   engine?.setEligibility({ authorized: false, connected: false, workMode: 'unknown' });
+  locationSharingEnabled = false;
+  locationSampleRequired = false;
+  latestLocationSample = null;
+  locationCaptureStatus = 'not_requested';
   credentials = null;
   credentialStore.clear();
   lastMessage = 'Desktop credentials were cleared. Local activity history is preserved.';
@@ -396,6 +417,10 @@ function clearLocalAuthorization() {
 
 function clearBoundSession() {
   engine?.setEligibility({ authorized: false, connected: false, workMode: 'unknown' });
+  locationSharingEnabled = false;
+  locationSampleRequired = false;
+  latestLocationSample = null;
+  locationCaptureStatus = 'not_requested';
   if (!credentials) return;
   credentials.employeeId = null;
   credentials.systemAccessSessionId = null;
@@ -541,14 +566,30 @@ async function heartbeatNow() {
     // Activity records are durable locally; their upload must not hold up the
     // lease/heartbeat that keeps the current System Work session authorized.
     const pendingSync = flushPending().catch(() => null);
+    const sampleTime = Date.parse(latestLocationSample?.captured_at_utc ?? '');
+    const locationSample = locationSharingEnabled && locationSampleRequired
+      && Number.isFinite(sampleTime) && Date.now() - sampleTime <= 120_000
+      ? latestLocationSample : null;
     const response = await api().heartbeat(
       credentials.accessToken,
       normalizeServerState(activityState),
       new Date().toISOString(),
       credentials.systemAccessSessionId,
+      { locationSharingEnabled, locationSample },
     );
     networkState = response?.connection_state === 'online' ? 'online' : 'unknown';
     lastServerWorkState = response?.work_state ?? 'unknown';
+    locationSampleRequired = response?.location_sample_required === true;
+    if (!locationSampleRequired) {
+      locationSharingEnabled = false;
+      latestLocationSample = null;
+      locationCaptureStatus = 'not_required';
+    } else if (!locationSharingEnabled) {
+      locationCaptureStatus = response?.location_status === 'not_provided' ? 'consent_required' : 'not_requested';
+    } else {
+      locationCaptureStatus = response?.location_status ?? (locationSample ? 'checking' : 'waiting_for_location');
+      if (!locationSample) latestLocationSample = null;
+    }
     if (response?.browser_session_active === false) {
       clearBoundSession();
       lastMessage = 'The browser session ended or expired. Collection stopped; local records are preserved.';
@@ -694,9 +735,56 @@ function registerIpc() {
   ipcMain.handle('desktop:set-paused', (event, paused) => {
     if (!isTrustedRenderer(event)) throw new Error('Untrusted renderer.');
     collectionPaused = paused === true;
-    if (collectionPaused) engine.setEligibility({ authorized: false, connected: false, workMode: 'unknown' });
+    if (collectionPaused) {
+      engine.setEligibility({ authorized: false, connected: false, workMode: 'unknown' });
+      locationSharingEnabled = false;
+      latestLocationSample = null;
+      locationCaptureStatus = 'disabled';
+    }
     else scheduleHeartbeat(0);
     lastMessage = collectionPaused ? 'Collection paused by the employee.' : 'Checking current server authorization.';
+    publish();
+    return snapshot();
+  });
+  ipcMain.handle('desktop:set-location-sharing', (event, enabled) => {
+    if (!isTrustedRenderer(event)) throw new Error('Untrusted renderer.');
+    if (enabled === true && (!locationSampleRequired || !Number.isInteger(credentials?.systemAccessSessionId))) {
+      throw new Error('The HRMS has not requested office location verification for this session.');
+    }
+    locationSharingEnabled = enabled === true;
+    latestLocationSample = null;
+    locationCaptureStatus = locationSharingEnabled ? 'waiting_for_location' : 'disabled';
+    engine?.setEligibility({ authorized: false, connected: true, workMode: 'location_verification' });
+    if (credentials?.offlineAuthorization) {
+      credentials.offlineAuthorization = null;
+      saveCredentials();
+    }
+    scheduleHeartbeat(0);
+    publish();
+    return snapshot();
+  });
+  ipcMain.handle('desktop:submit-location-sample', (event, sample) => {
+    if (!isTrustedRenderer(event)) throw new Error('Untrusted renderer.');
+    if (!locationSampleRequired || !locationSharingEnabled || !Number.isInteger(credentials?.systemAccessSessionId)) {
+      throw new Error('Office location sharing is not enabled for this session.');
+    }
+    const latitude = Number(sample?.latitude);
+    const longitude = Number(sample?.longitude);
+    const accuracy = Number(sample?.accuracy_meters);
+    const capturedAt = typeof sample?.captured_at_utc === 'string' ? sample.captured_at_utc : '';
+    const capturedTime = Date.parse(capturedAt);
+    if (!Number.isFinite(latitude) || latitude < -90 || latitude > 90
+      || !Number.isFinite(longitude) || longitude < -180 || longitude > 180
+      || !Number.isFinite(accuracy) || accuracy <= 0 || accuracy > 10_000
+      || !Number.isFinite(capturedTime) || Math.abs(Date.now() - capturedTime) > 120_000) {
+      latestLocationSample = null;
+      locationCaptureStatus = 'unavailable';
+      publish();
+      throw new Error('A fresh, accurate office location is unavailable.');
+    }
+    latestLocationSample = { latitude, longitude, accuracy_meters: accuracy, captured_at_utc: new Date(capturedTime).toISOString() };
+    locationCaptureStatus = 'sample_ready';
+    scheduleHeartbeat(0);
     publish();
     return snapshot();
   });
@@ -795,7 +883,13 @@ if (protocolRegistration.primary) {
       setCredentials: (value) => { credentials = value; },
       saveCredentials,
       engine,
-      onSessionStarted: () => { sessionGeneration += 1; },
+      onSessionStarted: () => {
+        sessionGeneration += 1;
+        locationSharingEnabled = false;
+        locationSampleRequired = false;
+        latestLocationSample = null;
+        locationCaptureStatus = 'not_requested';
+      },
       onSessionEnded: () => requestQuit('browser_logout', { clearSession: true }),
     });
     registerIpc();
@@ -810,9 +904,12 @@ if (protocolRegistration.primary) {
     scheduleSync();
     app.on('activate', showWindow);
     const initialLinks = pendingDeepLinks.splice(0);
+    const startupIntent = startupAuthorizationIntent(initialLinks);
     for (const link of initialLinks) queueDeepLink(link);
-    if (initialLinks.length === 0 && credentials?.accessToken && Number.isInteger(credentials.systemAccessSessionId)) {
-      void restoreSessionAuthorization();
+    if (startupIntent === 'awaiting_start') {
+      clearBoundSession();
+      lastMessage = 'The desktop is not tracking a work session. Open the HRMS and start a new session to continue.';
+      publish();
     }
   });
 
@@ -845,25 +942,4 @@ function configureSignedUpdates() {
     updateState = { status: 'unavailable', version: null, percent: null };
     publish();
   });
-}
-
-async function restoreSessionAuthorization() {
-  try {
-    await heartbeatNow();
-    heartbeatRetryCapMs = INITIAL_HEARTBEAT_RETRY_MS;
-    if (credentials?.systemAccessSessionId) scheduleHeartbeat(heartbeatIntervalMs);
-  } catch (error) {
-    if (error?.status === 401 || error?.status === 403 || !credentials?.systemAccessSessionId) return;
-
-    if (applyStoredLease()) {
-      lastMessage = 'The HRMS is unavailable. The prior server-signed work authorization remains valid for a limited time.';
-    } else {
-      engine?.setEligibility({ authorized: false, connected: false, workMode: 'unknown' });
-      lastMessage = 'The HRMS is unavailable. Activity collection is paused until authorization can be checked.';
-    }
-    const delay = jitteredBackoff(heartbeatRetryCapMs, INITIAL_HEARTBEAT_RETRY_MS, MAX_HEARTBEAT_RETRY_MS);
-    heartbeatRetryCapMs = nextBackoffCap(heartbeatRetryCapMs, INITIAL_HEARTBEAT_RETRY_MS, MAX_HEARTBEAT_RETRY_MS);
-    scheduleHeartbeat(delay);
-    publish();
-  }
 }

@@ -102,6 +102,8 @@ class TcrDraftService
             $total = array_sum(array_column($normalized, 'duration_minutes'));
             $this->audit->record($actor, 'tcr.draft.saved', 'daily_tcr_report', (int) $report->getKey(),
                 ['entry_count' => $beforeCount], ['entry_count' => count($normalized), 'total_minutes' => $total]);
+            DB::afterCommit(fn () => app(AttendanceReconciliationService::class)->refreshFromSource(
+                $actor, $employeeId, $workDate));
 
             return $this->present($report->fresh(), $timezone);
         }, 3);
@@ -181,6 +183,8 @@ class TcrDraftService
                 (int) $report->getKey(), null, ['session_summary_ids' => $summaryIds,
                     'entry_count' => count($entries),
                     'duration_minutes' => array_sum(array_column($entries, 'duration_minutes'))]);
+            DB::afterCommit(fn () => app(AttendanceReconciliationService::class)->refreshFromSource(
+                $actor, $employeeId, $workDate));
 
             return true;
         }, 3);

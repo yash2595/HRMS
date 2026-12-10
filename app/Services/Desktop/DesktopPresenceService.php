@@ -44,6 +44,7 @@ class DesktopPresenceService
                 ->join('attendance_days as days', 'days.id', '=', 'desktop_activity_intervals.attendance_day_id')
                 ->whereIn('desktop_activity_intervals.employee_id', $employeeIds)
                 ->where('days.work_date', $todayDate)
+                ->whereRaw('(SELECT policy_decisions.countable FROM attendance_policy_decisions AS policy_decisions WHERE policy_decisions.desktop_activity_interval_id = desktop_activity_intervals.id ORDER BY policy_decisions.evaluated_at_utc DESC, policy_decisions.id DESC LIMIT 1) = ?', [1])
                 ->get([
                     'desktop_activity_intervals.employee_id',
                     'desktop_activity_intervals.activity_state',

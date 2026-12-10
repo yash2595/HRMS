@@ -8,7 +8,6 @@ use App\Services\Employees\LoginLocationPolicy;
 use App\Services\Employees\OfficeGeofenceService;
 use App\Services\Employees\OfficialDutyEligibilityResolver;
 use App\Services\Employees\SystemAccessSessionService;
-use App\Services\Employees\WfhEligibilityResolver;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -20,8 +19,9 @@ class AttendanceLocationVerifier
         private readonly LoginLocationPolicy $locationPolicy,
         private readonly OfficeGeofenceService $officeGeofences,
         private readonly OfficialDutyEligibilityResolver $officialDuty,
-        private readonly WfhEligibilityResolver $wfhEligibility,
         private readonly SystemAccessSessionService $systemAccessSessions,
+        private readonly AttendancePolicyContextResolver $policyContext,
+        private readonly AttendancePolicyEngine $policyEngine,
     ) {}
 
     /** @return array<string, mixed> */
@@ -34,11 +34,16 @@ class AttendanceLocationVerifier
         CarbonImmutable $nowUtc,
     ): array {
         $nowUtc = $nowUtc->utc();
-        $wfhExempt = $workMode === 'remote' && $this->wfhEligibility->isEligibleForUpdate($employee, $nowUtc);
-
-        if ($location === null) {
-            if (! $wfhExempt) {
-                throw ValidationException::withMessages(['location' => 'A fresh location is required for this work session.']);
+        if ($workMode === 'remote') {
+            $policyInput = $this->policyContext->forLogin($employee, $nowUtc, 'OUTSIDE');
+            $policyInput['policy_config'] = config('attendance_policy');
+            $policy = $this->policyEngine->evaluate($policyInput);
+            if (! $policy['allowed']) {
+                throw ValidationException::withMessages([
+                    'work_mode' => $policy['required_action'] === 'REQUEST_WFH'
+                        ? 'An active WFH approval is required for remote work during this shift.'
+                        : 'Remote work cannot start under the current attendance policy.',
+                ]);
             }
 
             return [
@@ -48,7 +53,13 @@ class AttendanceLocationVerifier
                 'captured_at_utc' => $nowUtc,
                 'verification_status' => 'not_provided',
                 'approved_work_location_id' => null,
+                'policy_location_status' => 'OUTSIDE',
+                'official_duty_id' => null,
             ];
+        }
+
+        if ($location === null) {
+            throw ValidationException::withMessages(['location' => 'A fresh location is required for this work session.']);
         }
 
         $error = $this->locationPolicy->error($location, $nowUtc);
@@ -58,7 +69,8 @@ class AttendanceLocationVerifier
         $this->officeGeofences->assertNotReplayed($employee, $location);
 
         if ($workMode === 'field') {
-            if ($this->officialDuty->approvedFieldAccessId($employee, $nowUtc) === null) {
+            $officialDutyId = $this->officialDuty->approvedFieldAccessId($employee, $nowUtc);
+            if ($officialDutyId === null) {
                 throw ValidationException::withMessages(['location' => 'Approved official duty is required for field work.']);
             }
 
@@ -69,6 +81,8 @@ class AttendanceLocationVerifier
                 'captured_at_utc' => CarbonImmutable::parse($location['captured_at'])->utc(),
                 'verification_status' => 'pending',
                 'approved_work_location_id' => null,
+                'policy_location_status' => 'OUTSIDE',
+                'official_duty_id' => $officialDutyId,
             ];
         }
 
@@ -84,6 +98,7 @@ class AttendanceLocationVerifier
                 'verification_status' => $geofenceTestBypassed ? 'pending' : 'verified',
                 'geofence_test_bypassed' => $geofenceTestBypassed,
                 'approved_work_location_id' => null,
+                'policy_location_status' => $geofenceTestBypassed ? 'UNVERIFIABLE' : 'INSIDE',
                 'office_id' => $outcome['office_id'],
                 'distance_meters' => round($outcome['distance_meters'], 2),
                 'radius_meters' => $outcome['radius_meters'],

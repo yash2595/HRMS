@@ -2459,11 +2459,64 @@ class AttendanceFoundationTest extends TestCase
         $this->assertSame('present', $reconciled->biometric_status);
         $this->assertSame('present', $reconciled->system_session_status);
         $this->assertSame('submitted', $reconciled->tcr_status);
-        $this->assertSame('tcr_pending', $reconciled->result_status);
+        $this->assertSame('verified', $reconciled->result_status);
+        $this->assertSame('verified', $reconciled->system_status);
         $this->assertSame(4, $this->testConnection->table('attendance_exceptions')
             ->where('attendance_day_id', $day->getKey())
             ->where('status', 'resolved')
             ->count());
+    }
+
+    public function test_reconciliation_decisions_require_explicit_hr_permission_and_lock_versioned_records(): void
+    {
+        $context = $this->createContext();
+        $day = AttendanceDay::query()->create([
+            'employee_id' => $context['employee']->id,
+            'work_date' => '2026-11-30',
+            'work_timezone' => 'Asia/Kolkata',
+        ]);
+        $now = CarbonImmutable::now('UTC');
+        $id = $this->testConnection->table('attendance_reconciliations')->insertGetId([
+            'attendance_day_id' => $day->id, 'employee_id' => $context['employee']->id,
+            'biometric_status' => 'present', 'system_session_status' => 'present', 'tcr_status' => 'submitted',
+            'result_status' => 'review_required', 'system_status' => 'review_required', 'rules_version' => 1,
+            'reconciled_at_utc' => $now, 'created_at' => $now, 'updated_at' => $now,
+        ]);
+
+        $this->grantWorkspace($context['user'], ['attendance.history.view.all']);
+        $this->actingAs($context['user'])->postJson('https://localhost/api/v1/attendance/reconciliations/'.$id.'/decision', [
+            'final_status' => 'verified', 'expected_version' => 0,
+        ])->assertForbidden();
+
+        $reviewer = $context['otherUser'];
+        $this->grantWorkspace($reviewer, ['attendance.history.view.all', 'attendance.reconciliation.review']);
+        $this->actingAs($reviewer)->postJson('https://localhost/api/v1/attendance/reconciliations/'.$id.'/decision', [
+            'final_status' => 'verified', 'expected_version' => 0,
+        ])->assertStatus(422);
+        $this->postJson('https://localhost/api/v1/attendance/reconciliations/'.$id.'/decision', [
+            'final_status' => 'exception', 'reason' => 'Biometric evidence requires HR review.', 'expected_version' => 0,
+        ])->assertOk()->assertJsonPath('data.final_status', 'exception')->assertJsonPath('data.decision_version', 1);
+
+        $this->postJson('https://localhost/api/v1/attendance/reconciliations/'.$id.'/decision', [
+            'final_status' => 'exception', 'expected_version' => 1,
+        ])->assertStatus(409);
+        $this->assertSame(1, $this->testConnection->table('audit_logs')->where('action', 'attendance.reconciliation.overridden')
+            ->where('entity_id', $id)->count());
+    }
+
+    public function test_reconciliation_rules_publish_as_complete_versions(): void
+    {
+        $context = $this->createContext();
+        $this->grantWorkspace($context['user'], ['attendance.reconciliation.rules.manage']);
+        $rules = app(\App\Services\Attendance\AttendanceReconciliationRuleEngine::class)->defaults();
+
+        $this->actingAs($context['user'])->putJson('https://localhost/api/v1/attendance/reconciliation-rules', [
+            'rules' => $rules,
+        ])->assertCreated()->assertJsonPath('data.version', 2)->assertJsonPath('data.status', 'active');
+        $this->putJson('https://localhost/api/v1/attendance/reconciliation-rules', [
+            'rules' => array_slice($rules, 0, 7),
+        ])->assertStatus(422);
+        $this->assertSame(1, $this->testConnection->table('attendance_reconciliation_rule_sets')->where('status', 'active')->count());
     }
 
     public function test_correction_review_is_scoped_blocks_self_approval_and_preserves_raw_punch_evidence(): void

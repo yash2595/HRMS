@@ -10,6 +10,7 @@ use App\Models\DesktopDevice;
 use App\Models\Employee;
 use App\Models\User;
 use App\Services\Employees\EmployeeScopedAuthorization;
+use App\Services\Employees\OfficeGeofenceService;
 use App\Services\Employees\OrganizationAudit;
 use App\Services\Employees\WfhEligibilityResolver;
 use App\Services\Projects\EmployeeTaskTimeTrackingService;
@@ -311,11 +312,35 @@ class DesktopDeviceService
                     'activity_state' => 'unknown',
                     'authorized_for_collection' => false,
                     'attendance_session_id' => null,
+                    'location_sample_required' => false,
+                    'location_sharing_enabled' => false,
+                    'location_status' => 'not_required',
                     'offline_authorization' => null,
                 ];
             }
 
             $context = $this->currentWorkContext($employee, $now);
+            $locationSampleRequired = $context['work_state'] === 'system_work'
+                && $context['session'] instanceof AttendanceSession
+                && $context['session']->work_mode === 'office';
+            $locationSharingEnabled = $locationSampleRequired && ($data['location_sharing_enabled'] ?? false) === true;
+            $locationStatus = 'not_required';
+            if ($locationSampleRequired) {
+                $locationStatus = $locationSharingEnabled
+                    ? $this->recordOfficeLocationSample(
+                        $employee,
+                        $context['session'],
+                        $systemAccessSessionId,
+                        is_array($data['location_sample'] ?? null) ? $data['location_sample'] : null,
+                        $now,
+                    )
+                    : 'not_provided';
+                if ($locationStatus === 'outside_geofence') {
+                    $locationStatus = $this->outsideSamplesConfirmed($employee, $context['session'], $now)
+                        ? 'outside_geofence'
+                        : 'outside_pending_confirmation';
+                }
+            }
             $clientTime = $this->tryUtc($data['client_time_utc']);
             $clockValid = $clientTime !== null
                 && abs($clientTime->getTimestamp() - $now->getTimestamp()) <= (int) config('desktop.maximum_client_clock_skew_seconds', 120);
@@ -331,9 +356,15 @@ class DesktopDeviceService
 
             $lease = null;
             if ($context['work_state'] === 'system_work' && $clockValid && $context['session'] instanceof AttendanceSession
-                && $context['day'] instanceof AttendanceDay && $context['mode'] instanceof AttendanceWorkModeInterval) {
+                && $context['day'] instanceof AttendanceDay && $context['mode'] instanceof AttendanceWorkModeInterval
+                && (! $locationSampleRequired || ($locationSharingEnabled
+                    && in_array($locationStatus, ['verified', 'outside_pending_confirmation'], true)))) {
                 $from = $now;
-                $until = $now->addMinutes((int) config('desktop.offline_authorization_minutes', 5));
+                $leaseMinutes = (int) config('desktop.offline_authorization_minutes', 5);
+                if ($locationSampleRequired) {
+                    $leaseMinutes = min($leaseMinutes, max(1, (int) ceil((int) config('attendance_policy.location_max_age_seconds', 120) / 60)));
+                }
+                $until = $now->addMinutes($leaseMinutes);
                 if ($context['session']->work_mode === 'remote') {
                     $approval = $employee->wfhRequests()
                         ->where('status', 'approved')
@@ -360,6 +391,9 @@ class DesktopDeviceService
                             'activity_state' => 'unknown',
                             'authorized_for_collection' => false,
                             'attendance_session_id' => null,
+                            'location_sample_required' => $locationSampleRequired,
+                            'location_sharing_enabled' => $locationSharingEnabled,
+                            'location_status' => $locationStatus,
                             'offline_authorization' => null,
                         ];
                     }
@@ -403,6 +437,9 @@ class DesktopDeviceService
                 'activity_state' => $activityState,
                 'authorized_for_collection' => $lease !== null,
                 'attendance_session_id' => $context['session']?->getKey(),
+                'location_sample_required' => $locationSampleRequired,
+                'location_sharing_enabled' => $locationSharingEnabled,
+                'location_status' => $locationStatus,
                 'offline_authorization' => $lease,
             ];
         }, 3);
@@ -582,5 +619,127 @@ class DesktopDeviceService
         } catch (\Throwable) {
             return null;
         }
+    }
+
+    /**
+     * Validate and persist only opt-in office samples. Remote/home coordinates are never stored.
+     * @param array{latitude: int|float|string, longitude: int|float|string, accuracy_meters: int|float|string, captured_at_utc: string}|null $sample
+     */
+    private function recordOfficeLocationSample(
+        Employee $employee,
+        AttendanceSession $session,
+        int $systemAccessSessionId,
+        ?array $sample,
+        CarbonImmutable $now,
+    ): string {
+        if ($sample === null) {
+            return 'not_provided';
+        }
+
+        $capturedAt = $this->strictUtcInstant((string) ($sample['captured_at_utc'] ?? ''));
+        $maxAge = max(1, (int) config('attendance_policy.location_max_age_seconds', 120));
+        if ($capturedAt === null || $capturedAt->lessThan($now->subSeconds($maxAge))
+            || $capturedAt->greaterThan($now->addSeconds((int) config('desktop.maximum_client_clock_skew_seconds', 120)))) {
+            return 'unavailable';
+        }
+
+        $accuracy = (float) ($sample['accuracy_meters'] ?? 0);
+        $maximumAccuracy = min(
+            (float) config('attendance_policy.max_location_accuracy_meters', 150),
+            (float) config('auth.location.max_accuracy_meters', 100),
+        );
+        if (! is_finite($accuracy) || $accuracy <= 0 || $maximumAccuracy <= 0 || $accuracy > $maximumAccuracy) {
+            return 'inaccurate';
+        }
+
+        $location = [
+            'latitude' => (float) $sample['latitude'],
+            'longitude' => (float) $sample['longitude'],
+            'accuracy_meters' => $accuracy,
+            'captured_at' => $capturedAt->toIso8601String(),
+        ];
+        try {
+            $classification = app(OfficeGeofenceService::class)->classify($employee, $location, $capturedAt);
+        } catch (ValidationException) {
+            return 'unavailable';
+        }
+
+        $verificationStatus = $classification['location_status'] === 'INSIDE' ? 'verified' : 'outside_geofence';
+        $capturedValue = $capturedAt->format('Y-m-d H:i:s.u');
+        $existing = DB::table('attendance_location_records')
+            ->where('employee_id', $employee->getKey())
+            ->where('attendance_session_id', $session->getKey())
+            ->where('event_type', 'continuous_sample')
+            ->where('captured_at_utc', $capturedValue)
+            ->lockForUpdate()
+            ->value('verification_status');
+        if ($existing === null) {
+            DB::table('attendance_location_records')->insert([
+                'employee_id' => $employee->getKey(),
+                'system_access_session_id' => $systemAccessSessionId,
+                'attendance_session_id' => $session->getKey(),
+                'approved_work_location_id' => null,
+                'event_type' => 'continuous_sample',
+                'latitude' => $location['latitude'],
+                'longitude' => $location['longitude'],
+                'accuracy_meters' => $accuracy,
+                'captured_at_utc' => $capturedValue,
+                'verification_status' => $verificationStatus,
+                'created_at' => $now->format('Y-m-d H:i:s.u'),
+                'updated_at' => $now->format('Y-m-d H:i:s.u'),
+            ]);
+        } else {
+            $verificationStatus = (string) $existing;
+        }
+
+        return $verificationStatus;
+    }
+
+    private function strictUtcInstant(string $value): ?CarbonImmutable
+    {
+        if (preg_match('/\A(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,6}))?Z\z/D', $value, $matches) !== 1) {
+            return null;
+        }
+        $fraction = str_pad((string) ($matches[2] ?? ''), 6, '0');
+        $normalized = $matches[1].'.'.$fraction.'+00:00';
+        $instant = \DateTimeImmutable::createFromFormat('!Y-m-d\TH:i:s.uP', $normalized);
+        $errors = \DateTimeImmutable::getLastErrors();
+        if ($instant === false || ($errors !== false && ($errors['warning_count'] > 0 || $errors['error_count'] > 0))) {
+            return null;
+        }
+
+        return CarbonImmutable::instance($instant)->utc();
+    }
+
+    private function outsideSamplesConfirmed(Employee $employee, AttendanceSession $session, CarbonImmutable $now): bool
+    {
+        $required = max(1, (int) config('attendance_policy.outside_confirmation_samples', 3));
+        $sampleInterval = max(1, (int) config('attendance_policy.location_sample_interval_seconds', 15));
+        $maxAge = max(1, (int) config('attendance_policy.location_max_age_seconds', 120));
+        $samples = DB::table('attendance_location_records')
+            ->where('employee_id', $employee->getKey())
+            ->where('attendance_session_id', $session->getKey())
+            ->where('event_type', 'continuous_sample')
+            ->where('captured_at_utc', '>=', $now->subSeconds($maxAge)->format('Y-m-d H:i:s.u'))
+            ->where('captured_at_utc', '<=', $now->format('Y-m-d H:i:s.u'))
+            ->orderByDesc('captured_at_utc')->orderByDesc('id')
+            ->limit($required)->get(['verification_status', 'captured_at_utc']);
+        if ($samples->count() < $required) {
+            return false;
+        }
+
+        $previous = null;
+        foreach ($samples as $sample) {
+            if ($sample->verification_status !== 'outside_geofence') {
+                return false;
+            }
+            $at = CarbonImmutable::parse($sample->captured_at_utc)->utc();
+            if ($previous !== null && $previous->getTimestamp() - $at->getTimestamp() > $sampleInterval * 2) {
+                return false;
+            }
+            $previous = $at;
+        }
+
+        return true;
     }
 }

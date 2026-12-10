@@ -28,7 +28,7 @@ class LeaveManagementController extends Controller
     public function apply(Request $request, LeaveApplicationService $applications): JsonResponse
     {
         if (array_diff(array_keys($request->all()), [
-            'leave_type_id', 'starts_on', 'ends_on', 'half_day', 'pay_classification', 'reason', 'supporting_document_id', '_token',
+            'leave_type_id', 'starts_on', 'ends_on', 'half_day', 'half_day_period', 'pay_classification', 'reason', 'supporting_document_id', '_token',
         ]) !== []) {
             return response()->json(['message' => 'Provide only leave application fields.'], 422);
         }
@@ -37,8 +37,13 @@ class LeaveManagementController extends Controller
             'starts_on' => ['required', 'date_format:Y-m-d'],
             'ends_on' => ['required', 'date_format:Y-m-d', 'after_or_equal:starts_on'],
             'half_day' => ['sometimes', 'boolean'],
+            'half_day_period' => ['nullable', 'in:first_half,second_half'],
             'pay_classification' => ['sometimes', 'in:paid,unpaid'],
-            'reason' => ['required', 'string', 'min:5', 'max:2000'],
+            'reason' => ['required', 'string', 'max:2000', function (string $attribute, mixed $value, \Closure $fail): void {
+                if (mb_strlen(trim((string) $value)) < 5) {
+                    $fail('Enter a reason with at least five non-space characters.');
+                }
+            }],
             'supporting_document_id' => ['nullable', 'integer', 'min:1'],
         ]);
 
@@ -46,9 +51,57 @@ class LeaveManagementController extends Controller
             ->header('Cache-Control', 'private, no-store');
     }
 
+    public function updateApplication(Request $request, string $application, LeaveApplicationService $applications): JsonResponse
+    {
+        $data = $request->validate([
+            'expected_version' => ['required', 'integer', 'min:1'],
+            ...$this->applicationFields(),
+        ]);
+
+        return response()->json(['data' => $applications->updatePending(
+            $this->actor($request), (int) $application, $data, (int) $data['expected_version'],
+        )])->header('Cache-Control', 'private, no-store');
+    }
+
+    public function approveApplication(Request $request, string $application, LeaveApplicationService $applications): JsonResponse
+    {
+        $data = $request->validate(['reason' => ['nullable', 'string', 'max:2000']]);
+
+        return response()->json(['data' => $applications->decide($this->actor($request), (int) $application, 'approved', trim((string) ($data['reason'] ?? '')))])
+            ->header('Cache-Control', 'private, no-store');
+    }
+
+    public function rejectApplication(Request $request, string $application, LeaveApplicationService $applications): JsonResponse
+    {
+        $data = $request->validate(['reason' => ['required', 'string', 'max:2000', function (string $attribute, mixed $value, \Closure $fail): void {
+            if (mb_strlen(trim((string) $value)) < 3) {
+                $fail('Enter a rejection reason with at least three non-space characters.');
+            }
+        }]]);
+
+        return response()->json(['data' => $applications->decide($this->actor($request), (int) $application, 'rejected', trim($data['reason']))])
+            ->header('Cache-Control', 'private, no-store');
+    }
+
+    public function requestModification(Request $request, string $application, LeaveApplicationService $applications): JsonResponse
+    {
+        $data = $request->validate(['reason' => ['required', 'string', 'max:2000', function (string $attribute, mixed $value, \Closure $fail): void {
+            if (mb_strlen(trim((string) $value)) < 3) {
+                $fail('Enter a modification request with at least three non-space characters.');
+            }
+        }]]);
+
+        return response()->json(['data' => $applications->decide($this->actor($request), (int) $application, 'clarification_requested', trim($data['reason']))])
+            ->header('Cache-Control', 'private, no-store');
+    }
+
     public function cancelApplication(Request $request, string $application, LeaveApplicationService $applications): JsonResponse
     {
-        $data = $request->validate(['reason' => ['required', 'string', 'min:3', 'max:2000']]);
+        $data = $request->validate(['reason' => ['required', 'string', 'max:2000', function (string $attribute, mixed $value, \Closure $fail): void {
+            if (mb_strlen(trim((string) $value)) < 3) {
+                $fail('Enter a cancellation reason with at least three non-space characters.');
+            }
+        }]]);
 
         return response()->json(['data' => $applications->cancel(
             $this->actor($request), (int) $application, $data['reason'],
@@ -57,11 +110,38 @@ class LeaveManagementController extends Controller
 
     public function respondToClarification(Request $request, string $application, LeaveApplicationService $applications): JsonResponse
     {
-        $data = $request->validate(['response' => ['required', 'string', 'min:5', 'max:2000']]);
+        $data = $request->validate([
+            'response' => ['required', 'string', 'max:2000', function (string $attribute, mixed $value, \Closure $fail): void {
+                if (mb_strlen(trim((string) $value)) < 5) {
+                    $fail('Enter a response with at least five non-space characters.');
+                }
+            }],
+            'expected_version' => ['required', 'integer', 'min:1'],
+            ...$this->applicationFields(),
+        ]);
 
         return response()->json(['data' => $applications->respondToClarification(
-            $this->actor($request), (int) $application, $data['response'],
+            $this->actor($request), (int) $application, trim($data['response']), $data, (int) $data['expected_version'],
         )])->header('Cache-Control', 'private, no-store');
+    }
+
+    /** @return array<string, array<int, mixed>> */
+    private function applicationFields(): array
+    {
+        return [
+            'leave_type_id' => ['required', 'integer', 'min:1'],
+            'starts_on' => ['required', 'date_format:Y-m-d'],
+            'ends_on' => ['required', 'date_format:Y-m-d', 'after_or_equal:starts_on'],
+            'half_day' => ['sometimes', 'boolean'],
+            'half_day_period' => ['nullable', 'in:first_half,second_half'],
+            'pay_classification' => ['required', 'in:paid,unpaid'],
+            'reason' => ['required', 'string', 'max:2000', function (string $attribute, mixed $value, \Closure $fail): void {
+                if (mb_strlen(trim((string) $value)) < 5) {
+                    $fail('Enter a reason with at least five non-space characters.');
+                }
+            }],
+            'supporting_document_id' => ['nullable', 'integer', 'min:1'],
+        ];
     }
 
     public function types(Request $request, LeaveBalanceService $leaves): JsonResponse
@@ -99,7 +179,7 @@ class LeaveManagementController extends Controller
             'leave_types.*.monthly_accrual_days' => ['required', 'numeric', 'min:0', 'max:31', 'decimal:0,3'],
             'leave_types.*.maximum_carry_forward_days' => ['required', 'numeric', 'min:0', 'max:366', 'decimal:0,3'],
             'leave_types.*.allow_half_day' => ['required', 'boolean'],
-            'application_rules' => ['required', 'array:advance_notice_days,advance_exempt_type_codes,exclude_weekly_offs,exclude_holidays,allow_unpaid,sandwich_review'],
+            'application_rules' => ['required', 'array:advance_notice_days,advance_exempt_type_codes,exclude_weekly_offs,exclude_holidays,allow_unpaid,sandwich_review,balance_shortfall_behavior,required_document_types'],
             'application_rules.advance_notice_days' => ['required', 'integer', 'min:0', 'max:90'],
             'application_rules.advance_exempt_type_codes' => ['sometimes', 'array', 'max:50'],
             'application_rules.advance_exempt_type_codes.*' => ['required', 'string', 'max:32', 'distinct', 'exists:leave_types,code'],
@@ -107,6 +187,10 @@ class LeaveManagementController extends Controller
             'application_rules.exclude_holidays' => ['required', 'boolean'],
             'application_rules.allow_unpaid' => ['required', 'boolean'],
             'application_rules.sandwich_review' => ['required', 'boolean'],
+            'application_rules.balance_shortfall_behavior' => ['sometimes', 'in:block,split_paid_unpaid'],
+            'application_rules.required_document_types' => ['sometimes', 'array', 'max:50'],
+            'application_rules.required_document_types.*' => ['required', 'array', 'max:20'],
+            'application_rules.required_document_types.*.*' => ['required', 'string', \Illuminate\Validation\Rule::in(config('employee-documents.types'))],
             'status' => ['prohibited'], 'approved_by_user_id' => ['prohibited'], 'approved_at_utc' => ['prohibited'],
         ]);
 

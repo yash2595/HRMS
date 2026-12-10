@@ -58,9 +58,40 @@ class CentralApprovalService
             'meta' => ['current_page' => $page->currentPage(), 'per_page' => $page->perPage(), 'total' => $page->total()]];
     }
 
-    public function counts(User $actor): array
+    /** @param array<string, mixed> $filters */
+    public function counts(User $actor, array $filters = []): array
     {
-        $rows = $this->scopedQuery($actor)->where('status', 'pending')
+        $query = $this->scopedQuery($actor)->where('status', 'pending');
+        $timezone = (string) config('app.business_timezone', 'Asia/Kolkata');
+        if (isset($filters['from'])) {
+            $from = CarbonImmutable::parse((string) $filters['from'], $timezone)->startOfDay()->utc();
+            $query->where('submitted_at_utc', '>=', $from);
+        }
+        if (isset($filters['to'])) {
+            $to = CarbonImmutable::parse((string) $filters['to'], $timezone)->endOfDay()->utc();
+            $query->where('submitted_at_utc', '<=', $to);
+        }
+        if (isset($filters['project_id']) || isset($filters['department_id'])) {
+            $membershipStart = CarbonImmutable::parse((string) ($filters['from'] ?? now($timezone)->toDateString()), $timezone)
+                ->startOfDay()->utc();
+            $membershipEnd = CarbonImmutable::parse((string) ($filters['to'] ?? now($timezone)->toDateString()), $timezone)
+                ->endOfDay()->utc();
+            $memberships = DB::table('project_members as memberships')
+                ->whereIn('memberships.status', config('admin_dashboard.active_membership_statuses', ['active', 'scheduled']))
+                ->where('memberships.effective_from_utc', '<=', $membershipEnd)
+                ->where(fn (Builder $period) => $period->whereNull('memberships.effective_to_utc')->orWhere('memberships.effective_to_utc', '>', $membershipStart))
+                ->when(isset($filters['project_id']), fn (Builder $members) => $members->where('memberships.project_id', (int) $filters['project_id']))
+                ->when(isset($filters['department_id']), function (Builder $members) use ($filters): void {
+                    $members->join('employees as scoped_employees', 'scoped_employees.id', '=', 'memberships.employee_id')
+                        ->whereIn('scoped_employees.designation_id', DB::table('designations')
+                            ->where('department_id', (int) $filters['department_id'])->select('id'));
+                });
+            $projectScope = (clone $memberships)->select('memberships.project_id')->distinct();
+            $employeeScope = (clone $memberships)->select('memberships.employee_id')->distinct();
+            $query->where(fn (Builder $scope) => $scope->whereIn('project_id', $projectScope)
+                ->orWhereIn('employee_id', $employeeScope));
+        }
+        $rows = $query
             ->select('category')->selectRaw('COUNT(*) AS total')->groupBy('category')->get();
 
         return ['total' => (int) $rows->sum('total'), 'by_category' => $rows->pluck('total', 'category')->map(fn ($count) => (int) $count)->all()];

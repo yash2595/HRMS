@@ -55,6 +55,21 @@ class AttendanceService
             $context = $this->scheduleContext->forInstant($employee, $now);
             $timezone = (string) ($context['schedule']['timezone'] ?? config('app.business_timezone', 'Asia/Kolkata'));
             $location = $this->locations->validate($employee, $workMode, $officeId, $data['location'] ?? null, $timezone, $now);
+            $policyInput = app(AttendancePolicyContextResolver::class)->forLogin(
+                $employee,
+                $now,
+                (string) ($location['policy_location_status'] ?? 'UNVERIFIABLE'),
+                isset($location['official_duty_id']) ? (int) $location['official_duty_id'] : null,
+            );
+            $policyInput['policy_config'] = config('attendance_policy');
+            $policyDecision = app(AttendancePolicyEngine::class)->evaluate($policyInput);
+            if (! $policyDecision['allowed']) {
+                throw ValidationException::withMessages([
+                    'attendance_policy' => $policyDecision['required_action'] === 'REQUEST_WFH'
+                        ? 'You are outside the office during your shift. Request WFH approval before starting remote work.'
+                        : 'The attendance policy could not verify this session. Check your location and shift, then retry.',
+                ]);
+            }
 
             $conflictingSession = AttendanceSession::query()
                 ->where('employee_id', $employee->getKey())
@@ -110,6 +125,13 @@ class AttendanceService
                 'office_id' => $location['office_id'] ?? null,
             ]);
 
+            $recordedPolicyDecision = app(AttendancePolicyDecisionService::class)->evaluateAndRecord(
+                $policyInput,
+                (int) $employee->getKey(),
+                'session',
+                (int) $session->getKey(),
+            );
+
             $this->locations->record($session, $request, 'attendance_checkin', $location, $now);
             $this->audit->record($actor, 'attendance.session.started', 'attendance_session', (int) $session->getKey(), null, [
                 'attendance_day_id' => (int) $day->getKey(),
@@ -119,6 +141,10 @@ class AttendanceService
                 'geofence_test_bypassed' => (bool) ($location['geofence_test_bypassed'] ?? false),
                 'location_distance_meters' => $location['distance_meters'] ?? null,
                 'office_radius_meters' => $location['radius_meters'] ?? null,
+                'policy_version' => $recordedPolicyDecision['policy_version'],
+                'policy_window' => $recordedPolicyDecision['window_type'],
+                'policy_countable' => $recordedPolicyDecision['countable'],
+                'policy_count_reason' => $recordedPolicyDecision['count_reason'],
             ]);
 
             $result = $session->fresh(['attendanceDay', 'office']);
@@ -131,6 +157,8 @@ class AttendanceService
                 'accuracy_meters' => $location['accuracy_meters'],
                 'geofence_test_bypassed' => (bool) ($location['geofence_test_bypassed'] ?? false),
             ]);
+            DB::afterCommit(fn () => app(AttendanceReconciliationService::class)->refreshFromSource(
+                $actor, (int) $employee->getKey(), $day->work_date->toDateString()));
 
             return $result;
         }, 3);
@@ -231,6 +259,8 @@ class AttendanceService
                 'accuracy_meters' => $location['accuracy_meters'],
                 'geofence_test_bypassed' => (bool) ($location['geofence_test_bypassed'] ?? false),
             ]);
+            DB::afterCommit(fn () => app(AttendanceReconciliationService::class)->refreshFromSource(
+                $actor, (int) $employee->getKey(), $day->work_date->toDateString()));
 
             return $result;
         }, 3);

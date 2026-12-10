@@ -2,6 +2,7 @@ import { type CSSProperties } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { ApiError, api } from './api';
+import { AdminOrganizationDashboard } from './AdminOrganizationDashboard';
 import {
   ClipboardIllustration,
   DonutChart,
@@ -96,7 +97,13 @@ function useSectionHelpers(sectionMap: Record<string, unknown>) {
   return { readyObj, readyArr };
 }
 
-export function RoleDashboardRouter({ role, name, unread = 0 }: { role: Role; name: string; unread?: number }) {
+export function RoleDashboardRouter(props: { role: Role; name: string; unread?: number }) {
+  if (props.role === 'Admin') return <AdminOrganizationDashboard name={props.name} />;
+
+  return <WorkspaceRoleDashboard {...props} />;
+}
+
+function WorkspaceRoleDashboard({ role, name, unread = 0 }: { role: Role; name: string; unread?: number }) {
   const dashboardQuery = useQuery({
     queryKey: ['role-dashboard', role],
     queryFn: () => api<PagePayload>('/api/v1/dashboard'),

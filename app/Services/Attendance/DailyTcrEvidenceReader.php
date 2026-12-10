@@ -60,6 +60,18 @@ class DailyTcrEvidenceReader
             $desktop = $forSessions('desktop_activity_intervals', [
                 'id', 'attendance_session_id', 'activity_state', 'connectivity_state', 'started_at_utc', 'ended_at_utc',
             ]);
+            $desktopIds = array_column($desktop, 'id');
+            $latestPolicy = $desktopIds === [] ? collect() : DB::table('attendance_policy_decisions')
+                ->whereIn('desktop_activity_interval_id', $desktopIds)
+                ->orderByDesc('evaluated_at_utc')->orderByDesc('id')
+                ->get(['desktop_activity_interval_id', 'countable'])
+                ->unique('desktop_activity_interval_id')->keyBy('desktop_activity_interval_id');
+            $desktop = array_map(static function (array $row) use ($latestPolicy): array {
+                $decision = $latestPolicy->get($row['id']);
+                $row['policy_countable'] = $decision !== null && (bool) $decision->countable;
+
+                return $row;
+            }, $desktop);
             $summaries = $forSessions('attendance_session_work_summaries', [
                 'id', 'attendance_session_id', 'status', 'completed_work', 'pending_work',
                 'progress_outcome', 'challenges', 'remarks', 'regular_minutes', 'after_hours_minutes',
