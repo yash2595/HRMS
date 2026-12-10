@@ -7,6 +7,7 @@ use App\Http\Controllers\Api\V1\AttendanceCorrectionController;
 use App\Http\Controllers\Api\V1\AttendanceDiscrepancyController;
 use App\Http\Controllers\Api\V1\AttendanceQueryController;
 use App\Http\Controllers\Api\V1\AttendanceReconciliationController;
+use App\Http\Controllers\Api\V1\AdminDashboardController;
 use App\Http\Controllers\Api\V1\AttendanceSessionController;
 use App\Http\Controllers\Api\V1\AttendanceWorkSummaryController;
 use App\Http\Controllers\Api\V1\BiometricDeviceIngestionController;
@@ -457,6 +458,11 @@ Route::prefix('v1')
 
         Route::get('/me/workspaces', [WorkspaceController::class, 'index'])->name('api.v1.me.workspaces');
         Route::get('/dashboard', WorkspaceDashboardController::class)->name('api.v1.dashboard.show');
+        Route::get('/admin-dashboard', AdminDashboardController::class)
+            ->middleware('permission:organization.dashboard.view')->name('api.v1.admin-dashboard.show');
+        Route::get('/admin-dashboard/export', [AdminDashboardController::class, 'export'])
+            ->middleware(['permission:organization.dashboard.view', 'permission:finance.organization.view', 'throttle:5,1'])
+            ->name('api.v1.admin-dashboard.export');
         Route::get('/me/workspace', [WorkspaceController::class, 'active'])->name('api.v1.me.workspace.active');
         Route::put('/me/workspace', [WorkspaceController::class, 'update'])
             ->middleware('throttle:10,1')->block(10, 10)->name('api.v1.me.workspace.switch');

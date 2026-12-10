@@ -1,7 +1,7 @@
 /* eslint-disable react-refresh/only-export-components -- exported route helpers have focused unit coverage. */
 import { useMemo, useRef, useState, type FormEvent } from 'react';
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { EevLogo } from './BrandLogo';
 import { ApiError, api, apiBlob } from './api';
 import { CandidateReviewSummary } from './OnboardingWorkflow';
@@ -2324,12 +2324,18 @@ function MeetingManagement({ role }: { role: Role }) {
 }
 
 export function ManagerProjectFinance({ role = 'Manager' }: { role?: Role }) {
+  const location = useLocation();
+  const requestedProjectId = new URLSearchParams(location.search).get('project_id') ?? '';
+  return <ManagerProjectFinanceContent key={requestedProjectId} role={role} requestedProjectId={requestedProjectId} />;
+}
+
+function ManagerProjectFinanceContent({ role, requestedProjectId }: { role: Role; requestedProjectId: string }) {
   const client = useQueryClient();
   const projects = useQuery({ queryKey: ['manager-finance-projects'], queryFn: () => api<PagePayload>('/api/v1/projects?per_page=100') });
   const categories = useQuery({ queryKey: ['finance-expense-categories'], queryFn: () => api<PagePayload>('/api/v1/finance/expense-categories') });
   const vendors = useQuery({ queryKey: ['finance-vendors'], queryFn: () => api<PagePayload>('/api/v1/finance/vendors') });
   const available = rows(projects.data?.data);
-  const [projectId, setProjectId] = useState('');
+  const [projectId, setProjectId] = useState(requestedProjectId);
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [notice, setNotice] = useState('');

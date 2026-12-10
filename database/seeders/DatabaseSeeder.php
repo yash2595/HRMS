@@ -217,6 +217,7 @@ class DatabaseSeeder extends Seeder
                 'desktop.presence.view.all',
             ],
             'Admin' => [
+                'organization.dashboard.view',
                 'leave.applications.review.all',
                 'assets.manage',
                 'assets.view.all',

@@ -5150,6 +5150,164 @@ details.role-lifecycle-row[open] > summary {
   margin-bottom: 0;
 }
 
+.admin-dashboard {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
+.admin-dashboard-metric {
+  display: grid;
+  align-content: start;
+  gap: 7px;
+}
+
+.admin-dashboard-metric > strong {
+  color: var(--ink);
+  font-size: clamp(20px, 2vw, 29px);
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+}
+
+.admin-dashboard-metric > span,
+.admin-dashboard-muted {
+  color: var(--mu);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.admin-dashboard-filter .role-form {
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  align-items: end;
+}
+
+.admin-dashboard-two-col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.admin-dashboard-two-col h4,
+.admin-dashboard > .c h4 {
+  margin: 14px 0 8px;
+  font-size: 13px;
+}
+
+.admin-dashboard-list,
+.admin-dashboard-needs-input,
+.admin-finance-bars {
+  display: grid;
+  gap: 7px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.admin-dashboard-list > li {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--ln);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--cd) 68%, transparent);
+}
+
+.admin-dashboard-list > li > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.admin-dashboard-list > li > strong {
+  flex: none;
+  text-align: right;
+}
+
+.admin-dashboard-approval {
+  display: grid;
+  gap: 5px;
+  text-decoration: none;
+}
+
+.admin-dashboard-approval > b {
+  font-size: 24px;
+  color: var(--ink);
+}
+
+.admin-dashboard-pagination {
+  justify-content: flex-end;
+  margin: 12px 0 0;
+  color: var(--mu);
+  font-size: 13px;
+}
+
+.admin-dashboard-needs-input > li {
+  color: var(--mu);
+  line-height: 1.55;
+}
+
+.admin-dashboard-needs-input > li > strong {
+  color: var(--ink);
+}
+
+.admin-finance-bars > li {
+  min-width: 0;
+}
+
+.admin-finance-bar-label {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 5px;
+  font-size: 12px;
+}
+
+.admin-finance-bar-label > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--mu);
+}
+
+.admin-finance-bar-label > strong {
+  flex: none;
+  text-align: right;
+  color: var(--ink);
+}
+
+.admin-finance-bar-track {
+  height: 8px;
+  overflow: hidden;
+  border-radius: 99px;
+  background: var(--tk);
+}
+
+.admin-finance-bar-track > span {
+  display: block;
+  height: 100%;
+  min-width: 2px;
+  border-radius: inherit;
+  background: var(--a);
+}
+
+.admin-finance-bar-track > .is-negative {
+  background: #d04444;
+}
+
+.admin-dashboard .employee-table-wrap {
+  max-width: 100%;
+}
+
+@media (max-width: 720px) {
+  .admin-dashboard-two-col {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .admin-dashboard-pagination {
+    justify-content: space-between;
+  }
+}
+
 .employee-action-form > h3,
 .role-lifecycle-row > h3 {
   margin: 0 0 2px;
