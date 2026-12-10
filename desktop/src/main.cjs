@@ -14,6 +14,7 @@ const { parseDeepLink, registerProtocolHandling } = require('./deep-link.cjs');
 const { resolvePortalUrl } = require('./portal-url.cjs');
 const { DesktopPairingLifecycle } = require('./pairing-lifecycle.cjs');
 const { consumePendingHandoff } = require('./pending-handoff.cjs');
+const { nextHeartbeatDelayMs } = require('./heartbeat-policy.cjs');
 const { nextBackoffCap, jitteredBackoff } = require('./retry-backoff.cjs');
 const { DesktopSessionLifecycle, startupAuthorizationIntent } = require('./session-lifecycle.cjs');
 const { shouldContinueForNewSession } = require('./session-shutdown.cjs');
@@ -611,7 +612,7 @@ async function heartbeatNow() {
       credentials.systemAccessSessionId,
       { locationSharingEnabled, locationSample },
     );
-    if (await consumePendingHandoff(response, Number.isInteger(credentials?.systemAccessSessionId), sessionLifecycle)) {
+    if (await consumePendingHandoff(response, sessionLifecycle)) {
         networkState = 'online';
         lastMessage = 'Desktop connected to the signed-in portal. Clock in and select System Work to start activity tracking.';
         publish();
@@ -702,9 +703,12 @@ async function heartbeatNow() {
 }
 
 function nextHeartbeatDelay() {
-  return Number.isInteger(credentials?.systemAccessSessionId) && !engine?.eligibility
-    ? WAITING_FOR_WORK_HEARTBEAT_MS
-    : heartbeatIntervalMs;
+  return nextHeartbeatDelayMs({
+    hasPortalSession: Number.isInteger(credentials?.systemAccessSessionId),
+    hasWorkAuthorization: Boolean(engine?.eligibility),
+    heartbeatIntervalMs,
+    pendingSessionPollMs: WAITING_FOR_WORK_HEARTBEAT_MS,
+  });
 }
 
 function scheduleHeartbeat(delayMs = 0) {
