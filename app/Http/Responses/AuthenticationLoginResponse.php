@@ -32,6 +32,7 @@ class AuthenticationLoginResponse implements LoginResponse
 
             $mode = $request->session()->pull('auth.login_mode_pending');
             $request->session()->forget('auth.login_location_captured_at');
+            $policyLocationStatus = $request->session()->pull('auth.login_policy_location_status');
             $location = $request->session()->pull('auth.login_location_payload');
             $setupUserId = (int) $request->session()->pull('auth.initial_organization_setup_pending', 0);
             $initialSetup = $setupUserId === (int) $user->getKey()
@@ -39,7 +40,8 @@ class AuthenticationLoginResponse implements LoginResponse
             $temporaryGeofenceBypass = $mode === 'temporary_geofence_exempt'
                 && ! $initialSetup && $user->employee !== null
                 && app(LoginLocationPolicy::class)->temporaryGeofenceBypassActive();
-            if (! in_array($mode, ['location', 'wfh_exempt', 'admin_exempt', 'temporary_geofence_exempt'], true)
+            if (! in_array($mode, ['location', 'wfh_exempt', 'admin_exempt', 'temporary_geofence_exempt', 'policy_no_location'], true)
+                || ($mode === 'policy_no_location' && ($user->employee === null || ! is_string($policyLocationStatus)))
                 || ($mode === 'admin_exempt' && ! $user->hasRole('Admin', 'web'))
                 || ($mode === 'temporary_geofence_exempt' && ! $temporaryGeofenceBypass)) {
                 Auth::guard('web')->logout();
@@ -64,6 +66,41 @@ class AuthenticationLoginResponse implements LoginResponse
                 $request->session()->regenerateToken();
 
                 return response()->json(['message' => 'A fresh location is required for initial organization setup.'], 428);
+            }
+
+            if (in_array($mode, ['location', 'wfh_exempt', 'policy_no_location'], true) && ! $initialSetup) {
+                try {
+                    $policyLocationStatus = match ($mode) {
+                        'location' => is_array($location)
+                            ? app(\App\Services\Employees\OfficeGeofenceService::class)
+                                ->classify($user->employee, $location, CarbonImmutable::now('UTC'))['location_status']
+                            : 'UNVERIFIABLE',
+                        'wfh_exempt' => 'UNVERIFIABLE',
+                        default => $policyLocationStatus,
+                    };
+                    $policyInput = app(\App\Services\Attendance\AttendancePolicyContextResolver::class)
+                        ->forLogin($user->employee, CarbonImmutable::now('UTC'), $policyLocationStatus);
+                    $decision = app(\App\Services\Attendance\AttendancePolicyDecisionService::class)
+                        ->evaluateAndRecord($policyInput, (int) $user->employee->getKey(), 'login');
+                } catch (\Throwable) {
+                    Auth::guard('web')->logout();
+                    $request->session()->invalidate();
+                    $request->session()->regenerateToken();
+
+                    return response()->json(['message' => 'Authentication is temporarily unavailable.'], 503);
+                }
+                if (! $decision['allowed']) {
+                    Auth::guard('web')->logout();
+                    $request->session()->invalidate();
+                    $request->session()->regenerateToken();
+
+                    return response()->json([
+                        'code' => 'attendance_policy_denied',
+                        'reason' => $decision['count_reason'],
+                        'required_action' => $decision['required_action'],
+                        'message' => 'Your shift or approval changed during sign-in. Check the attendance guidance and try again.',
+                    ], 422)->header('Cache-Control', 'no-store, private');
+                }
             }
 
             try {

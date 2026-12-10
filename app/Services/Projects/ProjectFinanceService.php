@@ -33,84 +33,24 @@ class ProjectFinanceService
     public function report(User $actor, Project $project, ?string $from = null, ?string $to = null): array
     {
         $this->authorization->assertProject($actor, (int) $project->getKey());
+        $projectId = (int) $project->getKey();
         $currency = (string) $project->currency;
-        $earnedRevenue = '0.00';
         $contractValue = $project->contract_value === null ? '0.00' : FinancialDecimal::amount((string) $project->contract_value, true);
-        $unknownAdjustments = 0;
 
-        $revenueRows = DB::table('project_revenue_records')->where('project_id', $project->getKey())
-            ->where('status', 'approved')->when($from, fn (Builder $query) => $query->where('recognized_on', '>=', $from))
-            ->when($to, fn (Builder $query) => $query->where('recognized_on', '<=', $to))
-            ->get(['revenue_type', 'financial_bucket', 'amount_direction', 'amount']);
-        foreach ($revenueRows as $row) {
-            if ($row->revenue_type === 'earned') {
-                $earnedRevenue = FinancialDecimal::add($earnedRevenue, (string) $row->amount);
-
-                continue;
-            }
-            if ($row->revenue_type !== 'adjustment') {
-                continue;
-            }
-            if ($row->amount_direction === 'legacy_unknown' || $row->financial_bucket === null) {
-                $unknownAdjustments++;
-
-                continue;
-            }
-            if ($row->financial_bucket === 'earned') {
-                $delta = (string) $row->amount;
-                $earnedRevenue = $row->amount_direction === 'debit'
-                    ? FinancialDecimal::subtract($earnedRevenue, $delta)
-                    : FinancialDecimal::add($earnedRevenue, $delta);
-            }
-        }
-
-        $invoicedRevenue = (string) DB::table('project_invoices')->where('project_id', $project->getKey())
-            ->whereIn('status', ['issued', 'partially_paid', 'paid', 'overdue'])
-            ->when($from, fn (Builder $query) => $query->where('issued_on', '>=', $from))
-            ->when($to, fn (Builder $query) => $query->where('issued_on', '<=', $to))
-            ->selectRaw('COALESCE(SUM(amount_before_tax + tax_amount), 0) AS total')->value('total');
-
-        $cashReceived = (string) DB::table('project_invoice_payments as payments')
-            ->join('project_invoices as invoices', 'invoices.id', '=', 'payments.project_invoice_id')
-            ->where('invoices.project_id', $project->getKey())
-            ->when($from, fn (Builder $query) => $query->where('payments.paid_on', '>=', $from))
-            ->when($to, fn (Builder $query) => $query->where('payments.paid_on', '<=', $to))
-            ->selectRaw("COALESCE(SUM(CASE WHEN payments.entry_type = 'reversal' THEN -payments.amount ELSE payments.amount END), 0) AS total")
-            ->value('total');
-
-        $fixedExpenses = '0.00';
-        $vendorExpenses = '0.00';
-        $otherExpenses = '0.00';
-        $directExpenseRows = DB::table('project_expenses as expenses')
-            ->join('expense_categories as categories', 'categories.id', '=', 'expenses.expense_category_id')
-            ->where('expenses.project_id', $project->getKey())->where('expenses.approval_status', 'approved')
-            ->when($from, fn (Builder $query) => $query->where('expenses.expense_date', '>=', $from))
-            ->when($to, fn (Builder $query) => $query->where('expenses.expense_date', '<=', $to))
-            ->selectRaw('categories.cost_class, COALESCE(SUM(expenses.amount), 0) AS total')->groupBy('categories.cost_class')->get();
-        foreach ($directExpenseRows as $row) {
-            $this->addExpenseClass($row->cost_class, (string) $row->total, $fixedExpenses, $vendorExpenses, $otherExpenses);
-        }
-
-        $allocatedExpenseRows = DB::table('project_expense_allocations as allocations')
-            ->join('project_expenses as expenses', 'expenses.id', '=', 'allocations.project_expense_id')
-            ->join('expense_categories as categories', 'categories.id', '=', 'expenses.expense_category_id')
-            ->where('allocations.project_id', $project->getKey())->whereNull('expenses.project_id')
-            ->where('expenses.approval_status', 'approved')
-            ->when($from, fn (Builder $query) => $query->where('expenses.expense_date', '>=', $from))
-            ->when($to, fn (Builder $query) => $query->where('expenses.expense_date', '<=', $to))
-            ->selectRaw('categories.cost_class, COALESCE(SUM(allocations.allocated_amount), 0) AS total')->groupBy('categories.cost_class')->get();
-        foreach ($allocatedExpenseRows as $row) {
-            $this->addExpenseClass($row->cost_class, (string) $row->total, $fixedExpenses, $vendorExpenses, $otherExpenses);
-        }
+        $revenue = $this->earnedRevenueByProjects([$projectId], $from, $to)[$projectId] ?? ['amount' => '0.00', 'unknown_adjustments' => 0];
+        $earnedRevenue = $revenue['amount'];
+        $unknownAdjustments = $revenue['unknown_adjustments'];
+        $invoicedRevenue = $this->invoicedRevenueByProjects([$projectId], $from, $to)[$projectId] ?? '0.00';
+        $cashReceived = $this->cashReceivedByProjects([$projectId], $from, $to)[$projectId] ?? '0.00';
+        $expenses = $this->expenseTotalsByProjects([$projectId], $from, $to)[$projectId];
+        $fixedExpenses = $expenses['fixed'];
+        $vendorExpenses = $expenses['vendor'];
+        $otherExpenses = $expenses['other'];
 
         $expenseAllocationIncompleteCount = $this->incompleteSharedExpenseCount($project, $from, $to);
         [$employeeCost, $unallocatedTcrEntries] = $this->employeeCosts($project, $from, $to);
-        $totalCost = '0.00';
-        foreach ([$employeeCost, $fixedExpenses, $vendorExpenses, $otherExpenses] as $amount) {
-            $totalCost = FinancialDecimal::add($totalCost, $amount);
-        }
-        $profit = FinancialDecimal::subtract($earnedRevenue, $totalCost);
         $budget = $project->approved_budget === null ? null : FinancialDecimal::amount((string) $project->approved_budget, true);
+        $summary = $this->financialSummary($earnedRevenue, $employeeCost, $fixedExpenses, $vendorExpenses, $otherExpenses, $budget);
 
         $report = [
             'project' => ['id' => (int) $project->getKey(), 'code' => $project->project_code, 'name' => $project->name],
@@ -126,15 +66,15 @@ class ProjectFinanceService
             'fixed_expenses' => $fixedExpenses,
             'vendor_expenses' => $vendorExpenses,
             'other_expenses' => $otherExpenses,
-            'total_project_cost' => $totalCost,
-            'profit' => $profit,
-            'profit_margin_percent' => FinancialDecimal::percent($profit, $earnedRevenue),
+            'total_project_cost' => $summary['total_project_cost'],
+            'profit' => $summary['profit'],
+            'profit_margin_percent' => $summary['profit_margin_percent'],
             'profit_margin_status' => bccomp($earnedRevenue, '0', 2) === 0 ? 'not_applicable_zero_earned_revenue' : 'available',
-            'outstanding_receivables' => $this->outstandingReceivables($project, $from, $to),
+            'outstanding_receivables' => $this->outstandingReceivablesByProjects([$projectId], $from, $to)[$projectId] ?? '0.00',
             'receivables_aging' => $this->receivablesAging($project, $from, $to),
-            'budget_utilization_percent' => $budget === null || bccomp($budget, '0', 2) === 0 ? null : FinancialDecimal::percent($totalCost, $budget),
-            'budget_utilization_status' => $budget === null ? 'budget_not_configured' : (bccomp($budget, '0', 2) === 0 ? 'not_applicable_zero_budget' : 'available'),
-            'over_budget' => $budget !== null && bccomp($totalCost, $budget, 2) > 0,
+            'budget_utilization_percent' => $summary['budget_utilization_percent'],
+            'budget_utilization_status' => $summary['budget_utilization_status'],
+            'over_budget' => $summary['over_budget'],
             'costing_complete' => $unallocatedTcrEntries === 0,
             'unallocated_approved_tcr_entries' => $unallocatedTcrEntries,
             'expense_allocations_complete' => $expenseAllocationIncompleteCount === 0,
@@ -147,6 +87,69 @@ class ProjectFinanceService
         return $report;
     }
 
+    /**
+     * Build organization-level finance rows with bounded aggregate queries.
+     * The shared financialSummary() and earnedRevenue() methods keep this report
+     * aligned with the individual Section 9 project report.
+     *
+     * @param list<Project> $projects
+     * @return list<array<string, mixed>>
+     */
+    public function organizationDashboardRows(User $actor, array $projects, ?string $from, ?string $to): array
+    {
+        $this->authorization->assertCanViewOrganization($actor);
+        if ($projects === []) {
+            return [];
+        }
+
+        $ids = array_values(array_unique(array_map(static fn (Project $project): int => (int) $project->getKey(), $projects)));
+        $revenueByProject = $this->earnedRevenueByProjects($ids, $from, $to);
+
+        $invoicedByProject = $this->invoicedRevenueByProjects($ids, $from, $to);
+        $cashByProject = $this->cashReceivedByProjects($ids, $from, $to);
+
+        $expenseByProject = $this->expenseTotalsByProjects($ids, $from, $to);
+
+        $employeeCostByProject = $this->employeeCostAllocationQuery($ids, $from, $to)
+            ->select('allocations.project_id')->selectRaw('COALESCE(SUM(allocations.allocated_cost), 0) AS total')
+            ->groupBy('allocations.project_id')->get()->mapWithKeys(fn ($row) => [(int) $row->project_id => (string) $row->total])->all();
+
+        $receivablesByProject = $this->outstandingReceivablesByProjects($ids, $from, $to);
+        $vendorPaymentsByProject = $this->vendorPaymentsByProjects($ids, $from, $to);
+
+        $rows = [];
+        foreach ($projects as $project) {
+            $id = (int) $project->getKey();
+            $revenue = $revenueByProject[$id] ?? ['amount' => '0.00', 'unknown_adjustments' => 0];
+            $employeeCost = FinancialDecimal::amount($employeeCostByProject[$id] ?? '0.00', true);
+            $expenses = $expenseByProject[$id] ?? ['fixed' => '0.00', 'vendor' => '0.00', 'other' => '0.00'];
+            $fixed = FinancialDecimal::amount($expenses['fixed'], true);
+            $vendor = FinancialDecimal::amount($expenses['vendor'], true);
+            $other = FinancialDecimal::amount($expenses['other'], true);
+            $budget = $project->approved_budget === null ? null : FinancialDecimal::amount((string) $project->approved_budget, true);
+            $summary = $this->financialSummary($revenue['amount'], $employeeCost, $fixed, $vendor, $other, $budget);
+            $rows[] = [
+                'project' => ['id' => $id, 'code' => (string) $project->project_code, 'name' => (string) $project->name,
+                    'client_or_partner' => $project->client_or_partner, 'status' => (string) $project->status,
+                    'ends_on' => $project->ends_on],
+                'period' => ['from' => $from, 'to' => $to], 'currency' => (string) $project->currency,
+                'earned_revenue' => $revenue['amount'],
+                'invoiced_revenue' => FinancialDecimal::amount($invoicedByProject[$id] ?? '0.00', true),
+                'cash_received' => FinancialDecimal::amount($cashByProject[$id] ?? '0.00', true),
+                'employee_cost' => $employeeCost, 'fixed_expenses' => $fixed, 'vendor_expenses' => $vendor,
+                'vendor_payments' => FinancialDecimal::amount($vendorPaymentsByProject[$id] ?? '0.00', true),
+                'other_expenses' => $other, 'total_project_cost' => $summary['total_project_cost'], 'profit' => $summary['profit'],
+                'approved_budget' => $budget, 'work_completed_percent' => max(0, min(100, (int) ($project->completion_percent ?? 0))),
+                'outstanding_receivables' => FinancialDecimal::amount($receivablesByProject[$id] ?? '0.00', true),
+                'budget_utilization_percent' => $summary['budget_utilization_percent'],
+                'budget_utilization_status' => $summary['budget_utilization_status'], 'over_budget' => $summary['over_budget'],
+                'revenue_complete' => $revenue['unknown_adjustments'] === 0,
+            ];
+        }
+
+        return $rows;
+    }
+
     /** @return array<string, mixed> */
     public function organizationReport(User $actor, array $filters): array
     {
@@ -156,6 +159,143 @@ class ProjectFinanceService
 
         return ['data' => $page->getCollection()->map(fn (Project $project): array => $this->report($actor, $project, $filters['from'] ?? null, $filters['to'] ?? null))->all(),
             'meta' => ['current_page' => $page->currentPage(), 'per_page' => $page->perPage(), 'total' => $page->total()]];
+    }
+
+    /** @param iterable<object> $rows @return array{amount: string, unknown_adjustments: int} */
+    private function earnedRevenue(iterable $rows): array
+    {
+        $earned = '0.00';
+        $unknownAdjustments = 0;
+        foreach ($rows as $row) {
+            if ($row->revenue_type === 'earned') {
+                $earned = FinancialDecimal::add($earned, (string) $row->amount);
+
+                continue;
+            }
+            if ($row->revenue_type !== 'adjustment') {
+                continue;
+            }
+            if ($row->amount_direction === 'legacy_unknown' || $row->financial_bucket === null) {
+                $unknownAdjustments++;
+
+                continue;
+            }
+            if ($row->financial_bucket === 'earned') {
+                $delta = (string) $row->amount;
+                $earned = $row->amount_direction === 'debit'
+                    ? FinancialDecimal::subtract($earned, $delta)
+                    : FinancialDecimal::add($earned, $delta);
+            }
+        }
+
+        return ['amount' => FinancialDecimal::amount($earned, true), 'unknown_adjustments' => $unknownAdjustments];
+    }
+
+    /** @param list<int> $projectIds @return array<int,array{amount:string,unknown_adjustments:int}> */
+    private function earnedRevenueByProjects(array $projectIds, ?string $from, ?string $to): array
+    {
+        if ($projectIds === []) {
+            return [];
+        }
+
+        $records = DB::table('project_revenue_records')->whereIn('project_id', $projectIds)->where('status', 'approved')
+            ->whereIn('revenue_type', ['earned', 'adjustment'])
+            ->when($from, fn (Builder $query) => $query->where('recognized_on', '>=', $from))
+            ->when($to, fn (Builder $query) => $query->where('recognized_on', '<=', $to))
+            ->get(['project_id', 'revenue_type', 'financial_bucket', 'amount_direction', 'amount']);
+        $result = [];
+        foreach ($records->groupBy('project_id') as $projectId => $rows) {
+            $result[(int) $projectId] = $this->earnedRevenue($rows);
+        }
+
+        return $result;
+    }
+
+    /** @param list<int> $projectIds @return array<int,string> */
+    private function invoicedRevenueByProjects(array $projectIds, ?string $from, ?string $to): array
+    {
+        return $projectIds === [] ? [] : DB::table('project_invoices')->whereIn('project_id', $projectIds)
+            ->whereIn('status', ['issued', 'partially_paid', 'paid', 'overdue'])
+            ->when($from, fn (Builder $query) => $query->where('issued_on', '>=', $from))
+            ->when($to, fn (Builder $query) => $query->where('issued_on', '<=', $to))
+            ->select('project_id')->selectRaw('COALESCE(SUM(amount_before_tax + tax_amount), 0) AS total')
+            ->groupBy('project_id')->get()->mapWithKeys(fn ($row) => [(int) $row->project_id => (string) $row->total])->all();
+    }
+
+    /** @param list<int> $projectIds @return array<int,string> */
+    private function cashReceivedByProjects(array $projectIds, ?string $from, ?string $to): array
+    {
+        return $projectIds === [] ? [] : DB::table('project_invoice_payments as payments')
+            ->join('project_invoices as invoices', 'invoices.id', '=', 'payments.project_invoice_id')
+            ->whereIn('invoices.project_id', $projectIds)
+            ->when($from, fn (Builder $query) => $query->where('payments.paid_on', '>=', $from))
+            ->when($to, fn (Builder $query) => $query->where('payments.paid_on', '<=', $to))
+            ->select('invoices.project_id')
+            ->selectRaw("COALESCE(SUM(CASE WHEN payments.entry_type = 'reversal' THEN -payments.amount ELSE payments.amount END), 0) AS total")
+            ->groupBy('invoices.project_id')->get()->mapWithKeys(fn ($row) => [(int) $row->project_id => (string) $row->total])->all();
+    }
+
+    /** @param list<int> $projectIds @return array<int,array{fixed:string,vendor:string,other:string}> */
+    private function expenseTotalsByProjects(array $projectIds, ?string $from, ?string $to): array
+    {
+        $totals = [];
+        foreach ($projectIds as $projectId) {
+            $totals[$projectId] = ['fixed' => '0.00', 'vendor' => '0.00', 'other' => '0.00'];
+        }
+        if ($projectIds === []) {
+            return $totals;
+        }
+
+        $direct = DB::table('project_expenses as expenses')
+            ->join('expense_categories as categories', 'categories.id', '=', 'expenses.expense_category_id')
+            ->whereIn('expenses.project_id', $projectIds)->where('expenses.approval_status', 'approved')
+            ->when($from, fn (Builder $query) => $query->where('expenses.expense_date', '>=', $from))
+            ->when($to, fn (Builder $query) => $query->where('expenses.expense_date', '<=', $to))
+            ->select('expenses.project_id')->addSelect('categories.cost_class')
+            ->selectRaw('COALESCE(SUM(expenses.amount), 0) AS total')->groupBy('expenses.project_id', 'categories.cost_class')->get();
+        foreach ($direct as $row) {
+            $id = (int) $row->project_id;
+            $this->addExpenseClass($row->cost_class, (string) $row->total,
+                $totals[$id]['fixed'], $totals[$id]['vendor'], $totals[$id]['other']);
+        }
+
+        $allocated = DB::table('project_expense_allocations as allocations')
+            ->join('project_expenses as expenses', 'expenses.id', '=', 'allocations.project_expense_id')
+            ->join('expense_categories as categories', 'categories.id', '=', 'expenses.expense_category_id')
+            ->whereIn('allocations.project_id', $projectIds)->whereNull('expenses.project_id')->where('expenses.approval_status', 'approved')
+            ->when($from, fn (Builder $query) => $query->where('expenses.expense_date', '>=', $from))
+            ->when($to, fn (Builder $query) => $query->where('expenses.expense_date', '<=', $to))
+            ->select('allocations.project_id')->addSelect('categories.cost_class')
+            ->selectRaw('COALESCE(SUM(allocations.allocated_amount), 0) AS total')
+            ->groupBy('allocations.project_id', 'categories.cost_class')->get();
+        foreach ($allocated as $row) {
+            $id = (int) $row->project_id;
+            $this->addExpenseClass($row->cost_class, (string) $row->total,
+                $totals[$id]['fixed'], $totals[$id]['vendor'], $totals[$id]['other']);
+        }
+
+        return $totals;
+    }
+
+    /** @return array{total_project_cost: string, profit: string, profit_margin_percent: ?string, budget_utilization_percent: ?string, budget_utilization_status: string, over_budget: bool} */
+    private function financialSummary(string $earned, string $employeeCost, string $fixed, string $vendor, string $other, ?string $budget): array
+    {
+        $totalCost = '0.00';
+        foreach ([$employeeCost, $fixed, $vendor, $other] as $amount) {
+            $totalCost = FinancialDecimal::add($totalCost, $amount);
+        }
+        $profit = FinancialDecimal::subtract($earned, $totalCost);
+        $budgetStatus = $budget === null ? 'budget_not_configured'
+            : (bccomp($budget, '0', 2) === 0 ? 'not_applicable_zero_budget' : 'available');
+
+        return [
+            'total_project_cost' => $totalCost,
+            'profit' => $profit,
+            'profit_margin_percent' => FinancialDecimal::percent($profit, $earned),
+            'budget_utilization_percent' => $budgetStatus === 'available' ? FinancialDecimal::percent($totalCost, $budget) : null,
+            'budget_utilization_status' => $budgetStatus,
+            'over_budget' => $budget !== null && bccomp($totalCost, $budget, 2) > 0,
+        ];
     }
 
     public function updateBudget(User $actor, Project $project, ?string $budget, string $reason, string|null|false $expectedRevenue = false): Project
@@ -625,17 +765,25 @@ class ProjectFinanceService
         }, 3);
     }
 
+    /** @param list<int> $projectIds */
+    private function employeeCostAllocationQuery(array $projectIds, ?string $from, ?string $to): Builder
+    {
+        return DB::table('employee_project_cost_allocations as allocations')
+            ->join('tcr_entries as entries', 'entries.id', '=', 'allocations.tcr_entry_id')
+            ->join('daily_tcr_reports as reports', 'reports.id', '=', DB::raw('COALESCE(allocations.tcr_report_id, entries.daily_tcr_report_id)'))
+            ->whereIn('allocations.project_id', $projectIds)->where('reports.status', 'approved')
+            ->whereNotExists(fn (Builder $query) => $query->selectRaw('1')->from('employee_project_cost_allocations as successor')
+                ->whereColumn('successor.supersedes_allocation_id', 'allocations.id'))
+            ->whereNotExists(fn (Builder $query) => $query->selectRaw('1')->from('daily_tcr_reports as newer')
+                ->whereColumn('newer.supersedes_report_id', 'reports.id')->where('newer.status', 'approved'))
+            ->when($from, fn (Builder $query) => $query->where('reports.work_date', '>=', $from))
+            ->when($to, fn (Builder $query) => $query->where('reports.work_date', '<=', $to));
+    }
+
     /** @return array{string,int} */
     private function employeeCosts(Project $project, ?string $from, ?string $to): array
     {
-        $current = DB::table('employee_project_cost_allocations as allocations')
-            ->join('tcr_entries as entries', 'entries.id', '=', 'allocations.tcr_entry_id')
-            ->join('daily_tcr_reports as reports', 'reports.id', '=', DB::raw('COALESCE(allocations.tcr_report_id, entries.daily_tcr_report_id)'))
-            ->where('allocations.project_id', $project->getKey())->where('reports.status', 'approved')
-            ->whereNotExists(fn (Builder $query) => $query->selectRaw('1')->from('employee_project_cost_allocations as successor')->whereColumn('successor.supersedes_allocation_id', 'allocations.id'))
-            ->whereNotExists(fn (Builder $query) => $query->selectRaw('1')->from('daily_tcr_reports as newer')->whereColumn('newer.supersedes_report_id', 'reports.id')->where('newer.status', 'approved'))
-            ->when($from, fn (Builder $query) => $query->where('reports.work_date', '>=', $from))
-            ->when($to, fn (Builder $query) => $query->where('reports.work_date', '<=', $to));
+        $current = $this->employeeCostAllocationQuery([(int) $project->getKey()], $from, $to);
         $cost = FinancialDecimal::amount((string) (clone $current)->selectRaw('COALESCE(SUM(allocations.allocated_cost), 0) AS total')->value('total'), true);
 
         $unallocated = DB::table('tcr_entries as entries')
@@ -670,19 +818,62 @@ class ProjectFinanceService
         return $incomplete;
     }
 
-    private function outstandingReceivables(Project $project, ?string $from, ?string $to): string
+    /** @param list<int> $projectIds @return array<int,string> */
+    private function outstandingReceivablesByProjects(array $projectIds, ?string $from, ?string $to): array
     {
+        if ($projectIds === []) {
+            return [];
+        }
         $payments = DB::table('project_invoice_payments')->select('project_invoice_id')
             ->selectRaw("SUM(CASE WHEN entry_type = 'reversal' THEN -amount ELSE amount END) AS received")
             ->when($to, fn (Builder $query) => $query->where('paid_on', '<=', $to))->groupBy('project_invoice_id');
         $value = DB::table('project_invoices as invoices')->leftJoinSub($payments, 'payments', 'payments.project_invoice_id', '=', 'invoices.id')
-            ->where('invoices.project_id', $project->getKey())->whereNotIn('invoices.status', ['draft', 'pending_approval', 'cancelled'])
+            ->whereIn('invoices.project_id', $projectIds)->whereNotIn('invoices.status', ['draft', 'pending_approval', 'cancelled'])
             ->when($from, fn (Builder $query) => $query->where('invoices.issued_on', '>=', $from))
             ->when($to, fn (Builder $query) => $query->where('invoices.issued_on', '<=', $to))
+            ->select('invoices.project_id')
             ->selectRaw('COALESCE(SUM(CASE WHEN invoices.amount_before_tax + invoices.tax_amount - COALESCE(payments.received, 0) > 0 THEN invoices.amount_before_tax + invoices.tax_amount - COALESCE(payments.received, 0) ELSE 0 END), 0) AS total')
-            ->value('total');
+            ->groupBy('invoices.project_id')->get()->mapWithKeys(fn ($row) => [
+                (int) $row->project_id => FinancialDecimal::amount((string) $row->total, true),
+            ])->all();
+    }
 
-        return FinancialDecimal::amount((string) $value, true);
+    /** @param list<int> $projectIds @return array<int,string> */
+    private function vendorPaymentsByProjects(array $projectIds, ?string $from, ?string $to): array
+    {
+        $totals = array_fill_keys($projectIds, '0.00');
+        if ($projectIds === []) {
+            return $totals;
+        }
+
+        $direct = DB::table('project_expenses as expenses')
+            ->join('expense_categories as categories', 'categories.id', '=', 'expenses.expense_category_id')
+            ->whereIn('expenses.project_id', $projectIds)->where('expenses.approval_status', 'approved')
+            ->where('categories.cost_class', 'vendor')->where('expenses.payment_status', 'paid')
+            ->when($from, fn (Builder $query) => $query->where('expenses.paid_on', '>=', $from))
+            ->when($to, fn (Builder $query) => $query->where('expenses.paid_on', '<=', $to))
+            ->select('expenses.project_id')->selectRaw('COALESCE(SUM(expenses.amount), 0) AS total')
+            ->groupBy('expenses.project_id')->get();
+        foreach ($direct as $row) {
+            $id = (int) $row->project_id;
+            $totals[$id] = FinancialDecimal::add($totals[$id], (string) $row->total);
+        }
+
+        $allocated = DB::table('project_expense_allocations as allocations')
+            ->join('project_expenses as expenses', 'expenses.id', '=', 'allocations.project_expense_id')
+            ->join('expense_categories as categories', 'categories.id', '=', 'expenses.expense_category_id')
+            ->whereIn('allocations.project_id', $projectIds)->whereNull('expenses.project_id')
+            ->where('expenses.approval_status', 'approved')->where('categories.cost_class', 'vendor')->where('expenses.payment_status', 'paid')
+            ->when($from, fn (Builder $query) => $query->where('expenses.paid_on', '>=', $from))
+            ->when($to, fn (Builder $query) => $query->where('expenses.paid_on', '<=', $to))
+            ->select('allocations.project_id')->selectRaw('COALESCE(SUM(allocations.allocated_amount), 0) AS total')
+            ->groupBy('allocations.project_id')->get();
+        foreach ($allocated as $row) {
+            $id = (int) $row->project_id;
+            $totals[$id] = FinancialDecimal::add($totals[$id], (string) $row->total);
+        }
+
+        return $totals;
     }
 
     private function netInvoicePayments(int $invoiceId): string

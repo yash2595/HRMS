@@ -212,6 +212,10 @@ class MfaController extends Controller
                         || ! app(LoginLocationPolicy::class)->temporaryGeofenceBypassActive($completedAt)) {
                         return ['status' => 'invalidated'];
                     }
+                } elseif ($pending['mode'] === 'policy_no_location') {
+                    if ($user->employee === null || ! is_string($pending['policy_location_status'] ?? null)) {
+                        return ['status' => 'invalidated'];
+                    }
                 } else {
                     return ['status' => 'invalidated'];
                 }
@@ -276,6 +280,31 @@ class MfaController extends Controller
                     return ['status' => 'invalidated'];
                 }
 
+                if (! ($pending['initial_organization_setup'] ?? false)
+                    && in_array($pending['mode'], ['location', 'wfh_exempt', 'policy_no_location'], true)) {
+                    if ($user->employee === null) {
+                        return ['status' => 'invalidated'];
+                    }
+                    $policyLocationStatus = match ($pending['mode']) {
+                        'location' => app(OfficeGeofenceService::class)->classify(
+                            $user->employee,
+                            $request->session()->get('auth.login_location_payload', []),
+                            $verifiedAt,
+                        )['location_status'],
+                        'wfh_exempt' => 'UNVERIFIABLE',
+                        default => (string) $pending['policy_location_status'],
+                    };
+                    $policyInput = app(\App\Services\Attendance\AttendancePolicyContextResolver::class)
+                        ->forLogin($user->employee, $verifiedAt, $policyLocationStatus);
+                    $decision = app(\App\Services\Attendance\AttendancePolicyDecisionService::class)
+                        ->evaluateAndRecord($policyInput, (int) $user->employee->getKey(), 'login');
+                    if (! $decision['allowed']) {
+                        app(AuthenticationSecurityAudit::class)->record($user, 'auth.attendance_policy_denied', (string) $decision['count_reason']);
+
+                        return ['status' => 'policy_denied', 'reason' => $decision['count_reason']];
+                    }
+                }
+
                 $request->session()->forget('auth.mfa.pending');
                 $request->session()->regenerate(true);
                 $request->session()->regenerateToken();
@@ -324,6 +353,18 @@ class MfaController extends Controller
             $this->clearChallenge($request);
 
             return $this->privateJson(['code' => 'location_revalidation_required', 'message' => 'Location authorization expired. Submit a fresh location and sign in again.'], 428);
+        }
+
+        if ($result['status'] === 'policy_denied') {
+            $reason = (string) ($result['reason'] ?? 'ATTENDANCE_POLICY_DENIED');
+            $this->recordChallengeInvalidation($pending, $reason);
+            $this->clearChallenge($request);
+
+            return $this->privateJson([
+                'code' => 'attendance_policy_denied',
+                'reason' => $reason,
+                'message' => 'Your shift or approval changed during sign-in. Check the attendance guidance and try again.',
+            ], 422);
         }
 
         if ($result['status'] === 'expired') {
@@ -422,7 +463,10 @@ class MfaController extends Controller
 
     private function clearChallenge(Request $request): void
     {
-        $request->session()->forget(['auth.mfa.pending', 'auth.login_mode_pending', 'auth.login_location_captured_at', 'login.id', 'login.remember']);
+        $request->session()->forget([
+            'auth.mfa.pending', 'auth.login_mode_pending', 'auth.login_location_captured_at',
+            'auth.login_policy_location_status', 'login.id', 'login.remember',
+        ]);
     }
 
     private function recordChallengeInvalidation(array $pending, string $reason): void

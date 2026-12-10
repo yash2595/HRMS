@@ -7,6 +7,7 @@ use App\Models\AttendanceSession;
 use App\Models\BiometricAttendancePunch;
 use App\Models\BiometricDevice;
 use App\Models\Employee;
+use App\Models\User;
 use App\Services\Attendance\AttendanceScheduleContextResolver;
 use App\Services\Employees\EmployeeOfficeAssignmentResolver;
 use Carbon\CarbonImmutable;
@@ -15,6 +16,11 @@ use Throwable;
 
 class BiometricAttendanceSessionSyncService
 {
+    /** @var array<string, array{employee: Employee, work_date: string}> */
+    private array $pendingReconciliationRefreshes = [];
+
+    private bool $reconciliationRefreshScheduled = false;
+
     public function __construct(
         private readonly AttendanceScheduleContextResolver $scheduleContext,
         private readonly EmployeeOfficeAssignmentResolver $officeAssignments,
@@ -53,6 +59,8 @@ class BiometricAttendanceSessionSyncService
                 'work_timezone' => $timezone,
             ]);
         }
+
+        $this->scheduleReconciliationRefresh($employee, $workDate);
 
         if (in_array($day->status, ['finalized', 'void'], true)) {
             return;
@@ -121,5 +129,41 @@ class BiometricAttendanceSessionSyncService
             'work_mode' => 'office',
             'office_id' => $device->office_id ?? $day->office_id,
         ]);
+    }
+
+    public function refreshAfterSourceChange(Employee $employee, CarbonImmutable $occurredAtUtc): void
+    {
+        try {
+            $workDate = (string) $this->scheduleContext->forInstant($employee, $occurredAtUtc)['work_date'];
+        } catch (Throwable) {
+            $timezone = (string) config('app.business_timezone', 'Asia/Kolkata');
+            $workDate = $occurredAtUtc->setTimezone($timezone)->toDateString();
+        }
+
+        $this->scheduleReconciliationRefresh($employee, $workDate);
+    }
+
+    private function scheduleReconciliationRefresh(Employee $employee, string $workDate): void
+    {
+        $key = $employee->getKey().'|'.$workDate;
+        $this->pendingReconciliationRefreshes[$key] = ['employee' => $employee, 'work_date' => $workDate];
+        if ($this->reconciliationRefreshScheduled) {
+            return;
+        }
+
+        $this->reconciliationRefreshScheduled = true;
+        DB::afterCommit(function (): void {
+            $refreshes = $this->pendingReconciliationRefreshes;
+            $this->pendingReconciliationRefreshes = [];
+            $this->reconciliationRefreshScheduled = false;
+            foreach ($refreshes as $refresh) {
+                $employee = $refresh['employee'];
+                $user = User::query()->find($employee->user_id);
+                if ($user?->canCompleteAuthentication()) {
+                    app(\App\Services\Attendance\AttendanceReconciliationService::class)->refreshFromSource(
+                        $user, (int) $employee->getKey(), $refresh['work_date']);
+                }
+            }
+        });
     }
 }
