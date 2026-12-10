@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { app, BrowserWindow, ipcMain, Menu, nativeImage, powerMonitor, safeStorage, session, shell, Tray } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, nativeImage, net, powerMonitor, safeStorage, session, shell, Tray } = require('electron');
 const { autoUpdater } = require('electron-updater');
 const { ActivityEngine } = require('./activity-engine.cjs');
 const { ActivityStore } = require('./activity-store.cjs');
@@ -138,7 +138,12 @@ function api() {
       baseUrl = packagedMetadata?.eevApiBaseUrl;
       allowLoopbackHttp = packagedMetadata?.eevBuildMode === 'review';
     }
-    apiClient = new DesktopApiClient(baseUrl, { allowLoopbackHttp });
+    // Use Chromium's network stack so desktop API requests honor Windows
+    // system proxy/PAC settings just like the signed-in portal browser.
+    apiClient = new DesktopApiClient(baseUrl, {
+      allowLoopbackHttp,
+      fetchImpl: (input, init) => net.fetch(input, init),
+    });
   }
   return apiClient;
 }

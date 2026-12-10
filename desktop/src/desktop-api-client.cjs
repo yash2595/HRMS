@@ -62,6 +62,7 @@ class DesktopApiClient {
     const response = await this.fetch(`${this.origin}${path}`, {
       method,
       redirect: 'error',
+      credentials: 'omit',
       signal: AbortSignal.timeout(Math.max(1000, Math.min(75000, Number(timeoutMs) || 15000))),
       headers: {
         Accept: 'application/json',

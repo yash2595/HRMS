@@ -77,6 +77,7 @@ test('API requests require HTTPS and refuse redirects while keeping bearer token
   await client.heartbeat('not-renderer-visible', 'unknown', '2026-12-02T09:00:00.000Z', 17);
   assert.equal(request.url, 'https://hrms.example.test/api/v1/desktop/heartbeat');
   assert.equal(request.options.redirect, 'error');
+  assert.equal(request.options.credentials, 'omit');
   assert.equal(request.options.headers.Authorization, 'Bearer not-renderer-visible');
   assert.equal(request.options.body.includes('not-renderer-visible'), false);
   assert.deepEqual(JSON.parse(request.options.body), {
