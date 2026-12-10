@@ -23,9 +23,11 @@ use Carbon\CarbonImmutable;
 use Database\Seeders\DatabaseSeeder;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
+use Illuminate\Cookie\CookieValuePrefix;
 use Laravel\Fortify\Contracts\TwoFactorAuthenticationProvider;
 use Laravel\Fortify\Fortify;
 use Laravel\Fortify\RecoveryCode;
@@ -760,10 +762,25 @@ class EmployeeWfhFoundationTest extends TestCase
         config(['session.driver' => 'database', 'session.connection' => 'wfh_test', 'session.table' => 'sessions']);
         $this->app['session']->forgetDrivers();
 
-        $this->postJson('/login', ['email' => $employeeUser->email, 'password' => self::TEST_LOGIN_PASSWORD])->assertOk();
+        $login = $this->postJson('/login', ['email' => $employeeUser->email, 'password' => self::TEST_LOGIN_PASSWORD]);
+        $this->assertSame(200, $login->status(), $login->getContent());
+        $sessionCookie = $login->getCookie(config('session.cookie'), decrypt: false);
+        $this->assertNotNull($sessionCookie, 'Successful login must return a session cookie.');
+        $sessionId = CookieValuePrefix::validate(
+            config('session.cookie'),
+            Crypt::decryptString($sessionCookie->getValue()),
+            $this->app['encrypter']->getAllKeys(),
+        );
+        $this->assertNotNull($sessionId, 'The successful login cookie must pass integrity validation.');
+        $this->withCookie(config('session.cookie'), $sessionId)->withCredentials();
+        $this->assertSame(
+            hash('sha256', $sessionId),
+            $this->connection->table('system_access_sessions')->where('employee_id', $employee->id)->value('session_fingerprint'),
+        );
         $this->assertSame($employeeUser->id, session('auth.wfh_exempt'));
         $this->assertNotEmpty($this->connection->selectOne("SHOW SESSION STATUS LIKE 'Ssl_cipher'")->Value ?? null);
-        $this->getJson('/api/v1/me')->assertOk();
+        $me = $this->getJson('/api/v1/me', ['Origin' => 'http://localhost']);
+        $this->assertSame(200, $me->status(), $me->getContent());
 
         $request->forceFill([
             'status' => 'revoked',
@@ -771,7 +788,7 @@ class EmployeeWfhFoundationTest extends TestCase
             'revoked_at_utc' => CarbonImmutable::now('UTC'),
             'revocation_reason' => 'Revocation verification',
         ])->save();
-        $this->getJson('/api/v1/me')->assertUnauthorized();
+        $this->getJson('/api/v1/me', ['Origin' => 'http://localhost'])->assertUnauthorized();
         $this->assertSame(1, $this->connection->table('audit_logs')->where('action', 'auth.wfh_exemption_invalidated')->where('actor_user_id', $employeeUser->id)->count());
     }
 
@@ -1004,6 +1021,8 @@ class EmployeeWfhFoundationTest extends TestCase
 
     public function test_mysql_pending_rejected_cancelled_revoked_expired_and_future_wfh_do_not_exempt_login(): void
     {
+        CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-07 10:00:00', 'Asia/Kolkata'));
+        try {
         [$managerUser] = $this->createEmployee('Manager');
         $now = CarbonImmutable::now('UTC');
         $cases = [
@@ -1017,6 +1036,7 @@ class EmployeeWfhFoundationTest extends TestCase
 
         foreach ($cases as [$status, $starts, $ends]) {
             [$user, $employee] = $this->createEmployee('Employee');
+            $this->assignDaySchedule($employee, $managerUser);
             $attributes = [
                 'employee_id' => $employee->id,
                 'requested_by_user_id' => $user->id,
@@ -1047,6 +1067,9 @@ class EmployeeWfhFoundationTest extends TestCase
             $this->postJson('/login', ['email' => $user->email, 'password' => self::TEST_LOGIN_PASSWORD])
                 ->assertStatus(428)->assertJsonPath('code', 'location_required');
             $this->assertGuest('web');
+        }
+        } finally {
+            CarbonImmutable::setTestNow();
         }
     }
 

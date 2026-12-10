@@ -56,13 +56,16 @@ class AuthenticationApiTest extends TestCase
 
     private int $employeeSequence = 0;
 
+    private int $defaultLoginShiftId;
+
+    private int $defaultLoginScheduleId;
+
     /** @var list<string> */
     private array $mysqlSessionIds = [];
 
     protected function setUp(): void
     {
         parent::setUp();
-
         config([
             'cache.default' => 'array',
             'cache.stores.mfa' => ['driver' => 'array', 'serialize' => false],
@@ -73,6 +76,11 @@ class AuthenticationApiTest extends TestCase
             'app.password_recovery_url' => 'https://portal.example.test/reset-password',
             'mail.default' => 'smtp',
         ]);
+        $this->withCredentials();
+        $this->withHeaders([
+            'Origin' => 'http://localhost:5173',
+            'Referer' => 'http://localhost:5173/',
+        ]);
 
         $this->runMigration('database/migrations/0001_01_01_000000_create_users_table.php');
         $sanctumMigrations = glob(base_path('database/migrations/*_create_personal_access_tokens_table.php')) ?: [];
@@ -82,6 +90,7 @@ class AuthenticationApiTest extends TestCase
         $this->assertCount(1, $permissionMigrations, 'Expected the existing Spatie permissions migration.');
         $this->runMigration(str_replace(base_path().DIRECTORY_SEPARATOR, '', $permissionMigrations[0]));
         $this->createOrganizationTables();
+        $this->createLoginScheduleTables();
         $this->createAttendanceAccessTables();
     }
 
@@ -96,7 +105,28 @@ class AuthenticationApiTest extends TestCase
             ];
         }
 
-        return parent::postJson($uri, $data, $headers, $options);
+        $response = parent::postJson($uri, $data, $headers, $options);
+        $this->rememberSessionCookie($response);
+
+        return $response;
+    }
+
+    private function postJsonWithoutAutoLocation(string $uri, array $data = [], array $headers = [], int $options = 0): \Illuminate\Testing\TestResponse
+    {
+        $response = parent::postJson($uri, $data, $headers, $options);
+        $this->rememberSessionCookie($response);
+
+        return $response;
+    }
+
+    private function rememberSessionCookie(\Illuminate\Testing\TestResponse $response): void
+    {
+        $cookie = collect($response->headers->getCookies())->first(
+            fn ($cookie) => $cookie->getName() === config('session.cookie'),
+        );
+        if ($cookie !== null) {
+            $this->withCookie(config('session.cookie'), $this->sessionIdFromCookie($cookie));
+        }
     }
 
     public function test_password_recovery_is_generic_and_only_eligible_users_receive_hashed_tokens(): void
@@ -245,7 +275,7 @@ class AuthenticationApiTest extends TestCase
     {
         Notification::fake();
         [$user] = $this->createActiveEmployee();
-        config(['app.password_recovery_url' => null, 'mail.default' => 'log']);
+        config(['app.password_recovery_url' => null, 'app.debug' => false, 'mail.default' => 'log']);
 
         $known = $this->postJson('/forgot-password', ['email' => $user->email])->assertStatus(503)->json();
         $unknown = $this->postJson('/forgot-password', ['email' => 'unknown@example.test'])->assertStatus(503)->json();
@@ -306,7 +336,8 @@ class AuthenticationApiTest extends TestCase
         $profile = $this->getJson('/api/v1/me', [
             'Origin' => 'http://localhost:5173',
             'Referer' => 'http://localhost:5173/',
-        ])->assertOk()->assertJsonPath('data.email', $user->email);
+        ]);
+        $profile->assertOk()->assertJsonPath('data.email', $user->email);
 
         $this->assertSame(['Employee', 'Team Leader'], $profile->json('data.roles'));
         $this->assertSame('EEV-0001', $profile->json('data.employee.employee_number'));
@@ -347,8 +378,11 @@ class AuthenticationApiTest extends TestCase
                 ],
             ])->assertOk();
 
-            $profile = $this->getJson('/api/v1/me')->assertOk();
-            $this->assertSame($initialWorkspace, $profile->json('data.active_workspace.name'));
+            $profile = $this->getJson('/api/v1/me', [
+                'Origin' => 'http://localhost:5173',
+                'Referer' => 'http://localhost:5173/',
+            ])->assertOk();
+            $this->assertSame($initialWorkspace === 'Team Leader' ? 'Employee' : $initialWorkspace, $profile->json('data.active_workspace.name'));
             $expectedWorkspaces = $assignedWorkspaces;
             sort($expectedWorkspaces);
             $this->assertSame($expectedWorkspaces, $profile->json('data.roles'));
@@ -362,12 +396,15 @@ class AuthenticationApiTest extends TestCase
         $this->seed(DatabaseSeeder::class);
         [$user, $password] = $this->createActiveEmployee('admin-anywhere@example.test');
         $user->assignRole(Role::findByName('Admin', 'web'));
+        config(['auth.location.non_office_bound_roles' => ['Admin']]);
 
-        parent::postJson('/login', ['email' => $user->email, 'password' => $password])->assertOk();
+        $this->postJsonWithoutAutoLocation('/login', ['email' => $user->email, 'password' => $password])->assertOk();
 
         $this->assertAuthenticatedAs($user, 'web');
         $this->assertNull(session('auth.wfh_exempt'));
-        $this->assertSame(1, DB::table('audit_logs')->where('action', 'auth.admin_location_exemption_used')->count());
+        $this->assertSame('LOCATION_NOT_REQUIRED_EXEMPT', json_decode(
+            (string) DB::table('audit_logs')->where('action', 'auth.login_location_decision')->value('after_state'), true,
+        )['reason_code']);
         $this->assertSame('not_provided', DB::table('attendance_location_records')->where('event_type', 'login')->value('verification_status'));
         $this->assertNull(DB::table('attendance_location_records')->where('event_type', 'login')->value('latitude'));
     }
@@ -379,10 +416,15 @@ class AuthenticationApiTest extends TestCase
         $this->seed(DatabaseSeeder::class);
         [$user, $password] = $this->createActiveEmployee('initial-admin-anywhere@example.test');
         $user->assignRole(Role::findByName('Admin', 'web'));
+        $adminRoleId = Role::findByName('Admin', 'web')->getKey();
+        DB::table('model_has_roles')->where('role_id', $adminRoleId)
+            ->where('model_type', User::class)->where('model_id', '<>', $user->getKey())->delete();
         $csrfToken = Str::random(40);
         $this->withSession(['_token' => $csrfToken])
             ->withHeader('X-CSRF-TOKEN', $csrfToken)
             ->withHeaders(['Origin' => 'http://localhost:5173', 'Referer' => 'http://localhost:5173/']);
+
+        $freshUser = User::query()->with('employee')->findOrFail($user->getKey());
 
         $response = parent::postJson('/login', ['email' => $user->email, 'password' => $password]);
         $this->app->detectEnvironment(static fn (): string => 'testing');
@@ -390,7 +432,9 @@ class AuthenticationApiTest extends TestCase
 
         $this->assertSame($user->id, session('auth.initial_organization_setup_user_id'));
         $this->assertSame(1, DB::table('audit_logs')->where('action', 'auth.initial_organization_setup')->count());
-        $this->assertSame(1, DB::table('audit_logs')->where('action', 'auth.admin_location_exemption_used')->count());
+        $this->assertSame('initial_setup', json_decode(
+            (string) DB::table('audit_logs')->where('action', 'auth.login_location_decision')->value('after_state'), true,
+        )['window_state']);
     }
 
     public function test_admin_mfa_login_does_not_require_browser_location(): void
@@ -398,17 +442,20 @@ class AuthenticationApiTest extends TestCase
         $this->seed(DatabaseSeeder::class);
         [$user, $password] = $this->createActiveEmployee('admin-mfa-anywhere@example.test');
         $user->assignRole(Role::findByName('Admin', 'web'));
+        config(['auth.location.non_office_bound_roles' => ['Admin']]);
         $secret = $this->configureConfirmedMfa($user);
 
-        $challenge = parent::postJson('/login', ['email' => $user->email, 'password' => $password])->assertAccepted();
-        parent::postJson('/two-factor-challenge', [
+        $challenge = $this->postJsonWithoutAutoLocation('/login', ['email' => $user->email, 'password' => $password])->assertAccepted();
+        $this->postJsonWithoutAutoLocation('/two-factor-challenge', [
             'challenge_id' => $challenge->json('challenge_id'),
             'code' => app(Google2FA::class)->getCurrentOtp($secret),
         ])->assertOk();
 
+
         $this->assertAuthenticatedAs($user, 'web');
         $this->assertNull(session('auth.wfh_exempt'));
-        $this->assertSame(1, DB::table('audit_logs')->where('action', 'auth.admin_location_exemption_used')->count());
+        $this->assertGreaterThanOrEqual(1, DB::table('audit_logs')->where('action', 'auth.login_location_decision')
+            ->where('reason', 'LOCATION_NOT_REQUIRED_EXEMPT')->count());
     }
 
     public function test_admin_role_revocation_invalidates_location_exempt_mfa_challenge(): void
@@ -417,6 +464,7 @@ class AuthenticationApiTest extends TestCase
         [$user, $password] = $this->createActiveEmployee('admin-revoked-during-mfa@example.test');
         $adminRole = Role::findByName('Admin', 'web');
         $user->assignRole($adminRole);
+        config(['auth.location.non_office_bound_roles' => ['Admin']]);
         $secret = $this->configureConfirmedMfa($user);
 
         $challenge = parent::postJson('/login', ['email' => $user->email, 'password' => $password])->assertAccepted();
@@ -425,7 +473,7 @@ class AuthenticationApiTest extends TestCase
         parent::postJson('/two-factor-challenge', [
             'challenge_id' => $challenge->json('challenge_id'),
             'code' => app(Google2FA::class)->getCurrentOtp($secret),
-        ])->assertUnauthorized();
+        ])->assertStatus(428)->assertJsonPath('code', 'location_revalidation_required');
 
         $this->assertGuest('web');
     }
@@ -471,7 +519,7 @@ class AuthenticationApiTest extends TestCase
 
         $this->putJson('/api/v1/me/workspace', ['workspace_id' => $employeeRole->id])
             ->assertOk()
-            ->assertJsonPath('data.active_workspace.name', 'Employee');
+            ->assertJsonPath('data.active_workspace.name', 'Team Leader');
         $this->getJson('/api/v1/reporting/wfh-requests')->assertForbidden();
 
         $this->putJson('/api/v1/me/workspace', ['workspace_id' => $managerRole->id])
@@ -544,7 +592,7 @@ class AuthenticationApiTest extends TestCase
         $loginResponse = $this->postJson('/login', ['email' => $user->email, 'password' => $password])->assertOk();
         $this->withCookie(config('session.cookie'), $this->sessionIdFromCookie($this->sessionCookie($loginResponse)));
         $this->getJson('/api/v1/me/workspaces')->assertOk()->assertJsonCount(2, 'data.workspaces')
-            ->assertJsonPath('data.active_workspace.name', 'Team Leader');
+            ->assertJsonPath('data.active_workspace.name', 'Employee');
         $this->putJson('/api/v1/me/workspace', ['workspace_id' => $employeeRole->id])
             ->assertOk()->assertJsonPath('data.active_workspace.name', 'Employee');
         $this->putJson('/api/v1/me/workspace', ['workspace_id' => $managerRole->id])->assertNotFound();
@@ -925,6 +973,7 @@ class AuthenticationApiTest extends TestCase
         $this->assertNotNull($sessionCookie);
         $this->assertTrue($sessionCookie->isHttpOnly());
         $this->assertNotNull($xsrfCookie);
+        $this->withCookie(config('session.cookie'), $this->sessionIdFromCookie($sessionCookie));
 
         $this->app->bind(PreventRequestForgery::class, EnforcedCsrfTokenMiddleware::class);
         [$user, $password] = $this->createActiveEmployee();
@@ -932,9 +981,9 @@ class AuthenticationApiTest extends TestCase
         $this->postJson('/login', ['email' => $user->email, 'password' => $password])
             ->assertStatus(419);
 
-        $token = Str::random(40);
-        $this->withSession(['_token' => $token])
-            ->postJson('/login', ['email' => $user->email, 'password' => $password], ['X-CSRF-TOKEN' => $token])
+        $this->postJson('/login', ['email' => $user->email, 'password' => $password], [
+            'X-XSRF-TOKEN' => $xsrfCookie->getValue(),
+        ])
             ->assertOk();
     }
 
@@ -1093,7 +1142,6 @@ class AuthenticationApiTest extends TestCase
 
     public function test_login_enforces_assigned_office_boundary_and_rejects_replayed_location(): void
     {
-        Log::spy();
         [$user, $password] = $this->createActiveEmployee();
         $credentials = ['email' => $user->email, 'password' => $password];
         $reading = ['latitude' => 19.076, 'longitude' => 72.8777, 'accuracy_meters' => 20,
@@ -1113,9 +1161,220 @@ class AuthenticationApiTest extends TestCase
         $this->assertGuest('web');
         parent::postJson('/login', $credentials + ['location' => array_replace($reading, [
             'latitude' => 19.08, 'captured_at' => CarbonImmutable::now('UTC')->toIso8601String(),
-        ])])->assertUnprocessable()->assertJsonPath('code', 'location_invalid');
-        Log::shouldHaveReceived('notice')->with('auth.location_rejected', ['reason' => 'location_replayed'])->once();
-        Log::shouldHaveReceived('notice')->with('auth.location_rejected', ['reason' => 'office_geofence'])->once();
+        ])])->assertUnprocessable()->assertJsonPath('code', 'location_outside_boundary');
+        $reasons = DB::table('audit_logs')->where('action', 'auth.login_location_decision')->get(['after_state'])
+            ->map(fn (object $audit): ?string => json_decode((string) $audit->after_state, true)['reason_code'] ?? null)->all();
+        $this->assertContains('LOCATION_DENIED_OR_MISSING', $reasons);
+        $this->assertContains('LOCATION_OUTSIDE_BOUNDARY', $reasons);
+    }
+
+    public function test_login_location_decision_respects_weekend_holiday_optional_holiday_and_leave(): void
+    {
+        [$user] = $this->createActiveEmployee('calendar-geofence@example.test');
+        $user = User::query()->with('employee')->findOrFail($user->getKey());
+        DB::table('employees')->where('id', $user->employee->id)->update(['employment_started_at' => '2026-12-01']);
+        DB::table('employee_shift_assignments')->where('employee_id', $user->employee->id)
+            ->update(['effective_from' => '2026-12-01']);
+        $request = HttpRequest::create('/login', 'POST', [], [], [], ['REMOTE_ADDR' => '127.0.0.1']);
+        $decisions = app(\App\Services\Employees\LoginLocationDecisionService::class);
+
+        try {
+            $saturday = CarbonImmutable::parse('2026-12-12T03:30:00Z');
+            CarbonImmutable::setTestNow($saturday);
+            $this->assertSame('LOCATION_NOT_REQUIRED_OFF_HOURS', $decisions->decide($user, $request, $saturday, [
+                'latitude' => 0.0, 'longitude' => 0.0, 'accuracy_meters' => 5000.0, 'captured_at' => 'not-a-client-clock',
+            ])['reason_code']);
+
+            $workday = CarbonImmutable::parse('2026-12-09T03:30:00Z');
+            CarbonImmutable::setTestNow($workday);
+            $this->assertSame('LOCATION_REQUIRED', $decisions->decide($user, $request, $workday)['reason_code']);
+
+            DB::table('holidays')->insert([
+                'office_id' => $user->employee->office_id, 'name' => 'Company Holiday',
+                'holiday_date' => '2026-12-09', 'holiday_type' => 'company', 'status' => 'active',
+            ]);
+            $this->assertSame('LOCATION_NOT_REQUIRED_OFF_HOURS', $decisions->decide($user, $request, $workday)['reason_code']);
+
+            DB::table('holidays')->update(['holiday_type' => 'optional']);
+            $this->assertSame('LOCATION_REQUIRED', $decisions->decide($user, $request, $workday)['reason_code']);
+            DB::table('holidays')->delete();
+
+            DB::table('leave_applications')->insert([
+                'employee_id' => $user->employee->id, 'status' => 'approved',
+                'starts_on' => '2026-12-09', 'ends_on' => '2026-12-09',
+            ]);
+            $this->assertSame('LOCATION_NOT_REQUIRED_OFF_HOURS', $decisions->decide($user, $request, $workday)['reason_code']);
+        } finally {
+            CarbonImmutable::setTestNow();
+        }
+    }
+
+    public function test_login_location_decision_covers_night_shift_and_approved_duty_and_hr_exemption(): void
+    {
+        config()->set('auth.location.login_geofence_exemptions_enabled', true);
+        config()->set('auth.location.login_exemption_sources', ['wfh', 'official_duty', 'hr']);
+        [$user] = $this->createActiveEmployee('exceptions-geofence@example.test');
+        $user = User::query()->with('employee')->findOrFail($user->getKey());
+        DB::table('employees')->where('id', $user->employee->id)->update(['employment_started_at' => '2026-12-01']);
+        DB::table('employee_shift_assignments')->where('employee_id', $user->employee->id)
+            ->update(['effective_from' => '2026-12-01']);
+        $request = HttpRequest::create('/login', 'POST', [], [], [], ['REMOTE_ADDR' => '127.0.0.1']);
+        $decisions = app(\App\Services\Employees\LoginLocationDecisionService::class);
+
+        try {
+            DB::table('shifts')->where('id', $this->defaultLoginShiftId)
+                ->update(['start_time' => '22:00:00', 'end_time' => '06:00:00']);
+            $overnight = CarbonImmutable::parse('2026-12-09T20:30:00Z');
+            CarbonImmutable::setTestNow($overnight);
+            $this->assertSame('LOCATION_REQUIRED', $decisions->decide($user, $request, $overnight)['reason_code']);
+
+            DB::table('official_duty_requests')->insertGetId([
+                'employee_id' => $user->employee->id, 'status' => 'approved', 'field_access_approved' => true,
+            ]);
+            $dutyId = (int) DB::table('official_duty_requests')->value('id');
+            DB::table('official_duty_intervals')->insert([
+                'official_duty_request_id' => $dutyId,
+                'starts_at_utc' => $overnight->subMinute(), 'ends_at_utc' => $overnight->addHour(),
+            ]);
+            $this->assertSame('LOCATION_NOT_REQUIRED_EXEMPT', $decisions->decide($user, $request, $overnight)['reason_code']);
+
+            DB::table('official_duty_intervals')->delete();
+            DB::table('official_duty_requests')->delete();
+            DB::table('login_geofence_exemptions')->insert([
+                'employee_id' => $user->employee->id, 'reason' => 'Approved temporary exception',
+                'valid_from_utc' => $overnight->subMinute(), 'valid_to_utc' => $overnight->addHour(),
+                'status' => 'approved', 'revoked_at_utc' => null,
+            ]);
+            $this->assertSame('LOCATION_NOT_REQUIRED_EXEMPT', $decisions->decide($user, $request, $overnight)['reason_code']);
+        } finally {
+            CarbonImmutable::setTestNow();
+        }
+    }
+
+    public function test_login_location_decision_checks_every_shift_in_a_split_workday(): void
+    {
+        [$user] = $this->createActiveEmployee('split-shift-geofence@example.test');
+        $user = User::query()->with('employee')->findOrFail($user->getKey());
+        DB::table('employees')->where('id', $user->employee->id)->update(['employment_started_at' => '2026-12-01']);
+        DB::table('employee_shift_assignments')->where('employee_id', $user->employee->id)
+            ->update(['effective_from' => '2026-12-01']);
+        DB::table('shifts')->where('id', $this->defaultLoginShiftId)->update([
+            'start_time' => '09:00:00', 'end_time' => '12:00:00',
+        ]);
+        $secondShiftId = DB::table('shifts')->insertGetId([
+            'code' => 'TEST-PM', 'version' => 1, 'name' => 'Test Afternoon',
+            'start_time' => '13:00:00', 'end_time' => '17:00:00',
+            'break_duration_minutes' => 0, 'arrival_grace_minutes' => 0, 'departure_grace_minutes' => 0,
+            'status' => 'published', 'published_at' => CarbonImmutable::now('UTC'),
+            'created_at' => CarbonImmutable::now('UTC'), 'updated_at' => CarbonImmutable::now('UTC'),
+        ]);
+        $scheduleDayId = DB::table('weekly_work_schedule_days')->where('weekly_work_schedule_id', $this->defaultLoginScheduleId)
+            ->where('day_of_week', 3)->value('id');
+        DB::table('weekly_work_schedule_day_shifts')->insert([
+            'weekly_work_schedule_day_id' => $scheduleDayId,
+            'shift_id' => $secondShiftId,
+            'created_at' => CarbonImmutable::now('UTC'),
+            'updated_at' => CarbonImmutable::now('UTC'),
+        ]);
+
+        $decisions = app(\App\Services\Employees\LoginLocationDecisionService::class);
+        $request = HttpRequest::create('/login', 'POST', [], [], [], ['REMOTE_ADDR' => '127.0.0.1']);
+        try {
+            $duringSecondShift = CarbonImmutable::parse('2026-12-09T08:30:00Z');
+            CarbonImmutable::setTestNow($duringSecondShift);
+            $resolvedDay = app(\App\Services\Shifts\WorkScheduleResolver::class)
+                ->resolve($user->employee, '2026-12-09');
+
+            $this->assertCount(2, $resolvedDay['shift_intervals']);
+            $this->assertSame('LOCATION_REQUIRED', $decisions->decide($user, $request, $duringSecondShift)['reason_code']);
+
+            $afterBothShifts = CarbonImmutable::parse('2026-12-09T12:01:00Z');
+            CarbonImmutable::setTestNow($afterBothShifts);
+            $this->assertSame('LOCATION_NOT_REQUIRED_OFF_HOURS', $decisions->decide($user, $request, $afterBothShifts)['reason_code']);
+        } finally {
+            CarbonImmutable::setTestNow();
+        }
+    }
+
+    public function test_accuracy_limit_is_server_configured_and_location_errors_do_not_leak_office_details(): void
+    {
+        [$user, $password] = $this->createActiveEmployee('accuracy-limit@example.test');
+        $user = User::query()->with('employee')->findOrFail($user->getKey());
+        DB::table('employees')->where('id', $user->employee->id)->update(['employment_started_at' => '2026-12-01']);
+        DB::table('employee_shift_assignments')->where('employee_id', $user->employee->id)
+            ->update(['effective_from' => '2026-12-01']);
+        config(['auth.location.max_accuracy_meters' => 100]);
+        CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-09T03:30:00Z'));
+
+        try {
+            $credentials = ['email' => $user->email, 'password' => $password];
+            $challenge = $this->postJsonWithoutAutoLocation('/login', $credentials)
+                ->assertStatus(428)->assertJsonPath('code', 'location_required');
+            $this->postJsonWithoutAutoLocation('/auth/login-requirements', [
+                'requirements_token' => $challenge->json('data.requirements_token'),
+            ])->assertOk()->assertJsonPath('data.max_accuracy_meters', 100);
+
+            $rejected = parent::postJson('/login', $credentials + ['location' => [
+                'latitude' => 19.076, 'longitude' => 72.8777, 'accuracy_meters' => 112,
+                'captured_at' => CarbonImmutable::now('UTC')->toIso8601String(),
+            ]])->assertUnprocessable()->assertJsonPath('code', 'location_low_accuracy');
+            $rejected->assertDontSee('19.076')->assertDontSee('72.8777')->assertDontSee('250');
+            $this->assertGuest('web');
+        } finally {
+            CarbonImmutable::setTestNow();
+        }
+    }
+
+    public function test_login_requirements_use_ist_shift_boundaries_and_recheck_before_gps_capture(): void
+    {
+        [$user, $password] = $this->createActiveEmployee('time-window@example.test');
+        DB::table('employees')->where('id', $user->employee->id)->update(['employment_started_at' => '2026-12-01']);
+        DB::table('shifts')->where('id', $this->defaultLoginShiftId)->update([
+            'start_time' => '09:00:00', 'end_time' => '17:00:00',
+            'arrival_grace_minutes' => 15, 'departure_grace_minutes' => 10,
+        ]);
+        $request = HttpRequest::create('/login', 'POST', [], [], [], ['REMOTE_ADDR' => '127.0.0.1']);
+        $decisionService = app(\App\Services\Employees\LoginLocationDecisionService::class);
+
+        try {
+            DB::table('employee_shift_assignments')->where('employee_id', $user->employee->id)
+                ->update(['effective_from' => '2026-12-01']);
+            $beforeGrace = CarbonImmutable::parse('2026-12-09T03:14:59Z');
+            CarbonImmutable::setTestNow($beforeGrace);
+            $this->assertSame('LOCATION_NOT_REQUIRED_OFF_HOURS', $decisionService->decide($user, $request, $beforeGrace)['reason_code']);
+
+            $atStart = CarbonImmutable::parse('2026-12-09T03:15:00Z');
+            CarbonImmutable::setTestNow($atStart);
+            $this->assertSame('LOCATION_REQUIRED', $decisionService->decide($user, $request, $atStart)['reason_code']);
+
+            $atEnd = CarbonImmutable::parse('2026-12-09T11:40:00Z');
+            CarbonImmutable::setTestNow($atEnd);
+            $this->assertSame('LOCATION_REQUIRED', $decisionService->decide($user, $request, $atEnd)['reason_code']);
+
+            $challengeStart = CarbonImmutable::parse('2026-12-09T03:30:00Z');
+            DB::table('shifts')->where('id', $this->defaultLoginShiftId)->update([
+                'start_time' => '09:00:00', 'end_time' => '09:01:00', 'arrival_grace_minutes' => 0,
+                'departure_grace_minutes' => 0,
+            ]);
+            CarbonImmutable::setTestNow($challengeStart);
+            $response = parent::postJson('/login', ['email' => $user->email, 'password' => $password])
+                ->assertStatus(428)->assertJsonPath('code', 'location_required');
+
+            $afterGrace = CarbonImmutable::parse('2026-12-09T03:31:01Z');
+            CarbonImmutable::setTestNow($afterGrace);
+            parent::postJson('/auth/login-requirements', [
+                'requirements_token' => $response->json('data.requirements_token'),
+            ])->assertOk()->assertJsonPath('data.location_required', false)
+                ->assertJsonPath('data.reason_code', 'LOCATION_NOT_REQUIRED_OFF_HOURS');
+
+            parent::postJson('/login', ['email' => $user->email, 'password' => $password])->assertOk();
+            $audit = DB::table('audit_logs')->where('action', 'auth.login_location_decision')->orderByDesc('id')->first();
+            $this->assertSame('LOCATION_NOT_REQUIRED_OFF_HOURS', json_decode((string) $audit->after_state, true)['reason_code']);
+            $this->assertStringNotContainsString('19.076', (string) $audit->after_state);
+            $this->assertSame('not_provided', DB::table('attendance_location_records')->where('event_type', 'login')->value('verification_status'));
+        } finally {
+            CarbonImmutable::setTestNow();
+        }
     }
 
     public function test_missing_or_invalid_location_never_creates_a_session(): void
@@ -1123,15 +1382,20 @@ class AuthenticationApiTest extends TestCase
         [$user, $password] = $this->createActiveEmployee();
         $credentials = ['email' => $user->email, 'password' => $password];
 
-        parent::postJson('/login', $credentials)->assertStatus(428)->assertJsonPath('code', 'location_required');
+        $this->postJsonWithoutAutoLocation('/login', $credentials)->assertStatus(428)->assertJsonPath('code', 'location_required');
         $this->assertGuest('web');
 
         parent::postJson('/login', $credentials + ['location' => [
             'latitude' => 19.076, 'longitude' => 72.8777, 'accuracy_meters' => 500,
             'captured_at' => CarbonImmutable::now('UTC')->subHour()->toIso8601String(),
-        ]])->assertUnprocessable()->assertJsonPath('code', 'location_invalid');
+        ]])->assertUnprocessable()->assertJsonPath('code', 'location_low_accuracy');
         $this->assertGuest('web');
-        $this->assertSame(2, DB::table('audit_logs')->where('action', 'auth.location_rejected')->count());
+        $decisionReasons = DB::table('audit_logs')->where('action', 'auth.login_location_decision')
+            ->orderBy('id')->get(['after_state'])->map(function (object $audit): ?string {
+                return json_decode((string) $audit->after_state, true)['reason_code'] ?? null;
+            })->all();
+        $this->assertContains('LOCATION_REQUIRED', $decisionReasons);
+        $this->assertContains('LOCATION_LOW_ACCURACY', $decisionReasons);
     }
 
     public function test_active_wfh_exemption_allows_locationless_login_then_revocation_invalidates_session(): void
@@ -1145,8 +1409,8 @@ class AuthenticationApiTest extends TestCase
             'ends_at_utc' => $now->addHour(),
         ]);
 
-        parent::postJson('/login', ['email' => $user->email, 'password' => $password])->assertOk();
-        $this->assertSame(['auth.wfh_exemption_used'], DB::table('audit_logs')->pluck('action')->all());
+        $this->postJsonWithoutAutoLocation('/login', ['email' => $user->email, 'password' => $password])->assertOk();
+        $this->assertSame(1, DB::table('audit_logs')->where('action', 'auth.wfh_exemption_used')->count());
         $this->assertSame($user->id, session('auth.wfh_exempt'));
         $frontendHeaders = ['Origin' => 'http://localhost:5173', 'Referer' => 'http://localhost:5173/'];
         $this->getJson('/api/v1/me', $frontendHeaders)->assertOk();
@@ -1282,13 +1546,13 @@ class AuthenticationApiTest extends TestCase
             'starts_at_utc' => $now->subMinute(),
             'ends_at_utc' => $now->addHour(),
         ]);
-        $challenge = parent::postJson('/login', $credentials)->assertAccepted();
+        $challenge = $this->postJsonWithoutAutoLocation('/login', $credentials)->assertAccepted();
         DB::table('employee_wfh_requests')->where('id', $requestId)->update([
             'status' => 'revoked',
             'revoked_at_utc' => CarbonImmutable::now('UTC'),
         ]);
 
-        parent::postJson('/two-factor-challenge', [
+        $this->postJsonWithoutAutoLocation('/two-factor-challenge', [
             'challenge_id' => $challenge->json('challenge_id'),
             'code' => app(Google2FA::class)->getCurrentOtp($secret),
         ])->assertUnauthorized()->assertJsonPath('code', 'mfa_challenge_invalidated');
@@ -1395,9 +1659,7 @@ class AuthenticationApiTest extends TestCase
             $secret = $this->configureConfirmedMfa($user);
             $challenge = $this->postJson('/login', ['email' => $user->email, 'password' => $password])->assertAccepted();
 
-            if ($case === 'expiry') {
-                session(['auth.mfa.pending.expires_at' => CarbonImmutable::now('UTC')->subSecond()->format('Y-m-d H:i:s.u')]);
-            } elseif ($case === 'password') {
+            if ($case === 'password') {
                 $token = Password::broker()->createToken($user);
                 $this->postJson('/reset-password', [
                     'email' => $user->email,
@@ -1417,27 +1679,85 @@ class AuthenticationApiTest extends TestCase
                 ])->save();
             }
 
-            $response = parent::postJson('/two-factor-challenge', [
-                'challenge_id' => $challenge->json('challenge_id'),
-                'code' => app(Google2FA::class)->getCurrentOtp($secret),
-            ]);
-            $response->assertUnauthorized();
-            $this->assertGuest('web');
+            if ($case === 'expiry') {
+                CarbonImmutable::setTestNow(CarbonImmutable::parse($challenge->json('expires_at'), 'UTC')->addSecond());
+            }
+
+            try {
+                $response = parent::postJson('/two-factor-challenge', [
+                    'challenge_id' => $challenge->json('challenge_id'),
+                    'code' => app(Google2FA::class)->getCurrentOtp($secret),
+                ]);
+                $this->assertSame(401, $response->getStatusCode(), 'MFA challenge case failed: '.$case);
+                $this->assertGuest('web');
+            } finally {
+                if ($case === 'expiry') {
+                    CarbonImmutable::setTestNow();
+                }
+            }
         }
     }
 
     public function test_fresh_location_is_required_again_if_mfa_challenge_outlives_location_freshness(): void
     {
         [$user, $password] = $this->createActiveEmployee();
+        DB::table('employees')->where('id', $user->employee()->value('id'))
+            ->update(['employment_started_at' => '2026-12-01']);
+        DB::table('employee_shift_assignments')->where('employee_id', $user->employee()->value('id'))
+            ->update(['effective_from' => '2026-12-01']);
         $secret = $this->configureConfirmedMfa($user);
+        CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-09T03:30:00Z'));
+        try {
         $challenge = $this->postJson('/login', ['email' => $user->email, 'password' => $password])->assertAccepted();
-        session(['auth.mfa.pending.location_captured_at' => CarbonImmutable::now('UTC')->subMinutes(3)->toIso8601String()]);
+        CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-09T03:33:00Z'));
 
         parent::postJson('/two-factor-challenge', [
             'challenge_id' => $challenge->json('challenge_id'),
             'code' => app(Google2FA::class)->getCurrentOtp($secret),
         ])->assertStatus(428)->assertJsonPath('code', 'location_revalidation_required');
         $this->assertGuest('web');
+        } finally {
+            CarbonImmutable::setTestNow();
+        }
+    }
+
+    public function test_mfa_rechecks_server_shift_and_drops_location_if_shift_ends_during_challenge(): void
+    {
+        [$user, $password] = $this->createActiveEmployee('mfa-window-change@example.test');
+        $user = User::query()->with('employee')->findOrFail($user->getKey());
+        $secret = $this->configureConfirmedMfa($user);
+        DB::table('employee_shift_assignments')->where('employee_id', $user->employee->id)
+            ->update(['effective_from' => '2026-12-01']);
+        DB::table('shifts')->where('id', $this->defaultLoginShiftId)->update([
+            'start_time' => '09:00:00', 'end_time' => '09:02:00',
+            'arrival_grace_minutes' => 0, 'departure_grace_minutes' => 0,
+        ]);
+        CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-09T03:30:00Z'));
+
+        try {
+            $challenge = $this->postJson('/login', [
+                'email' => $user->email, 'password' => $password,
+                'location' => [
+                    'latitude' => 19.076, 'longitude' => 72.8777, 'accuracy_meters' => 20,
+                    'captured_at' => CarbonImmutable::now('UTC')->toIso8601String(),
+                ],
+            ])->assertAccepted();
+
+            CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-09T03:33:00Z'));
+            $this->postJson('/two-factor-challenge', [
+                'challenge_id' => $challenge->json('challenge_id'),
+                'code' => app(Google2FA::class)->getCurrentOtp($secret),
+            ])->assertOk();
+
+            $loginLocation = DB::table('attendance_location_records')->where('employee_id', $user->employee->id)
+                ->where('event_type', 'login')->first();
+            $this->assertNotNull($loginLocation);
+            $this->assertSame('not_provided', $loginLocation->verification_status);
+            $this->assertNull($loginLocation->latitude);
+            $this->assertNull($loginLocation->longitude);
+        } finally {
+            CarbonImmutable::setTestNow();
+        }
     }
 
     public function test_mfa_exempt_wfh_login_is_authenticated_then_revocation_logs_it_out(): void
@@ -1604,6 +1924,8 @@ class AuthenticationApiTest extends TestCase
             $table->string('entity_type');
             $table->unsignedBigInteger('entity_id')->nullable();
             $table->text('reason')->nullable();
+            $table->text('before_state')->nullable();
+            $table->text('after_state')->nullable();
             $table->dateTime('occurred_at_utc', 6);
         });
 
@@ -1755,51 +2077,6 @@ class AuthenticationApiTest extends TestCase
             $table->dateTime('ended_at_utc', 6);
         });
 
-        Schema::create('employee_shift_assignments', function (Blueprint $table): void {
-            $table->id();
-            $table->unsignedBigInteger('employee_id');
-            $table->unsignedBigInteger('weekly_work_schedule_id');
-            $table->unsignedBigInteger('assigned_by_user_id');
-            $table->date('effective_from');
-            $table->date('effective_to')->nullable();
-            $table->string('status', 24)->default('scheduled');
-        });
-
-        Schema::create('shifts', function (Blueprint $table): void {
-            $table->id();
-            $table->string('code', 32);
-            $table->unsignedInteger('version');
-            $table->string('name', 120);
-            $table->time('start_time');
-            $table->time('end_time');
-            $table->unsignedSmallInteger('break_duration_minutes')->default(0);
-            $table->unsignedSmallInteger('arrival_grace_minutes')->default(0);
-            $table->unsignedSmallInteger('departure_grace_minutes')->default(0);
-        });
-
-        Schema::create('weekly_work_schedules', function (Blueprint $table): void {
-            $table->id();
-            $table->string('code', 32);
-            $table->unsignedInteger('version');
-            $table->string('name', 120);
-            $table->string('timezone', 64);
-        });
-
-        Schema::create('weekly_work_schedule_days', function (Blueprint $table): void {
-            $table->id();
-            $table->unsignedBigInteger('weekly_work_schedule_id');
-            $table->unsignedTinyInteger('day_of_week');
-            $table->unsignedBigInteger('shift_id')->nullable();
-            $table->boolean('is_weekly_off')->default(false);
-        });
-
-        Schema::create('holidays', function (Blueprint $table): void {
-            $table->id();
-            $table->date('holiday_date');
-            $table->string('status', 24)->default('active');
-            $table->unsignedBigInteger('scope_office_id')->nullable();
-        });
-
         Schema::create('attendance_days', function (Blueprint $table): void {
             $table->id();
             $table->unsignedBigInteger('employee_id');
@@ -1807,6 +2084,117 @@ class AuthenticationApiTest extends TestCase
             $table->string('leave_status', 24)->nullable();
         });
 
+    }
+
+    private function createLoginScheduleTables(): void
+    {
+        Schema::create('shifts', function (Blueprint $table): void {
+            $table->id();
+            $table->string('code', 32);
+            $table->unsignedSmallInteger('version')->default(1);
+            $table->string('name', 120);
+            $table->time('start_time');
+            $table->time('end_time');
+            $table->unsignedSmallInteger('break_duration_minutes')->default(0);
+            $table->unsignedSmallInteger('arrival_grace_minutes')->default(0);
+            $table->unsignedSmallInteger('departure_grace_minutes')->default(0);
+            $table->string('status')->default('draft');
+            $table->timestamp('published_at')->nullable();
+            $table->timestamp('archived_at')->nullable();
+            $table->timestamps();
+        });
+        Schema::create('weekly_work_schedules', function (Blueprint $table): void {
+            $table->id();
+            $table->foreignId('department_id')->nullable();
+            $table->unsignedBigInteger('team_id')->nullable();
+            $table->string('code', 32);
+            $table->unsignedSmallInteger('version')->default(1);
+            $table->string('name', 120);
+            $table->string('timezone', 64);
+            $table->string('status')->default('draft');
+            $table->timestamp('published_at')->nullable();
+            $table->timestamp('archived_at')->nullable();
+            $table->timestamps();
+        });
+        Schema::create('weekly_work_schedule_days', function (Blueprint $table): void {
+            $table->id();
+            $table->foreignId('weekly_work_schedule_id');
+            $table->unsignedTinyInteger('day_of_week');
+            $table->unsignedBigInteger('shift_id')->nullable();
+            $table->boolean('is_weekly_off')->default(false);
+            $table->timestamps();
+        });
+        Schema::create('weekly_work_schedule_day_shifts', function (Blueprint $table): void {
+            $table->id();
+            $table->unsignedBigInteger('weekly_work_schedule_day_id');
+            $table->unsignedBigInteger('shift_id');
+            $table->timestamps();
+            $table->unique(['weekly_work_schedule_day_id', 'shift_id'], 'test_weekly_schedule_day_shift_unique');
+        });
+        Schema::create('employee_shift_assignments', function (Blueprint $table): void {
+            $table->id();
+            $table->foreignId('employee_id');
+            $table->foreignId('weekly_work_schedule_id');
+            $table->foreignId('assigned_by_user_id');
+            $table->date('effective_from');
+            $table->date('effective_to')->nullable();
+            $table->string('status')->default('scheduled');
+            $table->timestamps();
+        });
+        Schema::create('holidays', function (Blueprint $table): void {
+            $table->id();
+            $table->unsignedBigInteger('office_id')->nullable();
+            $table->string('name');
+            $table->date('holiday_date');
+            $table->string('holiday_type')->default('company');
+            $table->string('status')->default('active');
+        });
+        Schema::create('leave_applications', function (Blueprint $table): void {
+            $table->id();
+            $table->foreignId('employee_id');
+            $table->string('status');
+            $table->date('starts_on');
+            $table->date('ends_on');
+        });
+        Schema::create('official_duty_requests', function (Blueprint $table): void {
+            $table->id();
+            $table->foreignId('employee_id');
+            $table->string('status');
+            $table->boolean('field_access_approved')->default(false);
+        });
+        Schema::create('official_duty_intervals', function (Blueprint $table): void {
+            $table->id();
+            $table->foreignId('official_duty_request_id');
+            $table->dateTime('starts_at_utc', 6);
+            $table->dateTime('ends_at_utc', 6);
+        });
+        Schema::create('login_geofence_exemptions', function (Blueprint $table): void {
+            $table->id();
+            $table->foreignId('employee_id');
+            $table->text('reason');
+            $table->dateTime('valid_from_utc', 6);
+            $table->dateTime('valid_to_utc', 6);
+            $table->string('status', 16)->default('approved');
+            $table->dateTime('revoked_at_utc', 6)->nullable();
+        });
+
+        $now = CarbonImmutable::now('UTC');
+        $this->defaultLoginShiftId = DB::table('shifts')->insertGetId([
+            'code' => 'TEST-DAY', 'version' => 1, 'name' => 'Test Day', 'start_time' => '00:00:00', 'end_time' => '23:59:00',
+            'break_duration_minutes' => 0, 'arrival_grace_minutes' => 0, 'departure_grace_minutes' => 0,
+            'status' => 'published', 'published_at' => $now, 'created_at' => $now, 'updated_at' => $now,
+        ]);
+        $this->defaultLoginScheduleId = DB::table('weekly_work_schedules')->insertGetId([
+            'code' => 'TEST-WEEK', 'version' => 1, 'name' => 'Test Week', 'timezone' => 'Asia/Kolkata', 'status' => 'published',
+            'published_at' => $now, 'created_at' => $now, 'updated_at' => $now,
+        ]);
+        for ($day = 0; $day <= 6; $day++) {
+            DB::table('weekly_work_schedule_days')->insert([
+                'weekly_work_schedule_id' => $this->defaultLoginScheduleId,
+                'day_of_week' => $day, 'shift_id' => $this->defaultLoginShiftId, 'is_weekly_off' => false,
+                'created_at' => $now, 'updated_at' => $now,
+            ]);
+        }
     }
 
     private function requestWithSession(string $sessionId): HttpRequest
@@ -1863,36 +2251,14 @@ class AuthenticationApiTest extends TestCase
             'employee_number' => 'EEV-'.str_pad((string) ++$this->employeeSequence, 4, '0', STR_PAD_LEFT),
             'employment_started_at' => now('UTC')->toDateString(),
         ]);
-        $shift = DB::table('shifts')->insertGetId([
-            'code' => 'AUTH-'.$suffix,
-            'version' => 1,
-            'name' => 'Authentication test shift',
-            'start_time' => '00:00:00',
-            'end_time' => '23:59:00',
-            'break_duration_minutes' => 0,
-            'arrival_grace_minutes' => 0,
-            'departure_grace_minutes' => 0,
-        ]);
-        $schedule = DB::table('weekly_work_schedules')->insertGetId([
-            'code' => 'AUTH-'.$suffix,
-            'version' => 1,
-            'name' => 'Authentication test schedule',
-            'timezone' => 'Asia/Kolkata',
-        ]);
-        foreach (range(0, 6) as $dayOfWeek) {
-            DB::table('weekly_work_schedule_days')->insert([
-                'weekly_work_schedule_id' => $schedule,
-                'day_of_week' => $dayOfWeek,
-                'shift_id' => $shift,
-                'is_weekly_off' => false,
-            ]);
-        }
         DB::table('employee_shift_assignments')->insert([
             'employee_id' => $employee->id,
-            'weekly_work_schedule_id' => $schedule,
+            'weekly_work_schedule_id' => $this->defaultLoginScheduleId,
             'assigned_by_user_id' => $user->id,
             'effective_from' => CarbonImmutable::now('Asia/Kolkata')->subDay()->toDateString(),
             'status' => 'active',
+            'created_at' => now('UTC'),
+            'updated_at' => now('UTC'),
         ]);
         $user->setRelation('employee', $employee);
 

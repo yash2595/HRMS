@@ -9,6 +9,10 @@ use App\Services\Employees\WorkspaceDashboardService;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Validation\ValidationException;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 
 class WorkspaceDashboardController extends Controller
 {
@@ -28,7 +32,32 @@ class WorkspaceDashboardController extends Controller
         $from = $filters['from'] ?? CarbonImmutable::parse($to)->subDays(6)->toDateString();
         abort_if($from > $to || CarbonImmutable::parse($from)->diffInDays(CarbonImmutable::parse($to)) > 30, 422);
 
-        return response()->json(['data' => $dashboards->forWorkspace($actor, $workspace['name'], $from, $to)])
-            ->header('Cache-Control', 'private, no-store');
+        try {
+            $data = $dashboards->forWorkspace($actor, $workspace['name'], $from, $to);
+        } catch (HttpExceptionInterface|AuthorizationException|ValidationException $exception) {
+            throw $exception;
+        } catch (\Throwable $exception) {
+            Log::error('workspace_dashboard.widget_failed', [
+                'actor_user_id' => (int) $actor->getKey(),
+                'workspace' => $workspace['name'],
+                'from' => $from,
+                'to' => $to,
+                'exception' => $exception::class,
+                'message' => $exception->getMessage(),
+            ]);
+            $data = [
+                'workspace' => $workspace['name'],
+                'range' => ['from' => $from, 'to' => $to, 'basis' => 'attendance_work_date'],
+                'generated_at_utc' => CarbonImmutable::now('UTC')->toIso8601String(),
+                'sections' => [
+                    'workspace_overview' => [
+                        'availability' => 'unavailable',
+                        'reason' => 'metrics_temporarily_unavailable',
+                    ],
+                ],
+            ];
+        }
+
+        return response()->json(['data' => $data])->header('Cache-Control', 'private, no-store');
     }
 }

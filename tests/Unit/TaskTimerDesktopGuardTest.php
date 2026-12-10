@@ -5,7 +5,7 @@ namespace Tests\Unit;
 use App\Http\Controllers\Api\V1\TaskTimeController;
 use App\Models\DesktopDevice;
 use App\Models\User;
-use App\Services\Attendance\WorkModeService;
+use App\Services\Desktop\DesktopSessionHandoffService;
 use Illuminate\Http\Request;
 use PHPUnit\Framework\TestCase;
 use ReflectionMethod;
@@ -16,21 +16,23 @@ class TaskTimerDesktopGuardTest extends TestCase
     {
         $actor = new User;
         $request = Request::create('/');
-        $workModes = new class extends WorkModeService
+        $handoffs = new class extends DesktopSessionHandoffService
         {
             public bool $called = false;
 
             public function __construct() {}
 
-            public function assertSystemWorkCanStart(User $actor, Request $request): void
+            public function assertWorkStartAllowed(User $actor, Request $request, string $context): array
             {
                 $this->called = true;
+
+                return ['device_id' => 1, 'exemption_id' => null];
             }
         };
 
-        $this->guardMethod()->invoke(new TaskTimeController, $request, $actor, $workModes);
+        $this->guardMethod()->invoke(new TaskTimeController, $request, $actor, $handoffs);
 
-        $this->assertTrue($workModes->called);
+        $this->assertTrue($handoffs->called);
     }
 
     public function test_running_desktop_task_timer_can_start_without_browser_presence_lookup(): void
@@ -38,21 +40,26 @@ class TaskTimerDesktopGuardTest extends TestCase
         $actor = new User;
         $request = Request::create('/');
         $request->attributes->set('desktop.device', new DesktopDevice);
-        $workModes = new class extends WorkModeService
+        $handoffs = new class extends DesktopSessionHandoffService
         {
             public bool $called = false;
+            public bool $usedDesktopDeviceContext = false;
 
             public function __construct() {}
 
-            public function assertSystemWorkCanStart(User $actor, Request $request): void
+            public function assertWorkStartAllowed(User $actor, Request $request, string $context): array
             {
                 $this->called = true;
+                $this->usedDesktopDeviceContext = $request->attributes->get('desktop.device') instanceof DesktopDevice;
+
+                return ['device_id' => 1, 'exemption_id' => null];
             }
         };
 
-        $this->guardMethod()->invoke(new TaskTimeController, $request, $actor, $workModes);
+        $this->guardMethod()->invoke(new TaskTimeController, $request, $actor, $handoffs);
 
-        $this->assertFalse($workModes->called);
+        $this->assertTrue($handoffs->called);
+        $this->assertTrue($handoffs->usedDesktopDeviceContext);
     }
 
     private function guardMethod(): ReflectionMethod

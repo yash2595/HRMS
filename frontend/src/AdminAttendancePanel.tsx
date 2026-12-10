@@ -1,9 +1,9 @@
 import { useQuery } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { api, apiBlob, ApiError } from './api';
 
-type AdminTab = 'records' | 'reconciliation' | 'login_logout' | 'desktop' | 'exceptions' | 'overrides' | 'profile';
+type AdminTab = 'records' | 'reconciliation' | 'login_logout' | 'desktop' | 'legacy' | 'exceptions' | 'overrides' | 'profile';
 
 interface AttendanceRow {
   attendance_day_id: number | null;
@@ -35,6 +35,20 @@ interface RecordsResponse {
   meta?: { current_page: number; per_page: number; total: number; last_page: number };
 }
 
+interface LegacyAttendanceSession {
+  employee_id: number;
+  employee: string;
+  attendance_session_id: number;
+  check_in_at_utc: string | null;
+  mode: string | null;
+  reason: string;
+}
+
+interface LegacyAttendanceResponse {
+  data: LegacyAttendanceSession[];
+  meta: { current_page: number; per_page: number; total: number; last_page: number };
+}
+
 function todayIst(): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
 }
@@ -48,11 +62,12 @@ function formatDurationSeconds(sec: number): string {
 
 export function AdminAttendancePanel() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const initialTab = (searchParams.get('tab') as AdminTab | null) ?? 'records';
-  const [tab, setTab] = useState<AdminTab>(initialTab);
-  const [from, setFrom] = useState(() => searchParams.get('from') ?? todayIst());
-  const [to, setTo] = useState(() => searchParams.get('to') ?? todayIst());
-  const [statusFilter, setStatusFilter] = useState(() => searchParams.get('status') ?? '');
+  const requestedTab = searchParams.get('tab');
+  const validTabs: AdminTab[] = ['records', 'reconciliation', 'login_logout', 'desktop', 'legacy', 'exceptions', 'overrides', 'profile'];
+  const tab: AdminTab = validTabs.includes(requestedTab as AdminTab) ? requestedTab as AdminTab : 'records';
+  const from = searchParams.get('from') ?? todayIst();
+  const to = searchParams.get('to') ?? todayIst();
+  const statusFilter = searchParams.get('status') ?? '';
   const [workModeFilter, setWorkModeFilter] = useState('');
   const [search, setSearch] = useState('');
   const [sortBy, setSortBy] = useState('work_date');
@@ -63,25 +78,19 @@ export function AdminAttendancePanel() {
   const [profileYear, setProfileYear] = useState(() => new Date().getFullYear());
   const [exportNotice, setExportNotice] = useState<string | null>(null);
 
-  useEffect(() => {
-    const urlTab = searchParams.get('tab') as AdminTab | null;
-    if (urlTab && ['records', 'reconciliation', 'login_logout', 'desktop', 'exceptions', 'overrides', 'profile'].includes(urlTab)) {
-      setTab(urlTab);
-    }
-    const urlStatus = searchParams.get('status');
-    if (urlStatus !== null) setStatusFilter(urlStatus);
-    const urlFrom = searchParams.get('from');
-    if (urlFrom) setFrom(urlFrom);
-    const urlTo = searchParams.get('to');
-    if (urlTo) setTo(urlTo);
-  }, [searchParams]);
-
   const switchTab = (next: AdminTab) => {
-    setTab(next);
     setPage(1);
     const nextParams = new URLSearchParams(searchParams);
     nextParams.set('tab', next);
     setSearchParams(nextParams, { replace: true });
+  };
+
+  const updateFilter = (key: 'from' | 'to' | 'status', value: string) => {
+    const nextParams = new URLSearchParams(searchParams);
+    if (value) nextParams.set(key, value);
+    else nextParams.delete(key);
+    setSearchParams(nextParams, { replace: true });
+    setPage(1);
   };
 
   const buildFilterQuery = (extra: Record<string, string | number> = {}): string => {
@@ -133,6 +142,12 @@ export function AdminAttendancePanel() {
     queryKey: ['admin-att-invalid-ci', from, to],
     queryFn: () => api<{ data: { count: number; items: Array<Record<string, unknown>> } }>(`/api/v1/attendance/system-work/invalid-checkins?from=${from}&to=${to}&per_page=50`),
     enabled: tab === 'desktop',
+  });
+
+  const legacySessionsQuery = useQuery({
+    queryKey: ['admin-att-legacy-unpaired', page],
+    queryFn: () => api<LegacyAttendanceResponse>(`/api/v1/attendance/admin/legacy-unpaired-sessions?page=${page}&per_page=50`),
+    enabled: tab === 'legacy',
   });
 
   const exceptionsQuery = useQuery({
@@ -187,6 +202,7 @@ export function AdminAttendancePanel() {
             ['reconciliation', '3-Source Reconciliation'],
             ['login_logout', 'Login / Logout'],
             ['desktop', 'Desktop Enforcement'],
+            ['legacy', 'Legacy Unpaired Sessions'],
             ['exceptions', 'Exceptions & TCR'],
             ['overrides', 'Override History'],
             ['profile', 'Employee Profile'],
@@ -205,12 +221,12 @@ export function AdminAttendancePanel() {
 
       {/* Shared filter bar */}
       <div className="admin-attendance-filters">
-        <label>From <input type="date" value={from} onChange={(e) => { setFrom(e.target.value); setPage(1); }} /></label>
-        <label>To <input type="date" value={to} onChange={(e) => { setTo(e.target.value); setPage(1); }} /></label>
+        <label>From <input type="date" value={from} onChange={(e) => updateFilter('from', e.target.value)} /></label>
+        <label>To <input type="date" value={to} onChange={(e) => updateFilter('to', e.target.value)} /></label>
         {tab === 'records' && (
           <>
             <label>Status
-              <select value={statusFilter} onChange={(e) => { setStatusFilter(e.target.value); setPage(1); }}>
+              <select value={statusFilter} onChange={(e) => updateFilter('status', e.target.value)}>
                 <option value="">All statuses</option>
                 {['Present', 'Absent', 'On Leave', 'WFH', 'On Duty', 'Half-day', 'Holiday', 'Weekend'].map((s) => <option key={s} value={s}>{s}</option>)}
               </select>
@@ -388,6 +404,43 @@ export function AdminAttendancePanel() {
               <p className="status">{invalidCheckinsQuery.data?.data?.count ?? 0} flagged check-in(s).</p>
             )}
           </div>
+        </div>
+      )}
+
+      {tab === 'legacy' && (
+        <div>
+          <h3>Legacy sessions without a paired device</h3>
+          <p className="status">Read-only review of sessions that predate pairing enforcement. Attendance history and totals are not changed from this report.</p>
+          {legacySessionsQuery.isError && <p role="alert" className="status error">Failed to load legacy sessions. <button type="button" onClick={() => void legacySessionsQuery.refetch()}>Retry</button></p>}
+          {legacySessionsQuery.isPending && <p className="status">Loading legacy sessions...</p>}
+          {legacySessionsQuery.data && (
+            <>
+              <div className="admin-attendance-table-wrap">
+                <table className="admin-attendance-table">
+                  <thead><tr><th>Employee</th><th>Employee ID</th><th>Check-in (UTC)</th><th>Mode</th><th>Reason</th><th>Session</th></tr></thead>
+                  <tbody>
+                    {legacySessionsQuery.data.data.length === 0 ? (
+                      <tr><td colSpan={6}>No legacy unpaired sessions require review.</td></tr>
+                    ) : legacySessionsQuery.data.data.map((session) => (
+                      <tr key={session.attendance_session_id}>
+                        <td>{session.employee}</td>
+                        <td>{session.employee_id}</td>
+                        <td>{session.check_in_at_utc ?? '-'}</td>
+                        <td>{session.mode ?? '-'}</td>
+                        <td>{session.reason}</td>
+                        <td>#{session.attendance_session_id}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div className="admin-attendance-pagination">
+                <button type="button" disabled={page <= 1} onClick={() => setPage((current) => Math.max(1, current - 1))}>Previous</button>
+                <span>Page {legacySessionsQuery.data.meta.current_page} of {legacySessionsQuery.data.meta.last_page} ({legacySessionsQuery.data.meta.total} rows)</span>
+                <button type="button" disabled={page >= legacySessionsQuery.data.meta.last_page} onClick={() => setPage((current) => current + 1)}>Next</button>
+              </div>
+            </>
+          )}
         </div>
       )}
 

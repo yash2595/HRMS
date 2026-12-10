@@ -132,7 +132,7 @@ export function employeeWorkspaceEndpoints(path: string, employeeId?: number): s
     case '/salary': return ['/api/v1/salary/history', ...(id ? [`/api/v1/employees/${id}/salary-documents`] : [])];
     case '/assets': return ['/api/v1/assets'];
     case '/profile': return id ? [`/api/v1/employees/${id}/profile`, `/api/v1/employees/${id}/addresses`, `/api/v1/employees/${id}/emergency-contacts`] : [];
-    case '/security': return ['/api/v1/me/workspaces', '/api/v1/me/mfa'];
+    case '/security': return ['/api/v1/me/workspaces', '/api/v1/me/mfa', '/api/v1/me/login-geofence-exemptions'];
     case '/leave-calendar': return [`/api/v1/calendar?from=${dateOffset(-30)}&to=${dateOffset(60)}&timezone=Asia%2FKolkata&visibility=personal`];
     default: return [];
   }
@@ -397,13 +397,12 @@ export function EmployeeWorkspacePage({ item, user }: { item: PageItem; user: Cu
     {item.path === '/profile' && user.employee?.id && <ProfileEditor employeeId={user.employee.id} onSaved={() => void queries.refetch()} />}
     {item.path === '/salary' && user.employee?.id && <SalaryDocumentDownloads employeeId={user.employee.id} documents={queries.data?.find(({ path }) => path.includes('/salary-documents'))?.payload.data} />}
     {item.path === '/security' && <MfaControls />}
+    {item.path === '/security' && <EmployeeLocationExemption />}
     {['/leave','/wfh','/overtime','/on-duty','/meetings'].includes(item.path) && <ExistingRequestActions kind={item.path} requests={requestList} onDone={() => void queries.refetch()} />}
     {paths.length === 0 && <section className="glass-card"><p>No records are available for this section.</p></section>}
     {kind && <section className="glass-card"><RequestForm kind={kind} onDone={() => { void queries.refetch(); void client.invalidateQueries({ queryKey: ['workspace-dashboard'] }); }} /></section>}
     {item.path === '/tasks' && user.employee?.id && <TaskTimer
       employeeId={user.employee.id}
-      userId={user.id}
-      workspaceId={user.active_workspace?.id ?? null}
       onChanged={() => void queries.refetch()}
     />}
     {(item.path === '/projects' || item.path === '/tasks') && <EmployeeProjectDashboardPanel onChanged={() => { void queries.refetch(); void client.invalidateQueries({ queryKey: ['workspace-dashboard'] }); }} />}
@@ -649,27 +648,20 @@ function EmployeeProjectDashboardPanel({ onChanged }: { onChanged: () => void })
   );
 }
 
-function TaskTimer({ employeeId, userId, workspaceId, onChanged }: { employeeId: number; userId: number; workspaceId: number | null; onChanged: () => void }) {
+function TaskTimer({ employeeId, onChanged }: { employeeId: number; onChanged: () => void }) {
   const [project, setProject] = useState(''); const [task, setTask] = useState(''); const [notice, setNotice] = useState('');
   const projects = useQuery({ queryKey: ['employee-task-timer-projects'], queryFn: async () => { const page = await pagedRecords('/api/v1/projects'); return { options: projectOptionsFromResponse(page.rows), truncated: page.truncated }; } });
   const tasks = useQuery({ queryKey: ['employee-task-timer-tasks', project, employeeId], enabled: Boolean(project), queryFn: async () => { const page = await pagedRecords(`/api/v1/projects/${Number(project)}/tasks?assignee_employee_id=${employeeId}`); return { options: taskOptionsFromResponse(page.rows, employeeId), truncated: page.truncated }; } });
   const current = useQuery({ queryKey: ['employee-task-timer'], queryFn: () => api<{data?: Record<string, unknown> | null}>('/api/v1/attendance/me/task-time/current'), refetchInterval: 15_000 });
-  const desktopPresence = useQuery({
-    queryKey: ['employee-dashboard-desktop-presence', userId, workspaceId],
-    queryFn: () => api<{data?: {connection_state?: string; last_heartbeat_at_utc?: string | null}[]}>('/api/v1/desktop/presence?per_page=5'),
-    enabled: false,
+  const desktopReadiness = useQuery({
+    queryKey: ['desktop-readiness-status'],
+    queryFn: () => api<{data?: {connected?: boolean; state?: string; message?: string}}>('/api/v1/desktop/status'),
+    enabled: employeeId > 0,
+    staleTime: 5_000,
+    refetchIntervalInBackground: false,
     retry: false,
   });
-  const [presenceNowMs, setPresenceNowMs] = useState(() => Date.now());
-  useEffect(() => {
-    const id = window.setInterval(() => setPresenceNowMs(Date.now()), 15_000);
-    return () => window.clearInterval(id);
-  }, []);
-  const desktopReferenceNow = Math.max(presenceNowMs, desktopPresence.dataUpdatedAt || 0);
-  const desktopHeartbeatFresh = desktopPresence.data?.data?.some((device) => {
-    const heartbeatAt = Date.parse(device.last_heartbeat_at_utc ?? '');
-    return device.connection_state === 'online' && Number.isFinite(heartbeatAt) && desktopReferenceNow - heartbeatAt <= 90_000;
-  }) ?? false;
+  const desktopHeartbeatFresh = desktopReadiness.data?.data?.connected === true;
   const active = current.data?.data;
   const currentProject = Number(active?.project_id ?? 0);
   const currentTask = Number(active?.project_task_id ?? 0);
@@ -692,7 +684,7 @@ function TaskTimer({ employeeId, userId, workspaceId, onChanged }: { employeeId:
   const selectedProject = Number(project);
   const selectedTask = Number(task);
   const canSelect = selectedProject > 0 && selectedTask > 0 && !act.isPending;
-  const canStartOrResume = canSelect && !current.isPending && !current.isError && desktopPresence.isSuccess && desktopHeartbeatFresh;
+  const canStartOrResume = canSelect && !current.isPending && !current.isError && desktopReadiness.isSuccess && desktopHeartbeatFresh;
   const canCurrent = currentProject > 0 && currentTask > 0 && !act.isPending;
   const selectedProjectName = projects.data?.options.find((item) => item.id === currentProject)?.name;
   const activeTaskTitle = typeof active?.task_title === 'string'
@@ -705,10 +697,10 @@ function TaskTimer({ employeeId, userId, workspaceId, onChanged }: { employeeId:
   return <section className="glass-card employee-action-form"><h2>Task timer</h2><p>Select an assigned project and task to track your work time.</p><p className="task-timer-tab-close-note">Closing this portal tab automatically pauses the running task timer. Resume it when you return.</p>
     <p>{current.isPending ? 'Loading timer…' : current.isError ? 'Current timer could not be verified.' : activeTimerSummary}</p>
     {current.isError && <p role="alert">Timer state is unavailable; start, resume, pause and stop are disabled until it can be checked. <button onClick={() => void current.refetch()}>Retry</button></p>}
-    {desktopPresence.isError
-      ? <p role="alert">EEV Workforce Desktop status could not be verified. Start, resume and switch stay disabled until status is available. <button onClick={() => void desktopPresence.refetch()}>Retry</button></p>
+    {desktopReadiness.isError
+      ? <p role="alert">EEV Workforce Desktop status could not be verified. Start, resume and switch stay disabled until status is available. <button onClick={() => void desktopReadiness.refetch()}>Retry</button></p>
       : !desktopHeartbeatFresh
-        ? <p role="status">To start, resume or switch a task timer, open and pair EEV Workforce Desktop. Pause and stop remain available for a running timer.</p>
+        ? <p role="status">{desktopReadiness.data?.data?.message ?? 'To start, resume or switch a task timer, pair and connect EEV Workforce Desktop. Pause and stop remain available for a running timer.'}</p>
         : <p role="status">EEV Workforce Desktop is online. Task timer controls are enabled.</p>}
     {projects.isError && <p role="alert">Assigned projects could not be loaded. <button onClick={() => void projects.refetch()}>Retry</button></p>}
     <label>Active project<select value={project} onChange={(e) => { setProject(e.target.value); setTask(''); }} disabled={projects.isPending || act.isPending}><option value="">Choose a project</option>{projects.data?.options.map((item) => <option key={item.id} value={item.id}>{item.project_code ? `${item.project_code} · ` : ''}{item.name}</option>)}</select></label>
@@ -908,6 +900,46 @@ export function mfaStatusSummary(value: MfaStatusResponse): string {
     ? value.recovery_codes_remaining
     : 0;
   return `Enabled · ${count} recovery code${count === 1 ? '' : 's'} remaining`;
+}
+
+function EmployeeLocationExemption() {
+  const client = useQueryClient();
+  const [reason, setReason] = useState('');
+  const [validFrom, setValidFrom] = useState('');
+  const [validTo, setValidTo] = useState('');
+  const [notice, setNotice] = useState('');
+  const endpoint = '/api/v1/me/login-geofence-exemptions';
+  const query = useQuery({ queryKey: ['employee-location-exemptions'], queryFn: () => api<PageData>(endpoint) });
+  const entries = records(query.data?.data).filter((entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === 'object');
+  const request = useMutation({
+    mutationFn: () => api(endpoint.replace('/me/', '/') , { method: 'POST', body: JSON.stringify({
+      reason: reason.trim(), valid_from_utc: new Date(validFrom).toISOString(), valid_to_utc: new Date(validTo).toISOString(),
+    }) }),
+    onSuccess: () => { setReason(''); setNotice('Request submitted for HR review. It will not apply until approved.'); void client.invalidateQueries({ queryKey: ['employee-location-exemptions'] }); },
+    onError: (error) => setNotice(error instanceof ApiError ? error.message : 'The exemption request could not be submitted.'),
+  });
+
+  return <section className="glass-card employee-data-card">
+    <h2>Location exemption request</h2>
+    <p className="status">Requests need HR or Admin approval. An approval applies only during the dates you provide.</p>
+    <form className="employee-action-form" onSubmit={(event) => { event.preventDefault(); setNotice(''); request.mutate(); }}>
+      <label>Reason<textarea required minLength={10} maxLength={2000} value={reason} onChange={(event) => setReason(event.target.value)} /></label>
+      <label>Valid from<input type="datetime-local" required value={validFrom} onChange={(event) => setValidFrom(event.target.value)} /></label>
+      <label>Valid through<input type="datetime-local" required min={validFrom || undefined} value={validTo} onChange={(event) => setValidTo(event.target.value)} /></label>
+      <button className="primary-button" type="submit" disabled={request.isPending || reason.trim().length < 10 || !validFrom || !validTo}>{request.isPending ? 'Submitting…' : 'Request exemption'}</button>
+    </form>
+    {notice && <p role={request.isError ? 'alert' : 'status'} className={request.isError ? 'status error' : 'status'}>{notice}</p>}
+    <h3>Your exemption requests</h3>
+    {query.isPending && <p role="status">Loading requests…</p>}
+    {query.isError && <div role="alert" className="inline-error">Requests could not be loaded.<button type="button" onClick={() => void query.refetch()}>Retry</button></div>}
+    {!query.isPending && !query.isError && entries.length === 0 && <p className="status">No location exemption requests yet.</p>}
+    {entries.map((entry) => <article className="glass-card" key={String(entry.id)}>
+      <strong>{formatEnumText(String(entry.status ?? 'pending'))}</strong>
+      <p>{String(entry.reason ?? '')}</p>
+      <p className="status">{formatTimestamp(String(entry.valid_from_utc ?? ''))} – {formatTimestamp(String(entry.valid_to_utc ?? ''))}</p>
+      {typeof entry.decision_reason === 'string' && entry.decision_reason !== '' && <p className="status">Decision: {entry.decision_reason}</p>}
+    </article>)}
+  </section>;
 }
 
 function MfaControls() {

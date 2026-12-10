@@ -22,8 +22,8 @@ Schedule::command('task-time:reconcile-expired')->everyMinute()->withoutOverlapp
 
 Artisan::command('attendance:close-stale-system-work', function (WorkModeService $workModes): void {
     $closed = $workModes->closeAllStaleSystemWorkOnHeartbeatLoss();
-    $this->info("Closed {$closed} stale System Work interval(s) on heartbeat loss.");
-})->purpose('Close open System Work intervals whose desktop heartbeat exceeded the grace window');
+    $this->info("Closed {$closed} stale attendance session(s) on heartbeat loss.");
+})->purpose('Close open attendance sessions whose desktop heartbeat exceeded the grace window');
 
 Artisan::command('notifications:dispatch', function (): void {
     if (config('queue.default') !== 'database') {

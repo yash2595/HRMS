@@ -36,18 +36,23 @@
       <article class="kpi">
         <small>Active Time</small>
         <strong id="stat-active">0m 00s</strong>
-        <span class="sub">Input observed today</span>
+        <span id="stat-active-sub" class="sub">Input observed today</span>
       </article>
       <article class="kpi">
         <small>Idle Time</small>
         <strong id="stat-idle">0m 00s</strong>
-        <span class="sub">No input over threshold</span>
+        <span id="stat-idle-sub" class="sub">No input over threshold</span>
       </article>
       <article class="kpi">
         <small>Active Input Ratio</small>
         <strong id="stat-productivity">—</strong>
         <div class="bar"><i id="stat-productivity-bar"></i></div>
-        <span class="sub">Observed input time ÷ active + idle time</span>
+        <span id="stat-productivity-sub" class="sub">Observed input time ÷ active + idle time</span>
+      </article>
+      <article class="kpi">
+        <small>Offline / Unverified</small>
+        <strong id="stat-unverified">0m 00s</strong>
+        <span class="sub">Excluded from active input totals</span>
       </article>
       <article class="kpi">
         <small>Telemetry Sync</small>
@@ -56,7 +61,7 @@
       </article>
     </section>
 
-    <section class="settings" aria-labelledby="link-heading">
+    <section id="link-section" class="settings" aria-labelledby="link-heading">
       <h2 id="link-heading">Connect via Web Portal Link</h2>
       <p class="hint">Click <strong>Pair this desktop</strong> or <strong>Open desktop companion</strong> in your browser. If Windows does not auto-launch this window, paste the copied <code>eevworkforce://...</code> link below and click <strong>Connect</strong>.</p>
       <div class="link-row">
@@ -74,9 +79,10 @@
     <section id="device-controls" class="settings" aria-label="Device controls" hidden>
       <div class="section-head">
         <div>
-          <h2>Connected desktop</h2>
+          <h2>Paired device</h2>
           <p class="hint">Device ID: <code id="paired-device-id"></code></p>
-          <p class="hint">This secure device pairing is saved on this computer and reused after restarts. After the desktop starts, sign in to the web portal and start a new work session; tracking never resumes from a saved session. Each new computer needs one initial pairing.</p>
+          <p class="hint">This computer is securely paired and stays paired after restarts. Sign in to the EEV portal with the same employee account; the portal session connects automatically. Clock in and select System Work to start tracking. A saved pairing never resumes a work session by itself, and each new computer needs its own initial pairing.</p>
+          <button id="open-portal" type="button" class="secondary">Open EEV portal to connect</button>
         </div>
         <div class="controls">
           <button id="sync-now" type="button">Sync now</button>
@@ -96,13 +102,17 @@
     <section class="settings" aria-labelledby="settings-heading">
       <h2 id="settings-heading">Activity &amp; Connection Settings</h2>
       <div class="setting-grid">
+        <div class="setting-policy" role="status" aria-live="polite">
+          <span>Idle threshold · HRMS controlled</span>
+          <strong id="idle-threshold-value">Waiting for HRMS policy…</strong>
+        </div>
         <label>Sampling interval (seconds)<input id="sample-interval" type="number" min="2" max="60" step="1" value="2"></label>
         <label id="api-url-wrap" class="full-span">HRMS Server URL<input id="api-base-url" type="url" placeholder="http://127.0.0.1:8000"></label>
       </div>
       <div class="controls">
         <button id="save-settings" type="button" class="secondary">Save settings</button>
       </div>
-      <p class="hint">No keyboard or mouse input for 5 minutes changes the status to Idle. The desktop checks activity every 2 seconds by default; the server receives status updates about every 15 seconds.</p>
+      <p class="hint">HRMS sets the inactivity threshold. This computer only samples activity; changing the sample interval cannot change the server's idle policy.</p>
     </section>
 
     <section id="updates" class="settings" aria-labelledby="updates-heading">
@@ -127,6 +137,7 @@
     </section>
     <p id="error" role="alert" class="error" hidden></p>
   </main>
+  <script src="companion-display.cjs"></script>
   <script src="renderer.js"></script>
 </body>
 </html>

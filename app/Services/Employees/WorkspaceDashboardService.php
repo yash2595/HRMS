@@ -131,12 +131,31 @@ class WorkspaceDashboardService
             : ($todayIst->gt($effectiveProbationEnd) ? 'Confirmed'
                 : ($probationExtended !== null ? 'Extended' : 'On probation'));
 
-        $managerRow = $employee->reporting_manager_employee_id
-            ? DB::table('employees as m')
+        $managerEmployeeId = DB::table('reporting_relationships')
+            ->where('employee_id', $employeeId)
+            ->where('relationship_type', 'primary')
+            ->where('status', 'active')
+            ->where('effective_from', '<=', CarbonImmutable::now('UTC'))
+            ->where(fn ($query) => $query->whereNull('effective_to')->orWhere('effective_to', '>', CarbonImmutable::now('UTC')))
+            ->value('reports_to_employee_id');
+        $managerRow = null;
+        if ($managerEmployeeId !== null) {
+            $managerNameExpression = Schema::hasColumn('employees', 'full_name')
+                ? "COALESCE(NULLIF(m.full_name, ''), manager_user.name)"
+                : 'manager_user.name';
+            $managerEmailExpression = Schema::hasColumn('employees', 'official_email')
+                ? "COALESCE(NULLIF(m.official_email, ''), manager_user.email)"
+                : 'manager_user.email';
+            $managerRow = DB::table('employees as m')
+                ->leftJoin('users as manager_user', 'manager_user.id', '=', 'm.user_id')
                 ->leftJoin('designations as d', 'd.id', '=', 'm.designation_id')
-                ->where('m.id', $employee->reporting_manager_employee_id)
-                ->first(['m.full_name', 'm.official_email', 'd.name as designation'])
-            : null;
+                ->where('m.id', $managerEmployeeId)
+                ->first([
+                    DB::raw($managerNameExpression.' as full_name'),
+                    DB::raw($managerEmailExpression.' as official_email'),
+                    'd.name as designation',
+                ]);
+        }
 
         $photoDocId = $this->schemaTableExists('employee_documents')
             && in_array('document_type', $this->schemaColumns('employee_documents'), true)

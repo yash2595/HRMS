@@ -7,8 +7,8 @@ use App\Models\User;
 use App\Services\Desktop\DesktopSessionHandoffService;
 use App\Services\Employees\AuthenticationSecurityAudit;
 use App\Services\Employees\InitialOrganizationSetupService;
+use App\Services\Employees\LoginLocationDecisionService;
 use App\Services\Employees\LoginLocationPolicy;
-use App\Services\Employees\OfficeGeofenceService;
 use App\Services\Employees\SystemAccessSessionService;
 use App\Services\Employees\WfhEligibilityResolver;
 use Carbon\CarbonImmutable;
@@ -195,32 +195,28 @@ class MfaController extends Controller
                     return ['status' => 'expired'];
                 }
 
-                if ($pending['mode'] === 'location') {
+                $initialSetup = (bool) ($pending['initial_organization_setup'] ?? false);
+                if ($pending['mode'] === 'wfh_exempt'
+                    && ($user->employee === null || ! app(WfhEligibilityResolver::class)->isEligibleForUpdate($user->employee, $completedAt))) {
+                    return ['status' => 'invalidated'];
+                }
+                $currentDecision = app(LoginLocationDecisionService::class)
+                    ->decide($user, $request, $completedAt, null, $initialSetup);
+                if (! $currentDecision['allowed'] && ! $currentDecision['location_required']) {
+                    return ['status' => 'invalidated'];
+                }
+                if ($currentDecision['location_required'] && $pending['mode'] !== 'location') {
+                    return ['status' => 'location_expired'];
+                }
+
+                if ($pending['mode'] === 'location' && $currentDecision['location_required']) {
                     if (app(LoginLocationPolicy::class)->timestampError($pending['location_captured_at'] ?? null, $completedAt) !== null) {
                         return ['status' => 'location_expired'];
                     }
-                } elseif ($pending['mode'] === 'wfh_exempt') {
-                    if ($user->employee === null || ! app(WfhEligibilityResolver::class)->isEligibleForUpdate($user->employee, $completedAt)) {
-                        return ['status' => 'invalidated'];
-                    }
-                } elseif ($pending['mode'] === 'admin_exempt') {
-                    if (! $user->hasRole('Admin', 'web')) {
-                        return ['status' => 'invalidated'];
-                    }
-                } elseif ($pending['mode'] === 'temporary_geofence_exempt') {
-                    if ($user->hasRole('Admin', 'web') || $user->employee === null
-                        || ! app(LoginLocationPolicy::class)->temporaryGeofenceBypassActive($completedAt)) {
-                        return ['status' => 'invalidated'];
-                    }
-                } elseif ($pending['mode'] === 'policy_no_location') {
-                    if ($user->employee === null || ! is_string($pending['policy_location_status'] ?? null)) {
-                        return ['status' => 'invalidated'];
-                    }
-                } else {
-                    return ['status' => 'invalidated'];
                 }
 
                 if (isset($data['code'])) {
+                    $remaining = null;
                     $valid = app(TwoFactorAuthenticationProvider::class)->verify(
                         Fortify::currentEncrypter()->decrypt($user->two_factor_secret),
                         $data['code'],
@@ -232,12 +228,9 @@ class MfaController extends Controller
                     $valid = is_string($matched);
                     $usedRecoveryCode = $valid;
 
-                    if ($valid) {
-                        $remaining = array_values(array_filter($codes, fn (string $code): bool => ! hash_equals($code, $matched)));
-                        $user->forceFill([
-                            'two_factor_recovery_codes' => Fortify::currentEncrypter()->encrypt(json_encode($remaining, JSON_THROW_ON_ERROR)),
-                        ])->save();
-                    }
+                    $remaining = $valid
+                        ? array_values(array_filter($codes, fn (string $code): bool => ! hash_equals($code, $matched)))
+                        : null;
                 }
 
                 if (! $valid) {
@@ -247,62 +240,24 @@ class MfaController extends Controller
                 }
 
                 $verifiedAt = CarbonImmutable::now('UTC');
-                if ($pending['mode'] === 'location'
-                    && app(LoginLocationPolicy::class)->timestampError($pending['location_captured_at'] ?? null, $verifiedAt) !== null) {
-                    return ['status' => 'location_expired'];
-                }
-
-                if ($pending['mode'] === 'location') {
-                    $location = $request->session()->get('auth.login_location_payload');
-                    if (! is_array($location) || $user->employee === null) {
-                        return ['status' => 'location_expired'];
-                    }
-                    if ($pending['initial_organization_setup'] ?? false) {
-                        if (! app(InitialOrganizationSetupService::class)->mayStart($user)) {
-                            return ['status' => 'invalidated'];
-                        }
-                    } else {
-                        try {
-                            app(OfficeGeofenceService::class)->verify($user->employee, $location, $verifiedAt);
-                        } catch (ValidationException) {
-                            return ['status' => 'location_expired'];
-                        }
-                    }
-                }
-
                 if ($pending['mode'] === 'wfh_exempt'
                     && ($user->employee === null || ! app(WfhEligibilityResolver::class)->isEligibleForUpdate($user->employee, $verifiedAt))) {
                     return ['status' => 'invalidated'];
                 }
-                if ($pending['mode'] === 'temporary_geofence_exempt'
-                    && ($user->hasRole('Admin', 'web') || $user->employee === null
-                        || ! app(LoginLocationPolicy::class)->temporaryGeofenceBypassActive($verifiedAt))) {
+                $location = $request->session()->get('auth.login_location_payload');
+                $currentDecision = app(LoginLocationDecisionService::class)
+                    ->decide($user, $request, $verifiedAt, is_array($location) ? $location : null, $initialSetup);
+                if (! $currentDecision['allowed']) {
+                    return ['status' => 'location_expired'];
+                }
+                if ($initialSetup && ! app(InitialOrganizationSetupService::class)->mayStart($user)) {
                     return ['status' => 'invalidated'];
                 }
 
-                if (! ($pending['initial_organization_setup'] ?? false)
-                    && in_array($pending['mode'], ['location', 'wfh_exempt', 'policy_no_location'], true)) {
-                    if ($user->employee === null) {
-                        return ['status' => 'invalidated'];
-                    }
-                    $policyLocationStatus = match ($pending['mode']) {
-                        'location' => app(OfficeGeofenceService::class)->classify(
-                            $user->employee,
-                            $request->session()->get('auth.login_location_payload', []),
-                            $verifiedAt,
-                        )['location_status'],
-                        'wfh_exempt' => 'UNVERIFIABLE',
-                        default => (string) $pending['policy_location_status'],
-                    };
-                    $policyInput = app(\App\Services\Attendance\AttendancePolicyContextResolver::class)
-                        ->forLogin($user->employee, $verifiedAt, $policyLocationStatus);
-                    $decision = app(\App\Services\Attendance\AttendancePolicyDecisionService::class)
-                        ->evaluateAndRecord($policyInput, (int) $user->employee->getKey(), 'login');
-                    if (! $decision['allowed']) {
-                        app(AuthenticationSecurityAudit::class)->record($user, 'auth.attendance_policy_denied', (string) $decision['count_reason']);
-
-                        return ['status' => 'policy_denied', 'reason' => $decision['count_reason']];
-                    }
+                if ($usedRecoveryCode && is_array($remaining)) {
+                    $user->forceFill([
+                        'two_factor_recovery_codes' => Fortify::currentEncrypter()->encrypt(json_encode($remaining, JSON_THROW_ON_ERROR)),
+                    ])->save();
                 }
 
                 $request->session()->forget('auth.mfa.pending');
@@ -314,27 +269,26 @@ class MfaController extends Controller
                     'secret_digest' => hash('sha256', (string) $user->two_factor_secret),
                     'confirmed_at' => $user->two_factor_confirmed_at?->format('Y-m-d H:i:s.u'),
                 ]);
-                if ($pending['mode'] === 'wfh_exempt') {
+                if ($currentDecision['mode'] === 'wfh_exempt') {
                     $request->session()->put('auth.wfh_exempt', $user->getKey());
+                } else {
+                    $request->session()->forget('auth.wfh_exempt');
                 }
                 if (($pending['initial_organization_setup'] ?? false)
                     && app(InitialOrganizationSetupService::class)->mayStart($user)) {
                     app(InitialOrganizationSetupService::class)->markPending($request, $user);
                 }
                 $request->session()->forget(['auth.field_duty_id', 'auth.field_duty_pending']);
-                $location = $request->session()->pull('auth.login_location_payload');
-                $initialSetup = (bool) ($pending['initial_organization_setup'] ?? false);
-                app(SystemAccessSessionService::class)->recordLogin($user, $request, $initialSetup ? null : (is_array($location) ? $location : null));
+                $request->session()->pull('auth.login_location_payload');
+                app(SystemAccessSessionService::class)->recordLogin(
+                    $user,
+                    $request,
+                    $initialSetup || $currentDecision['mode'] !== 'location' || ! is_array($location) ? null : $location,
+                );
                 $request->session()->forget('auth.login_location_captured_at');
                 $user->forceFill(['last_login_at' => CarbonImmutable::now('UTC')])->save();
                 app(AuthenticationSecurityAudit::class)->record($user, $usedRecoveryCode ? 'auth.mfa_recovery_login' : 'auth.mfa_login');
-                if ($pending['mode'] === 'admin_exempt') {
-                    app(AuthenticationSecurityAudit::class)->record($user, 'auth.admin_location_exemption_used');
-                } elseif ($pending['mode'] === 'temporary_geofence_exempt') {
-                    app(AuthenticationSecurityAudit::class)->record($user, 'auth.temporary_geofence_bypass_used');
-                }
-
-                return ['status' => 'authenticated'];
+                return ['status' => 'authenticated', 'location_mode' => $currentDecision['mode']];
             }, 3);
         } catch (\Throwable) {
             Auth::guard('web')->logout();
@@ -353,18 +307,6 @@ class MfaController extends Controller
             $this->clearChallenge($request);
 
             return $this->privateJson(['code' => 'location_revalidation_required', 'message' => 'Location authorization expired. Submit a fresh location and sign in again.'], 428);
-        }
-
-        if ($result['status'] === 'policy_denied') {
-            $reason = (string) ($result['reason'] ?? 'ATTENDANCE_POLICY_DENIED');
-            $this->recordChallengeInvalidation($pending, $reason);
-            $this->clearChallenge($request);
-
-            return $this->privateJson([
-                'code' => 'attendance_policy_denied',
-                'reason' => $reason,
-                'message' => 'Your shift or approval changed during sign-in. Check the attendance guidance and try again.',
-            ], 422);
         }
 
         if ($result['status'] === 'expired') {
@@ -463,10 +405,7 @@ class MfaController extends Controller
 
     private function clearChallenge(Request $request): void
     {
-        $request->session()->forget([
-            'auth.mfa.pending', 'auth.login_mode_pending', 'auth.login_location_captured_at',
-            'auth.login_policy_location_status', 'login.id', 'login.remember',
-        ]);
+        $request->session()->forget(['auth.mfa.pending', 'auth.login_mode_pending', 'auth.login_location_captured_at', 'login.id', 'login.remember']);
     }
 
     private function recordChallengeInvalidation(array $pending, string $reason): void

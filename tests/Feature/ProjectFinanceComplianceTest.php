@@ -392,6 +392,7 @@ class ProjectFinanceComplianceTest extends TestCase
         $mgrRole->syncPermissions($mgrPerms);
         $empRole = Role::findOrCreate('Employee', 'web');
         $empRole->syncPermissions([]);
+        Role::findOrCreate('Team Leader', 'web');
         app(\Spatie\Permission\PermissionRegistrar::class)->forgetCachedPermissions();
 
         $adminUser = User::factory()->create(['email' => 'finadmin@example.com', 'account_status' => 'active', 'must_change_password' => false, 'email_verified_at' => now()]);

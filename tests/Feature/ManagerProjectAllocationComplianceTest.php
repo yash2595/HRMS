@@ -341,6 +341,7 @@ class ManagerProjectAllocationComplianceTest extends TestCase
         $mgrRole->syncPermissions($mgrPerms);
         $empRole = Role::findOrCreate('Employee', 'web');
         $empRole->syncPermissions($empPerms);
+        Role::findOrCreate('Team Leader', 'web');
         app(\Spatie\Permission\PermissionRegistrar::class)->forgetCachedPermissions();
 
         $deptId = DB::table('departments')->insertGetId(['code' => 'ENG', 'name' => 'Engineering']);

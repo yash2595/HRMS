@@ -7,10 +7,22 @@ const { CredentialStore } = require('../src/credential-store.cjs');
 const { DesktopApiClient } = require('../src/desktop-api-client.cjs');
 const { loadOrCreateDeviceUuid } = require('../src/device-identity.cjs');
 const { ActivityStore } = require('../src/activity-store.cjs');
+const { businessDayBounds } = require('../src/business-day.cjs');
 
 function temporaryDirectory(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
+
+test('business-day boundaries follow the configured timezone including daylight-saving changes', () => {
+  assert.deepEqual(businessDayBounds(new Date('2026-12-10T00:30:00.000Z'), 'Asia/Kolkata'), {
+    startUtc: '2026-12-09T18:30:00.000Z',
+    endUtc: '2026-12-10T18:30:00.000Z',
+  });
+  assert.deepEqual(businessDayBounds(new Date('2026-03-08T16:00:00.000Z'), 'America/New_York'), {
+    startUtc: '2026-03-08T05:00:00.000Z',
+    endUtc: '2026-03-09T04:00:00.000Z',
+  });
+});
 
 test('credentials are encrypted at rest and decryption stays in the main process module', () => {
   const directory = temporaryDirectory('eev-credential-store-');
@@ -99,6 +111,48 @@ test('desktop heartbeat sends office location only after explicit sharing is ena
   assert.equal(JSON.parse(request.body).location_sharing_enabled, true);
 });
 
+test('paired desktop can send an online pre-session heartbeat without collection authorization', async () => {
+  let request;
+  const client = new DesktopApiClient('https://hrms.example.test', {
+    fetchImpl: async (url, options) => {
+      request = { url, options };
+      return { ok: true, json: async () => ({ data: {
+        connection_state: 'online', browser_session_active: false, authorized_for_collection: false,
+      } }) };
+    },
+  });
+
+  const response = await client.heartbeat('device-token', 'unknown', '2026-12-10T10:00:00.000Z', null);
+
+  assert.equal(request.url, 'https://hrms.example.test/api/v1/desktop/heartbeat');
+  assert.deepEqual(JSON.parse(request.options.body), {
+    activity_state: 'unknown', client_time_utc: '2026-12-10T10:00:00.000Z', system_access_session_id: null,
+  });
+  assert.equal(response.connection_state, 'online');
+  assert.equal(response.browser_session_active, false);
+  assert.equal(response.authorized_for_collection, false);
+});
+
+test('heartbeat and session handoff tolerate a slow server without extending activity batch uploads', async () => {
+  const originalTimeout = AbortSignal.timeout;
+  const durations = [];
+  AbortSignal.timeout = (milliseconds) => {
+    durations.push(milliseconds);
+    return originalTimeout(milliseconds);
+  };
+  try {
+    const client = new DesktopApiClient('https://hrms.example.test', {
+      fetchImpl: async () => ({ ok: true, json: async () => ({ data: {} }) }),
+    });
+    await client.heartbeat('device-token', 'unknown', '2026-12-10T10:00:00.000Z', null);
+    await client.consumeSessionHandoff('device-token', 'a'.repeat(64));
+    await client.syncBatch('device-token', { intervals: [] });
+    assert.deepEqual(durations, [75000, 75000, 15000]);
+  } finally {
+    AbortSignal.timeout = originalTimeout;
+  }
+});
+
 test('pairing enrollment is exchanged only with the configured HTTPS origin', async () => {
   let request;
   const client = new DesktopApiClient('https://hrms.example.test', {
@@ -177,6 +231,110 @@ test('todaySummary aggregates active, idle, productivity, and sync counts accura
     assert.equal(summary.pendingCount, 2);
     assert.equal(summary.syncedCount, 0);
     assert.equal(summary.productivityPercent, 75);
+    assert.equal(summary.unverifiedSeconds, 0);
+  } finally {
+    store.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('todaySummary excludes offline and unknown intervals from active input metrics', () => {
+  const directory = temporaryDirectory('eev-summary-connectivity-');
+  const store = new ActivityStore(path.join(directory, 'activity.sqlite'));
+  try {
+    const lease = { lease_id: 'lease-connectivity', expires_at_utc: '2026-12-07T12:00:00.000Z' };
+    for (const [sessionRef, state, connectivityState, start, end] of [
+      ['s-connected-active', 'active', 'connected', '09:00:00', '09:00:30'],
+      ['s-connected-idle', 'idle', 'connected', '09:00:30', '09:01:00'],
+      ['s-offline-active', 'active', 'offline', '09:01:00', '09:02:00'],
+      ['s-unknown-idle', 'idle', 'unknown', '09:02:00', '09:03:00'],
+    ]) {
+      store.start({
+        sessionRef, state, connectivityState,
+        startedAt: `2026-12-07T${start}.000Z`,
+        authorization: { serverSessionId: '10', workModeIntervalId: '20', offlineLease: lease },
+      });
+      store.end(sessionRef, `2026-12-07T${end}.000Z`, 'test_end');
+    }
+
+    const summary = store.todaySummary('2026-12-07T00:00:00.000Z');
+    assert.equal(summary.activeSeconds, 30);
+    assert.equal(summary.idleSeconds, 30);
+    assert.equal(summary.unverifiedSeconds, 120);
+    assert.equal(summary.productivityPercent, 50);
+  } finally {
+    store.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('todaySummary aggregates fractional seconds before rounding each metric', () => {
+  const directory = temporaryDirectory('eev-summary-rounding-');
+  const store = new ActivityStore(path.join(directory, 'activity.sqlite'));
+  try {
+    const lease = { lease_id: 'lease-rounding', expires_at_utc: '2026-12-07T12:00:00.000Z' };
+    for (let index = 0; index < 3; index += 1) {
+      const start = new Date(Date.parse('2026-12-07T09:00:00.000Z') + index * 1500);
+      store.start({
+        sessionRef: `s-rounding-${index}`, state: 'active', connectivityState: 'connected',
+        startedAt: start.toISOString(),
+        authorization: { serverSessionId: '10', workModeIntervalId: '20', offlineLease: lease },
+      });
+      store.end(`s-rounding-${index}`, new Date(start.getTime() + 1500).toISOString(), 'test_end');
+    }
+
+    const summary = store.todaySummary('2026-12-07T00:00:00.000Z');
+    assert.equal(summary.activeSeconds, 4);
+    assert.equal(summary.idleSeconds, 0);
+    assert.equal(summary.productivityPercent, 100);
+  } finally {
+    store.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('todaySummary clips intervals at the configured business-day boundaries', () => {
+  const directory = temporaryDirectory('eev-summary-business-day-');
+  const store = new ActivityStore(path.join(directory, 'activity.sqlite'));
+  try {
+    const bounds = businessDayBounds(new Date('2026-12-10T00:30:00.000Z'), 'Asia/Kolkata');
+    for (const [sessionRef, state, start, end] of [
+      ['prior-midnight-active', 'active', '2026-12-09T18:29:58.000Z', '2026-12-09T18:30:02.000Z'],
+      ['next-midnight-idle', 'idle', '2026-12-10T18:29:58.000Z', '2026-12-10T18:30:02.000Z'],
+    ]) {
+      store.start({ sessionRef, state, connectivityState: 'connected', startedAt: start });
+      store.end(sessionRef, end, 'test_end');
+    }
+
+    const summary = store.todaySummary(bounds.startUtc, bounds.endUtc);
+    assert.equal(summary.activeSeconds, 2);
+    assert.equal(summary.idleSeconds, 2);
+    assert.equal(summary.productivityPercent, 50);
+  } finally {
+    store.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('pending server batches preserve the local interval end reason', () => {
+  const directory = temporaryDirectory('eev-end-reason-');
+  const store = new ActivityStore(path.join(directory, 'activity.sqlite'));
+  try {
+    const authorization = {
+      serverSessionId: '41',
+      workModeIntervalId: '42',
+      offlineLease: {
+        lease_id: 'lease-end-reason',
+        expires_at_utc: '2026-12-09T10:00:00.000Z',
+      },
+    };
+    store.start({
+      sessionRef: 'reason-session', state: 'active', connectivityState: 'connected',
+      startedAt: '2026-12-09T09:00:00.000Z', authorization,
+    });
+    store.end('reason-session', '2026-12-09T09:00:05.000Z', 'screen_locked');
+
+    assert.equal(store.pendingBatches(50)[0][0].end_reason, 'screen_locked');
   } finally {
     store.close();
     fs.rmSync(directory, { recursive: true, force: true });

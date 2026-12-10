@@ -3,11 +3,58 @@
 namespace Tests\Unit;
 
 use App\Services\Attendance\WorkModeSummaryCalculator;
+use Carbon\CarbonImmutable;
 use InvalidArgumentException;
 use PHPUnit\Framework\TestCase;
 
 class WorkModeSummaryCalculatorTest extends TestCase
 {
+    public function test_one_hour_and_eight_hour_synthetic_replays_reconcile_every_tracked_bucket_to_elapsed_time(): void
+    {
+        foreach ([1, 8] as $hours) {
+            $start = CarbonImmutable::parse('2026-12-09T09:00:00Z');
+            $end = $start->addHours($hours);
+            $breaks = $modes = $activity = [];
+            for ($hour = 0; $hour < $hours; $hour++) {
+                $base = $start->addHours($hour);
+                $at = static fn (int $minute): string => $base->addMinutes($minute)->format('Y-m-d\\TH:i:s\\Z');
+                $breaks[] = ['started_at_utc' => $at(20), 'ended_at_utc' => $at(25)];
+                $modes[] = ['mode' => 'SYSTEM_WORK', 'started_at_utc' => $at(0), 'ended_at_utc' => $at(20)];
+                $modes[] = ['mode' => 'NON_SYSTEM_WORK', 'started_at_utc' => $at(25), 'ended_at_utc' => $at(45)];
+                $modes[] = ['mode' => 'SYSTEM_WORK', 'started_at_utc' => $at(45), 'ended_at_utc' => $at(60)];
+                $activity[] = ['activity_state' => 'system_active', 'connection_state' => 'connected', 'started_at_utc' => $at(0), 'ended_at_utc' => $at(10)];
+                $activity[] = ['activity_state' => 'system_idle', 'connection_state' => 'connected', 'started_at_utc' => $at(10), 'ended_at_utc' => $at(15)];
+                $activity[] = ['activity_state' => 'system_active', 'connection_state' => 'offline', 'started_at_utc' => $at(15), 'ended_at_utc' => $at(20)];
+                $activity[] = ['activity_state' => 'system_active', 'connection_state' => 'connected', 'started_at_utc' => $at(45), 'ended_at_utc' => $at(50)];
+                $activity[] = ['activity_state' => 'system_idle', 'connection_state' => 'connected', 'started_at_utc' => $at(50), 'ended_at_utc' => $at(53)];
+                $activity[] = ['activity_state' => 'system_active', 'connection_state' => 'unknown', 'started_at_utc' => $at(53), 'ended_at_utc' => $at(55)];
+            }
+
+            $result = (new WorkModeSummaryCalculator)->calculateActivity(
+                [['started_at_utc' => $start, 'ended_at_utc' => $end]],
+                $breaks,
+                $modes,
+                $activity,
+                null,
+                null,
+                0,
+            );
+
+            self::assertSame($hours * 3600, $result['gross_recorded_seconds']);
+            self::assertSame($hours * 300, $result['break_seconds']);
+            self::assertSame($hours * 900, $result['system_active_seconds']);
+            self::assertSame($hours * 480, $result['system_idle_seconds']);
+            self::assertSame($hours * 300, $result['offline_seconds']);
+            self::assertSame($hours * 1200, $result['declared_non_system_seconds']);
+            self::assertSame($hours * 420, $result['unknown_or_unverified_seconds']);
+            self::assertSame(
+                $result['gross_recorded_seconds'],
+                $result['system_active_seconds'] + $result['system_idle_seconds'] + $result['offline_seconds']
+                    + $result['declared_non_system_seconds'] + $result['unknown_or_unverified_seconds'] + $result['break_seconds'],
+            );
+        }
+    }
+
     public function test_activity_summary_keeps_overnight_work_breaks_and_overtime_evidence_separate(): void
     {
         $result = (new WorkModeSummaryCalculator)->calculateActivity(

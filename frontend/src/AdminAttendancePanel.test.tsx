@@ -48,6 +48,22 @@ describe('AdminAttendancePanel', () => {
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
+      if (url.includes('/api/v1/attendance/admin/legacy-unpaired-sessions')) {
+        return new Response(
+          JSON.stringify({
+            data: [{
+              employee_id: 19,
+              employee: 'Legacy Worker',
+              attendance_session_id: 42,
+              check_in_at_utc: '2026-12-01T03:30:00Z',
+              mode: 'office',
+              reason: 'no paired device',
+            }],
+            meta: { current_page: 1, per_page: 50, total: 1, last_page: 1 },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
       return new Response(JSON.stringify({ message: 'Server error' }), {
         status: 500,
         headers: { 'Content-Type': 'application/json' },
@@ -69,5 +85,11 @@ describe('AdminAttendancePanel', () => {
     await waitFor(() => {
       expect(screen.getByText(/Failed to load exceptions & TCR reports/i)).toBeTruthy();
     });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Legacy Unpaired Sessions' }));
+    expect(await screen.findByText('Legacy Worker')).toBeTruthy();
+    expect(screen.getByText('no paired device')).toBeTruthy();
+    expect(screen.getByText('#42')).toBeTruthy();
+    expect(screen.getByText(/Read-only review/)).toBeTruthy();
   });
 });

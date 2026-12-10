@@ -83,10 +83,14 @@ export function EmployeeWorkspaceDashboard({
 
   const dashboardQuery = useQuery({
     queryKey: ['workspace-dashboard', 'Employee'],
-    queryFn: () => api<DashboardData>('/api/v1/dashboard'),
+    // Render's free instance can take a while to wake up. Bound the wait so a
+    // stalled dashboard request eventually shows its Retry state instead of
+    // leaving the workspace in a permanent loading state.
+    queryFn: () => api<DashboardData>('/api/v1/dashboard', { signal: AbortSignal.timeout(60_000) }),
     staleTime: 120_000,
     refetchInterval: 120_000,
     refetchIntervalInBackground: false,
+    retry: false,
   });
 
   const daysQuery = useQuery({
@@ -167,6 +171,7 @@ export function EmployeeWorkspaceDashboard({
   const desktopReadinessMessage = desktopReadinessQuery.data?.data?.message ?? 'EEV Workforce Desktop must be installed, paired, open, and connected before you can clock in.';
 
   const sections = dashboardQuery.data?.data?.sections ?? {};
+  const dashboardOverviewUnavailable = asRecord(sections.workspace_overview).availability === 'unavailable';
   const profile = asRecord(isSectionAvailable(sections.profile) ? sections.profile?.data : null);
   const attendanceToday = asRecord(isSectionAvailable(sections.attendance_today) ? sections.attendance_today?.data : null);
   const workState = asRecord(isSectionAvailable(sections.current_work_state) ? sections.current_work_state?.data : null);
@@ -346,21 +351,9 @@ export function EmployeeWorkspaceDashboard({
         });
         const sessionId = Number(attendance.data?.id ?? 0);
         if (!Number.isSafeInteger(sessionId) || sessionId < 1) {
-          return { payload: attendance, activityStarted: false, activityError: 'The attendance session was saved, but its session ID was not returned. Refresh before starting activity tracking.' };
+          return { payload: attendance, activityStarted: false, activityError: 'The server did not return the new work session. Refresh before continuing.' };
         }
-        try {
-          await api(`/api/v1/attendance/work-sessions/${sessionId}/work-mode`, {
-            method: 'POST',
-            body: JSON.stringify({
-              mode: activityMode,
-              ...(activityMode === 'NON_SYSTEM_WORK' ? { non_system_category: 'meeting', description: 'Workday activity logged from the employee dashboard' } : {}),
-            }),
-          });
-          return { payload: attendance, activityStarted: true, activityError: null };
-        } catch (error) {
-          const message = error instanceof ApiError ? error.message : error instanceof Error ? error.message : 'Activity tracking did not start.';
-          return { payload: attendance, activityStarted: false, activityError: message };
-        }
+        return { payload: attendance, activityStarted: true, activityError: null };
       }
       if (!activeSession) throw new Error('No active session is open right now.');
       if (kind === 'checkout') {
@@ -399,6 +392,7 @@ export function EmployeeWorkspaceDashboard({
         const resumedMode = asRecord(payload.data).resumed_work_mode;
         if (resumedMode === 'SYSTEM_WORK' || resumedMode === 'NON_SYSTEM_WORK') setActivityModeOverride(resumedMode);
       }
+      if (kind === 'checkin') setActivityModeOverride(activityMode);
       if (kind === 'checkout') setActivityModeOverride(null);
       if (kind === 'checkin' && response.activityStarted !== true && typeof response.activityError === 'string') {
         setActionNotice({ text: `${label} ${response.activityError}`, error: true });
@@ -672,29 +666,17 @@ export function EmployeeWorkspaceDashboard({
         </div>
       </div>
 
-      {!activeSession && !desktopReady && (
-        <div className="bn2" role="status" style={{ borderColor: '#d98a1f', padding: '12px 18px' }}>
-          <span className="f1">{desktopReadinessMessage}</span>
-          <button type="button" className="gh" onClick={() => void desktopReadinessQuery.refetch()}>Check desktop availability</button>
-        </div>
-      )}
-      {activeSession && activityMode === 'SYSTEM_WORK' && !desktopReady && (
-        <div className="bn2" role="alert" style={{ borderColor: '#e8735a', padding: '12px 18px' }}>
-          <span className="f1">Desktop heartbeat lost — System Work tracking is paused until desktop reconnects, or switch to Non-System Work (Manual).</span>
-          <button type="button" className="gh" onClick={() => void desktopReadinessQuery.refetch()}>Check desktop availability</button>
-        </div>
-      )}
-
       {dashboardQuery.isPending && <p role="status" className="status">Loading your workspace metrics…</p>}
-      {dashboardQuery.isError && (
-        <div className="bn2" role="alert" style={{ borderColor: '#c0392b' }}>
+      {(dashboardQuery.isError || dashboardOverviewUnavailable) && (
+        <section className="c" role="status" aria-label="Workspace overview status" style={{ borderColor: '#c0392b' }}>
+          <h3>Workspace overview is temporarily unavailable</h3>
           <span>
             {dashboardQuery.error instanceof ApiError && dashboardQuery.error.status === 403
               ? 'Your account is not authorized for the Employee dashboard.'
-              : 'Live dashboard metrics could not be loaded right now.'}
+              : 'The overview metrics could not be loaded. Attendance, timer, and other live cards continue to use their own data sources.'}
           </span>
           <button type="button" className="gh" onClick={() => void dashboardQuery.refetch()}>Retry</button>
-        </div>
+        </section>
       )}
       {actionNotice && (
         <div className="bn2" role={actionNotice.error ? 'alert' : 'status'} style={actionNotice.error ? { borderColor: '#e8735a', padding: '12px 18px' } : { padding: '12px 18px' }}>
@@ -835,7 +817,8 @@ export function EmployeeWorkspaceDashboard({
             <button
               type="button"
               className="xb p"
-              disabled={!activeSession || Boolean(activeBreak) || sessionActionMutation.isPending}
+              disabled={!activeSession || !desktopReady || Boolean(activeBreak) || sessionActionMutation.isPending}
+              title={!desktopReady ? desktopReadinessMessage : undefined}
               onClick={() => sessionActionMutation.mutate('break-start')}
             >
               Start Break
@@ -865,7 +848,8 @@ export function EmployeeWorkspaceDashboard({
             <button
               type="button"
               className={`xt ${activityMode === 'SYSTEM_WORK' ? 'on' : ''}`}
-              disabled={workModeMutation.isPending || Boolean(activeBreak) || (Boolean(activeSession) && currentWorkModeQuery.data?.data?.mode === 'SYSTEM_WORK')}
+              disabled={!desktopReady || workModeMutation.isPending || Boolean(activeBreak) || (Boolean(activeSession) && currentWorkModeQuery.data?.data?.mode === 'SYSTEM_WORK')}
+              title={!desktopReady ? desktopReadinessMessage : undefined}
               onClick={() => workModeMutation.mutate('SYSTEM_WORK')}
             >
               <PortalIcon name="mon" size={22} />
@@ -875,7 +859,8 @@ export function EmployeeWorkspaceDashboard({
             <button
               type="button"
               className={`xt ${activityMode === 'NON_SYSTEM_WORK' ? 'on' : ''}`}
-              disabled={workModeMutation.isPending || Boolean(activeBreak) || (Boolean(activeSession) && currentWorkModeQuery.data?.data?.mode === 'NON_SYSTEM_WORK')}
+              disabled={!desktopReady || workModeMutation.isPending || Boolean(activeBreak) || (Boolean(activeSession) && currentWorkModeQuery.data?.data?.mode === 'NON_SYSTEM_WORK')}
+              title={!desktopReady ? desktopReadinessMessage : undefined}
               onClick={() => workModeMutation.mutate('NON_SYSTEM_WORK')}
             >
               <PortalIcon name="clip" size={22} />
@@ -890,7 +875,7 @@ export function EmployeeWorkspaceDashboard({
                 {liveProductivityPct !== null ? <span style={{ color: '#5ee0a0', fontWeight: 700 }}> · {liveProductivityPct}% active input</span> : null}
               </div>
             ) : 'EEV Workforce Desktop must be installed, paired, open, and connected before either work mode can clock in.'}
-            <small style={{ display: 'block', marginTop: 6 }}>The server verifies a fresh desktop heartbeat and the secure link to this browser session before creating attendance.</small>
+            <small style={{ display: 'block', marginTop: 6 }}>Both tracked and manual activity require an active paired EEV desktop with a fresh server heartbeat.</small>
           </div>
         </section>
       </div>

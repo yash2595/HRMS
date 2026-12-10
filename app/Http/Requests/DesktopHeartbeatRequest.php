@@ -22,9 +22,11 @@ class DesktopHeartbeatRequest extends FormRequest
     public function rules(): array
     {
         return [
+            'idle_threshold_seconds' => ['prohibited'],
+            'idleThresholdSeconds' => ['prohibited'],
             'activity_state' => ['required', 'in:system_active,system_idle,unknown'],
             'client_time_utc' => ['required', 'string', 'regex:/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z\z/D'],
-            'system_access_session_id' => ['required', 'integer', 'min:1'],
+            'system_access_session_id' => ['nullable', 'integer', 'min:1'],
             'location_sharing_enabled' => ['sometimes', 'boolean'],
             'location_sample' => ['sometimes', 'array:latitude,longitude,accuracy_meters,captured_at_utc'],
             'location_sample.latitude' => ['required_with:location_sample', 'numeric', 'between:-90,90'],

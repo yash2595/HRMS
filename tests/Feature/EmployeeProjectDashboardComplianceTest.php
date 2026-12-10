@@ -230,11 +230,13 @@ class EmployeeProjectDashboardComplianceTest extends TestCase
         Schema::create('audit_logs', function (Blueprint $table): void {
             $table->id();
             $table->unsignedBigInteger('actor_user_id')->nullable();
+            $table->string('actor_role', 64)->nullable();
             $table->string('action');
             $table->string('entity_type')->nullable();
             $table->unsignedBigInteger('entity_id')->nullable();
             $table->text('before_state')->nullable();
             $table->text('after_state')->nullable();
+            $table->string('ip_address', 45)->nullable();
             $table->timestamp('occurred_at_utc')->nullable();
         });
     }
@@ -243,6 +245,7 @@ class EmployeeProjectDashboardComplianceTest extends TestCase
     {
         Role::firstOrCreate(['name' => 'Employee', 'guard_name' => 'web']);
         Role::firstOrCreate(['name' => 'Manager', 'guard_name' => 'web']);
+        Role::firstOrCreate(['name' => 'Team Leader', 'guard_name' => 'web']);
         foreach (['projects.view.own', 'projects.tasks.progress.own', 'projects.tasks.manage', 'projects.tasks.review', 'projects.view.all', 'projects.manage.all'] as $perm) {
             Permission::firstOrCreate(['name' => $perm, 'guard_name' => 'web']);
         }

@@ -285,11 +285,20 @@ class WorkScheduleService
 
     public function setDay(User $actor, int $scheduleId, int $dayOfWeek, bool $isWeeklyOff, ?int $shiftId): WeeklyWorkScheduleDay
     {
-        if ($dayOfWeek < 0 || $dayOfWeek > 6 || $isWeeklyOff === ($shiftId !== null)) {
-            throw ValidationException::withMessages(['schedule_day' => 'Choose one valid weekday and either a weekly off or one shift.']);
+        return $this->setDayShifts($actor, $scheduleId, $dayOfWeek, $isWeeklyOff,
+            $isWeeklyOff || $shiftId === null ? [] : [$shiftId]);
+    }
+
+    /** @param list<int> $shiftIds */
+    public function setDayShifts(User $actor, int $scheduleId, int $dayOfWeek, bool $isWeeklyOff, array $shiftIds): WeeklyWorkScheduleDay
+    {
+        $shiftIds = array_values(array_unique(array_map('intval', $shiftIds)));
+        sort($shiftIds);
+        if ($dayOfWeek < 0 || $dayOfWeek > 6 || ($isWeeklyOff && $shiftIds !== []) || (! $isWeeklyOff && $shiftIds === [])) {
+            throw ValidationException::withMessages(['schedule_day' => 'Choose a valid weekday and either a weekly off or one or more shifts.']);
         }
 
-        return DB::transaction(function () use ($actor, $scheduleId, $dayOfWeek, $isWeeklyOff, $shiftId): WeeklyWorkScheduleDay {
+        return DB::transaction(function () use ($actor, $scheduleId, $dayOfWeek, $isWeeklyOff, $shiftIds): WeeklyWorkScheduleDay {
             $currentActor = $this->lockedActor($actor);
             $schedule = WeeklyWorkSchedule::query()->whereKey($scheduleId)->lockForUpdate()->firstOrFail();
             $this->assertScheduleScope($currentActor, $schedule->department_id, $schedule->team_id);
@@ -298,21 +307,25 @@ class WorkScheduleService
                 throw ValidationException::withMessages(['schedule' => 'Published schedule versions are immutable. Create a new version to change the week.']);
             }
 
-            if ($shiftId !== null && ! Shift::query()->whereKey($shiftId)->where('status', 'published')->sharedLock()->exists()) {
+            $publishedShiftIds = Shift::query()->whereIn('id', $shiftIds)->where('status', 'published')
+                ->orderBy('id')->sharedLock()->pluck('id')->map(fn ($id): int => (int) $id)->all();
+            if ($publishedShiftIds !== $shiftIds) {
                 throw ValidationException::withMessages(['shift' => 'A workday must reference a published shift.']);
             }
 
             $day = WeeklyWorkScheduleDay::query()->where('weekly_work_schedule_id', $schedule->id)
-                ->where('day_of_week', $dayOfWeek)->lockForUpdate()->first();
-            $before = $day?->only(['day_of_week', 'shift_id', 'is_weekly_off']);
+                ->with('additionalShifts')->where('day_of_week', $dayOfWeek)->lockForUpdate()->first();
+            $before = $day === null ? null : $this->scheduleDayAuditState($day);
             $day ??= new WeeklyWorkScheduleDay(['weekly_work_schedule_id' => $schedule->id, 'day_of_week' => $dayOfWeek]);
-            $day->fill(
-                ['is_weekly_off' => $isWeeklyOff, 'shift_id' => $shiftId],
-            );
+            $day->fill(['is_weekly_off' => $isWeeklyOff, 'shift_id' => $shiftIds[0] ?? null]);
             $day->save();
-            $this->audit->record($currentActor, 'schedule.weekday_updated', 'weekly_work_schedule', $schedule->id, $before, $day->only(['day_of_week', 'shift_id', 'is_weekly_off']));
+            $day->additionalShifts()->sync(array_slice($shiftIds, 1));
+            $this->assertScheduleShiftIntervalsDoNotOverlap($schedule->refresh());
+            $day->load(['shift', 'additionalShifts']);
+            $this->audit->record($currentActor, 'schedule.weekday_updated', 'weekly_work_schedule', $schedule->id,
+                $before, $this->scheduleDayAuditState($day));
 
-            return $day->refresh();
+            return $day;
         }, 3);
     }
 
@@ -322,20 +335,24 @@ class WorkScheduleService
             $currentActor = $this->lockedActor($actor);
             $schedule = WeeklyWorkSchedule::query()->whereKey($scheduleId)->lockForUpdate()->firstOrFail();
             $this->assertScheduleScope($currentActor, $schedule->department_id, $schedule->team_id);
-            $days = $schedule->days()->with('shift')->orderBy('day_of_week')->get();
+            $days = $schedule->days()->with(['shift', 'additionalShifts'])->orderBy('day_of_week')->get();
 
             if ($schedule->status !== 'draft' || $days->count() !== 7 || $days->pluck('day_of_week')->all() !== range(0, 6)) {
                 throw ValidationException::withMessages(['schedule' => 'A draft schedule needs exactly one entry for each weekday before publishing.']);
             }
 
-            $shiftIds = $days->pluck('shift_id')->filter()->unique()->sort()->values();
+            $shiftIds = $days->flatMap(fn (WeeklyWorkScheduleDay $day): array => $this->scheduleDayShiftIds($day))
+                ->unique()->sort()->values();
             $lockedShifts = Shift::query()->whereIn('id', $shiftIds)->orderBy('id')->sharedLock()->get()->keyBy('id');
             foreach ($days as $day) {
-                if ($day->is_weekly_off !== ($day->shift_id === null)
-                    || ($day->shift_id !== null && $lockedShifts->get($day->shift_id)?->status !== 'published')) {
+                $dayShiftIds = $this->scheduleDayShiftIds($day);
+                if ($day->is_weekly_off !== ($dayShiftIds === [])
+                    || collect($dayShiftIds)->contains(fn (int $shiftId): bool => $lockedShifts->get($shiftId)?->status !== 'published')) {
                     throw ValidationException::withMessages(['schedule' => 'Schedule days must use weekly offs or published shifts.']);
                 }
             }
+
+            $this->assertScheduleShiftIntervalsDoNotOverlap($schedule);
 
             $before = $this->scheduleAuditState($schedule);
             $schedule->status = 'published';
@@ -646,17 +663,67 @@ class WorkScheduleService
 
     private function assertScheduleShiftsAssignable(WeeklyWorkSchedule $schedule): void
     {
-        $days = $schedule->days()->orderBy('day_of_week')->get(['day_of_week', 'shift_id', 'is_weekly_off']);
+        $days = $schedule->days()->with(['shift', 'additionalShifts'])->orderBy('day_of_week')->get();
         if ($days->count() !== 7 || $days->pluck('day_of_week')->all() !== range(0, 6)) {
             throw ValidationException::withMessages(['schedule' => 'Only a complete published schedule can be assigned.']);
         }
 
-        $shiftIds = $days->pluck('shift_id')->filter()->unique()->sort()->values();
+        $shiftIds = $days->flatMap(fn (WeeklyWorkScheduleDay $day): array => $this->scheduleDayShiftIds($day))
+            ->unique()->sort()->values();
         $shifts = Shift::query()->whereIn('id', $shiftIds)->orderBy('id')->sharedLock()->get()->keyBy('id');
         foreach ($days as $day) {
-            if ($day->is_weekly_off !== ($day->shift_id === null)
-                || ($day->shift_id !== null && $shifts->get($day->shift_id)?->status !== 'published')) {
+            $dayShiftIds = $this->scheduleDayShiftIds($day);
+            if ($day->is_weekly_off !== ($dayShiftIds === [])
+                || collect($dayShiftIds)->contains(fn (int $shiftId): bool => $shifts->get($shiftId)?->status !== 'published')) {
                 throw ValidationException::withMessages(['schedule' => 'A schedule containing an archived or invalid shift cannot receive new assignments.']);
+            }
+        }
+
+        $this->assertScheduleShiftIntervalsDoNotOverlap($schedule);
+    }
+
+    /** @return list<int> */
+    private function scheduleDayShiftIds(WeeklyWorkScheduleDay $day): array
+    {
+        return collect([$day->shift_id, ...$day->additionalShifts->pluck('id')->all()])
+            ->filter()->map(fn ($id): int => (int) $id)->unique()->values()->all();
+    }
+
+    /** @return array<string, mixed> */
+    private function scheduleDayAuditState(WeeklyWorkScheduleDay $day): array
+    {
+        return [
+            'day_of_week' => (int) $day->day_of_week,
+            'is_weekly_off' => (bool) $day->is_weekly_off,
+            'shift_ids' => $this->scheduleDayShiftIds($day),
+        ];
+    }
+
+    private function assertScheduleShiftIntervalsDoNotOverlap(WeeklyWorkSchedule $schedule): void
+    {
+        $days = $schedule->days()->with(['shift', 'additionalShifts'])->orderBy('day_of_week')->get();
+        $intervals = [];
+        foreach ($days as $day) {
+            foreach (collect([$day->shift, ...$day->additionalShifts])->filter() as $shift) {
+                $startText = substr((string) $shift->start_time, 0, 5);
+                $endText = substr((string) $shift->end_time, 0, 5);
+                $start = ((int) substr($startText, 0, 2) * 60) + (int) substr($startText, 3, 2);
+                $end = ((int) substr($endText, 0, 2) * 60) + (int) substr($endText, 3, 2);
+                if ($end <= $start) {
+                    $end += 1440;
+                }
+                $intervals[] = [((int) $day->day_of_week * 1440) + $start, ((int) $day->day_of_week * 1440) + $end];
+            }
+        }
+
+        $weekMinutes = 7 * 1440;
+        foreach ($intervals as $index => [$start, $end]) {
+            foreach (array_slice($intervals, $index + 1) as [$otherStart, $otherEnd]) {
+                foreach ([-$weekMinutes, 0, $weekMinutes] as $weekOffset) {
+                    if (max($start, $otherStart + $weekOffset) < min($end, $otherEnd + $weekOffset)) {
+                        throw ValidationException::withMessages(['schedule_day' => 'Shift intervals in one weekly schedule cannot overlap.']);
+                    }
+                }
             }
         }
     }

@@ -10,6 +10,7 @@ use App\Http\Controllers\Api\V1\AttendanceQueryController;
 use App\Http\Controllers\Api\V1\AttendanceReconciliationController;
 use App\Http\Controllers\Api\V1\AdminDashboardController;
 use App\Http\Controllers\Api\V1\AttendanceSessionController;
+use App\Http\Controllers\Api\V1\DesktopClockInExemptionController;
 use App\Http\Controllers\Api\V1\AttendanceWorkSummaryController;
 use App\Http\Controllers\Api\V1\BiometricDeviceIngestionController;
 use App\Http\Controllers\Api\V1\BiometricManagementController;
@@ -32,6 +33,8 @@ use App\Http\Controllers\Api\V1\EmployeeProvisioningController;
 use App\Http\Controllers\Api\V1\EmployeeWfhRequestController;
 use App\Http\Controllers\Api\V1\HolidayManagementController;
 use App\Http\Controllers\Api\V1\LeaveManagementController;
+use App\Http\Controllers\Api\V1\LoginGeofenceExemptionController;
+use App\Http\Controllers\Api\V1\LegacyAttendanceSessionController;
 use App\Http\Controllers\Api\V1\MeController;
 use App\Http\Controllers\Api\V1\MeetingController;
 use App\Http\Controllers\Api\V1\MfaController;
@@ -118,6 +121,37 @@ Route::prefix('v1')
             ->name('api.v1.ai.capabilities');
         Route::post('/ai/assist', [AiAssistantController::class, 'assist'])
             ->middleware('throttle:5,1')->name('api.v1.ai.assist');
+
+        Route::get('/me/login-geofence-exemptions', [LoginGeofenceExemptionController::class, 'own'])
+            ->middleware('throttle:30,1')->name('api.v1.me.login-geofence-exemptions.index');
+        Route::post('/login-geofence-exemptions', [LoginGeofenceExemptionController::class, 'store'])
+            ->middleware('throttle:10,1')->name('api.v1.login-geofence-exemptions.store');
+        Route::get('/admin/login-geofence-exemptions', [LoginGeofenceExemptionController::class, 'index'])
+            ->middleware('throttle:30,1')->name('api.v1.admin.login-geofence-exemptions.index');
+        Route::get('/admin/login-geofence-exemptions/audit', [LoginGeofenceExemptionController::class, 'auditLog'])
+            ->middleware('throttle:30,1')->name('api.v1.admin.login-geofence-exemptions.audit');
+        Route::get('/attendance/admin/legacy-unpaired-sessions', [LegacyAttendanceSessionController::class, 'index'])
+            ->middleware('throttle:30,1')->name('api.v1.attendance.admin.legacy-unpaired-sessions');
+        Route::get('/me/desktop-clock-in-exemptions', [DesktopClockInExemptionController::class, 'own'])
+            ->middleware('throttle:30,1')->name('api.v1.me.desktop-clock-in-exemptions.index');
+        Route::post('/desktop-clock-in-exemptions', [DesktopClockInExemptionController::class, 'store'])
+            ->middleware('throttle:10,1')->name('api.v1.desktop-clock-in-exemptions.store');
+        Route::get('/admin/desktop-clock-in-exemptions', [DesktopClockInExemptionController::class, 'index'])
+            ->middleware('throttle:30,1')->name('api.v1.admin.desktop-clock-in-exemptions.index');
+        Route::get('/admin/desktop-clock-in-exemptions/audit', [DesktopClockInExemptionController::class, 'auditLog'])
+            ->middleware('throttle:30,1')->name('api.v1.admin.desktop-clock-in-exemptions.audit');
+        Route::post('/admin/desktop-clock-in-exemptions/{exemption}/approve', [DesktopClockInExemptionController::class, 'approve'])
+            ->whereNumber('exemption')->middleware('throttle:10,1')->name('api.v1.admin.desktop-clock-in-exemptions.approve');
+        Route::post('/admin/desktop-clock-in-exemptions/{exemption}/reject', [DesktopClockInExemptionController::class, 'reject'])
+            ->whereNumber('exemption')->middleware('throttle:10,1')->name('api.v1.admin.desktop-clock-in-exemptions.reject');
+        Route::post('/admin/desktop-clock-in-exemptions/{exemption}/revoke', [DesktopClockInExemptionController::class, 'revoke'])
+            ->whereNumber('exemption')->middleware('throttle:10,1')->name('api.v1.admin.desktop-clock-in-exemptions.revoke');
+        Route::post('/admin/login-geofence-exemptions/{exemption}/approve', [LoginGeofenceExemptionController::class, 'approve'])
+            ->whereNumber('exemption')->middleware('throttle:10,1')->name('api.v1.admin.login-geofence-exemptions.approve');
+        Route::post('/admin/login-geofence-exemptions/{exemption}/reject', [LoginGeofenceExemptionController::class, 'reject'])
+            ->whereNumber('exemption')->middleware('throttle:10,1')->name('api.v1.admin.login-geofence-exemptions.reject');
+        Route::post('/admin/login-geofence-exemptions/{exemption}/revoke', [LoginGeofenceExemptionController::class, 'revoke'])
+            ->whereNumber('exemption')->middleware('throttle:10,1')->name('api.v1.admin.login-geofence-exemptions.revoke');
 
         Route::get('/admin/system-settings', [AdminConfigurationController::class, 'settings'])
             ->name('api.v1.admin.system-settings.index');

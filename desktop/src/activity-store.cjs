@@ -139,40 +139,48 @@ class ActivityStore {
     `).all(Math.max(1, Math.min(100, Math.trunc(limit))));
   }
 
-  todaySummary(sinceUtcIso) {
+  todaySummary(sinceUtcIso, untilUtcIso = new Date().toISOString()) {
     const rows = this.database.prepare(`
-      SELECT state, started_at_utc, last_sampled_at_utc, ended_at_utc, duration_seconds, sync_state, sync_rejection, offline_lease_id, server_session_id
+      SELECT state, connectivity_state, started_at_utc, last_sampled_at_utc, ended_at_utc, duration_seconds, sync_state, sync_rejection, offline_lease_id, server_session_id
       FROM activity_intervals
-      WHERE started_at_utc >= ?
-    `).all(sinceUtcIso);
-    let activeSeconds = 0;
-    let idleSeconds = 0;
+      WHERE started_at_utc < ?
+        AND COALESCE(ended_at_utc, last_sampled_at_utc) > ?
+    `).all(untilUtcIso, sinceUtcIso);
+    const dayStartMs = Date.parse(sinceUtcIso);
+    const dayEndMs = Date.parse(untilUtcIso);
+    let activeMilliseconds = 0;
+    let idleMilliseconds = 0;
+    let unverifiedMilliseconds = 0;
     let pendingCount = 0;
     let syncedCount = 0;
     let rejectedCount = 0;
     for (const row of rows) {
-      const startMs = Date.parse(row.started_at_utc);
-      const endMs = Date.parse(row.ended_at_utc || row.last_sampled_at_utc);
-      const dur = Number.isFinite(row.duration_seconds)
-        ? Number(row.duration_seconds)
-        : (Number.isFinite(startMs) && Number.isFinite(endMs) ? Math.max(0, Math.floor((endMs - startMs) / 1000)) : 0);
-      if (row.state === 'active') activeSeconds += dur;
-      else if (row.state === 'idle') idleSeconds += dur;
-      if (row.ended_at_utc) {
+      const intervalStartMs = Date.parse(row.started_at_utc);
+      const intervalEndMs = Date.parse(row.ended_at_utc || row.last_sampled_at_utc);
+      if (!Number.isFinite(intervalStartMs) || !Number.isFinite(intervalEndMs)) continue;
+      const durationMs = Math.max(0, Math.min(intervalEndMs, dayEndMs) - Math.max(intervalStartMs, dayStartMs));
+      if (row.connectivity_state !== 'connected') unverifiedMilliseconds += durationMs;
+      else if (row.state === 'active') activeMilliseconds += durationMs;
+      else if (row.state === 'idle') idleMilliseconds += durationMs;
+      const endedAtMs = Date.parse(row.ended_at_utc || '');
+      if (row.ended_at_utc && endedAtMs >= dayStartMs && endedAtMs <= dayEndMs) {
         if (row.sync_state === 'synced') syncedCount += 1;
         else if (row.sync_rejection) rejectedCount += 1;
-        else if (dur >= 1) pendingCount += 1;
+        else if (durationMs >= 1000) pendingCount += 1;
       }
     }
+    const activeSeconds = Math.floor(activeMilliseconds / 1000);
+    const idleSeconds = Math.floor(idleMilliseconds / 1000);
+    const unverifiedSeconds = Math.floor(unverifiedMilliseconds / 1000);
     const total = activeSeconds + idleSeconds;
     const productivityPercent = total > 0 ? Math.round((activeSeconds / total) * 100) : null;
-    return { activeSeconds, idleSeconds, pendingCount, syncedCount, rejectedCount, productivityPercent };
+    return { activeSeconds, idleSeconds, unverifiedSeconds, pendingCount, syncedCount, rejectedCount, productivityPercent };
   }
 
   pendingBatches(limit = 50) {
     const rows = this.database.prepare(`
       SELECT sync_id, server_session_id, work_mode_interval_id, offline_lease_id,
-        offline_lease_json, state, connectivity_state, started_at_utc, ended_at_utc
+        offline_lease_json, state, connectivity_state, started_at_utc, ended_at_utc, end_reason
       FROM activity_intervals
       WHERE sync_state = 'pending' AND ended_at_utc IS NOT NULL
         AND sync_rejection IS NULL

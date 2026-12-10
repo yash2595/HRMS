@@ -11,12 +11,14 @@ use App\Models\Employee;
 use App\Models\User;
 use App\Services\Desktop\DesktopSessionHandoffService;
 use App\Services\Employees\EmployeeScopedAuthorization;
+use App\Services\Employees\NotificationPublisher;
 use App\Services\Employees\OrganizationAudit;
 use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\ValidationException;
 use LogicException;
 use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
@@ -39,7 +41,7 @@ class WorkModeService
     }
 
     /** @param array{mode: string, non_system_category?: string|null, description?: string|null} $data */
-    public function switch(User $actor, int $sessionId, array $data): AttendanceWorkModeInterval
+    public function switch(User $actor, int $sessionId, array $data, Request $request): AttendanceWorkModeInterval
     {
         $mode = (string) ($data['mode'] ?? '');
         $category = isset($data['non_system_category']) ? trim((string) $data['non_system_category']) : null;
@@ -57,9 +59,10 @@ class WorkModeService
             throw ValidationException::withMessages(['mode' => 'A supported work mode is required.']);
         }
         $employee = $this->attendance->ownEmployee($actor, 'attendance.sessions.manage-own');
-
-        return DB::transaction(function () use ($actor, $employee, $sessionId, $mode, $category, $description): AttendanceWorkModeInterval {
+        $this->desktopHandoffs->assertWorkStartAllowed($actor, $request, 'attendance_work_mode:'.$mode);
+        return DB::transaction(function () use ($actor, $employee, $sessionId, $mode, $category, $description, $request): AttendanceWorkModeInterval {
             $lockedEmployee = Employee::query()->whereKey($employee->getKey())->lockForUpdate()->firstOrFail();
+            $this->desktopHandoffs->assertWorkStartAllowed($actor, $request, 'attendance_work_mode:'.$mode);
             abort_unless($lockedEmployee->status === 'active' && $lockedEmployee->archived_at === null
                 && $lockedEmployee->employment_ended_at === null
                 && $this->authorization->hasPermission($actor, 'attendance.sessions.manage-own'), 403);
@@ -85,7 +88,7 @@ class WorkModeService
             }
             $latestEnd = AttendanceWorkModeInterval::query()->where('attendance_session_id', $sessionId)
                 ->orderByDesc('started_at_utc')->value('ended_at_utc');
-            if ($now->lessThanOrEqualTo($session->check_in_at_utc)
+            if ($now->lessThan($session->check_in_at_utc)
                 || ($latestEnd !== null && $now->lessThan(CarbonImmutable::parse($latestEnd)->utc()))) {
                 throw new ConflictHttpException('The work-mode timeline has conflicting boundaries.');
             }
@@ -119,19 +122,33 @@ class WorkModeService
 
     public function closeAllStaleSystemWorkOnHeartbeatLoss(): int
     {
-        $closed = 0;
-        $openIntervals = AttendanceWorkModeInterval::query()
-            ->with('employee.user')
-            ->where('mode', 'SYSTEM_WORK')
-            ->whereNull('ended_at_utc')
-            ->get();
+        if (! Schema::hasColumn('attendance_sessions', 'desktop_device_id')) {
+            return 0;
+        }
 
-        foreach ($openIntervals as $interval) {
-            if ($this->closeStaleSystemWorkOnHeartbeatLoss(
-                (int) $interval->attendance_session_id,
-                (int) $interval->employee_id,
-                $interval->employee?->user,
-            )) {
+        $cutoff = $this->pairingEnforcementCutoff();
+        if ($cutoff === null && ! Schema::hasColumn('attendance_sessions', 'desktop_pairing_enforced')) {
+            return 0;
+        }
+
+        $closed = 0;
+        $sessionsQuery = AttendanceSession::query()
+            ->where('status', 'active')
+            ->whereNull('check_out_at_utc')
+            ->whereNotNull('desktop_device_id');
+        if (Schema::hasColumn('attendance_sessions', 'desktop_pairing_enforced')) {
+            $sessionsQuery->where('desktop_pairing_enforced', true);
+        } else {
+            $sessionsQuery->where('check_in_at_utc', '>=', $cutoff->format('Y-m-d H:i:s.u'));
+        }
+        $allowlist = config('desktop.pairing_employee_allowlist', []);
+        if (is_array($allowlist) && $allowlist !== []) {
+            $sessionsQuery->whereIn('employee_id', array_map('intval', $allowlist));
+        }
+        $sessions = $sessionsQuery->get();
+
+        foreach ($sessions as $session) {
+            if ($this->closeStaleSystemWorkOnHeartbeatLoss((int) $session->getKey(), (int) $session->employee_id)) {
                 $closed++;
             }
         }
@@ -141,63 +158,213 @@ class WorkModeService
 
     public function closeStaleSystemWorkOnHeartbeatLoss(int $sessionId, int $employeeId, ?User $actor = null): bool
     {
-        $open = AttendanceWorkModeInterval::query()
-            ->where('attendance_session_id', $sessionId)
-            ->where('employee_id', $employeeId)
-            ->where('mode', 'SYSTEM_WORK')
-            ->whereNull('ended_at_utc')
-            ->first();
-        if ($open === null) {
+        if (! Schema::hasColumn('attendance_sessions', 'desktop_device_id')) {
             return false;
         }
-
+        $cutoff = $this->pairingEnforcementCutoff();
+        if ($cutoff === null && ! Schema::hasColumn('attendance_sessions', 'desktop_pairing_enforced')) {
+            return false;
+        }
         $now = CarbonImmutable::now('UTC');
         $maxAge = $this->desktopHandoffs->heartbeatMaxAgeSeconds();
         $grace = max(0, (int) config('desktop.mid_session_heartbeat_grace_seconds', 180));
         $countGrace = (bool) config('desktop.count_grace_period_as_tracked', false);
-        $latestRaw = Schema::hasTable('desktop_devices')
-            ? DB::table('desktop_devices')
-                ->where('employee_id', $employeeId)
-                ->where('status', 'active')
-                ->max('last_heartbeat_at_utc')
-            : null;
-        $latestHb = $latestRaw ? CarbonImmutable::parse((string) $latestRaw, 'UTC') : null;
-        $staleDeadline = $latestHb?->addSeconds($maxAge + $grace);
-        if ($staleDeadline !== null && $staleDeadline->greaterThan($now)) {
+        $identityColumns = ['id', 'employee_id', 'desktop_device_id', 'check_in_at_utc', 'check_in_source'];
+        if (Schema::hasColumn('attendance_sessions', 'desktop_pairing_enforced')) {
+            $identityColumns[] = 'desktop_pairing_enforced';
+        }
+        $identity = AttendanceSession::query()->whereKey($sessionId)->where('employee_id', $employeeId)
+            ->where('status', 'active')->whereNull('check_out_at_utc')
+            ->whereNotNull('desktop_device_id')
+            ->first($identityColumns);
+        if ($identity !== null && Schema::hasColumn('attendance_sessions', 'desktop_pairing_enforced')
+            && ! (bool) $identity->desktop_pairing_enforced) {
+            return false;
+        }
+        if ($identity !== null && ! Schema::hasColumn('attendance_sessions', 'desktop_pairing_enforced')
+            && ($cutoff === null || CarbonImmutable::parse($identity->check_in_at_utc, 'UTC')->lessThan($cutoff))) {
+            return false;
+        }
+        $allowlist = config('desktop.pairing_employee_allowlist', []);
+        if (is_array($allowlist) && $allowlist !== [] && ! in_array($employeeId, array_map('intval', $allowlist), true)) {
+            return false;
+        }
+        if ($identity === null || ! Schema::hasTable('desktop_devices')) {
             return false;
         }
 
-        return DB::transaction(function () use ($open, $actor, $latestHb, $grace, $countGrace, $now): bool {
-            $locked = AttendanceWorkModeInterval::query()->whereKey($open->getKey())->lockForUpdate()->first();
-            if ($locked === null || $locked->ended_at_utc !== null) {
+        $device = $identity->desktop_device_id === null ? null : DB::table('desktop_devices')
+            ->where('id', $identity->desktop_device_id)
+            ->first(['status', 'last_heartbeat_at_utc', 'credential_expires_at_utc', 'revoked_at_utc']);
+        $checkInAt = CarbonImmutable::parse($identity->check_in_at_utc, 'UTC');
+        if ($device === null && $identity->desktop_device_id === null) {
+            return false;
+        }
+
+        $latestHb = $device?->last_heartbeat_at_utc === null
+            ? null
+            : CarbonImmutable::parse((string) $device->last_heartbeat_at_utc, 'UTC');
+        $revokedAt = $device?->revoked_at_utc === null
+            ? null
+            : CarbonImmutable::parse((string) $device->revoked_at_utc, 'UTC');
+        $deviceRevoked = ($device === null && $identity->desktop_device_id !== null) || ($device !== null && ($device->status !== 'active'
+            || $device->credential_expires_at_utc === null
+            || CarbonImmutable::parse((string) $device->credential_expires_at_utc, 'UTC')->lessThanOrEqualTo($now)));
+        $heartbeatExpired = $latestHb === null || $latestHb->addSeconds($maxAge + $grace)->lessThanOrEqualTo($now);
+        if (! $deviceRevoked && ! $heartbeatExpired) {
+            return false;
+        }
+
+        return DB::transaction(function () use ($identity, $actor, $maxAge, $grace, $countGrace, $now, $cutoff): bool {
+            Employee::query()->whereKey($identity->employee_id)->lockForUpdate()->firstOrFail();
+            $session = AttendanceSession::query()->whereKey($identity->getKey())->lockForUpdate()->first();
+            if ($session === null || $session->check_out_at_utc !== null || $session->status !== 'active'
+                || $session->desktop_device_id === null
+                || (Schema::hasColumn('attendance_sessions', 'desktop_pairing_enforced')
+                    ? ! (bool) $session->desktop_pairing_enforced
+                    : ($cutoff === null || CarbonImmutable::parse($session->check_in_at_utc, 'UTC')->lessThan($cutoff)))) {
                 return false;
             }
-            $startedAt = CarbonImmutable::parse($locked->started_at_utc, 'UTC');
-            $pauseAt = $latestHb
-                ? ($countGrace ? $latestHb->addSeconds($grace) : $latestHb)
-                : $startedAt;
-            if ($pauseAt->lessThan($startedAt)) {
-                $pauseAt = $startedAt;
+
+            $device = $session->desktop_device_id === null ? null : DB::table('desktop_devices')
+                ->where('id', $session->desktop_device_id)->lockForUpdate()
+                ->first(['status', 'last_heartbeat_at_utc', 'credential_expires_at_utc', 'revoked_at_utc']);
+            if ($device === null && $session->desktop_device_id === null) {
+                return false;
+            }
+
+            $latestHb = $device?->last_heartbeat_at_utc === null
+                ? null
+                : CarbonImmutable::parse((string) $device->last_heartbeat_at_utc, 'UTC');
+            $revokedAt = $device?->revoked_at_utc === null
+                ? null
+                : CarbonImmutable::parse((string) $device->revoked_at_utc, 'UTC');
+            $deviceRevoked = ($device === null && $session->desktop_device_id !== null) || ($device !== null && ($device->status !== 'active'
+                || $device->credential_expires_at_utc === null
+                || CarbonImmutable::parse((string) $device->credential_expires_at_utc, 'UTC')->lessThanOrEqualTo($now)));
+            if (! $deviceRevoked
+                && ($latestHb === null || $latestHb->addSeconds($maxAge + $grace)->greaterThan($now))) {
+                return false;
+            }
+
+            $checkInAt = CarbonImmutable::parse($session->check_in_at_utc, 'UTC');
+            // A session without an associated desktop has no verified activity
+            // interval to credit. A revoked device stops at revocation; a stale
+            // one stops at its last verified heartbeat (plus grace only when the
+            // organization explicitly counts that grace as tracked time).
+            $pauseAt = $deviceRevoked
+                ? ($revokedAt ?? $latestHb ?? $checkInAt->addSecond())
+                : ($latestHb === null ? $checkInAt->addSecond() : ($countGrace ? $latestHb->addSeconds($grace) : $latestHb));
+            if ($pauseAt->lessThanOrEqualTo($checkInAt)) {
+                $pauseAt = $checkInAt->addSecond();
             }
             if ($pauseAt->greaterThan($now)) {
                 $pauseAt = $now;
             }
-            $locked->forceFill([
-                'ended_at_utc' => $pauseAt->format('Y-m-d H:i:s.u'),
-                'ended_reason' => 'heartbeat_lost',
-            ])->save();
+
+            $activeBreak = AttendanceBreakSession::query()->where('attendance_session_id', $session->getKey())
+                ->where('status', 'active')->whereNull('ended_at_utc')->lockForUpdate()->first();
+            $openMode = AttendanceWorkModeInterval::query()->where('attendance_session_id', $session->getKey())
+                ->whereNull('ended_at_utc')->lockForUpdate()->first();
+            $activeTask = Schema::hasTable('employee_task_time_intervals')
+                ? DB::table('employee_task_time_intervals')->where('attendance_session_id', $session->getKey())
+                    ->whereNull('ended_at_utc')->lockForUpdate()->first(['id', 'started_at_utc'])
+                : null;
+
+            foreach ([$activeBreak?->started_at_utc, $openMode?->started_at_utc, $activeTask?->started_at_utc] as $boundary) {
+                if ($boundary !== null) {
+                    $afterBoundary = CarbonImmutable::parse($boundary, 'UTC')->addSecond();
+                    if ($afterBoundary->greaterThan($pauseAt) && $afterBoundary->lessThanOrEqualTo($now)) {
+                        $pauseAt = $afterBoundary;
+                    }
+                }
+            }
+
+            if ($openMode !== null) {
+                $openMode->forceFill([
+                    'ended_at_utc' => $pauseAt->format('Y-m-d H:i:s.u'),
+                    'ended_by_user_id' => null,
+                    'ended_reason' => 'heartbeat_lost',
+                ])->save();
+            }
+            if ($activeBreak !== null) {
+                $activeBreak->ended_at_utc = $pauseAt;
+                $activeBreak->ended_by_user_id = $activeBreak->started_by_user_id;
+                $activeBreak->status = 'ended';
+                $activeBreak->save();
+            }
+            if ($activeTask !== null && Schema::hasTable('employee_task_time_intervals')) {
+                app(\App\Services\Projects\EmployeeTaskTimeTrackingService::class)
+                    ->closeEmployeeWithinTransaction((int) $session->employee_id, $pauseAt, 'heartbeat_lost', null,
+                        attendanceSessionId: (int) $session->getKey());
+            }
+            $session->check_out_at_utc = $pauseAt;
+            $session->check_out_source = 'system';
+            $session->check_out_reason = 'heartbeat_lost';
+            $session->save();
 
             if ($actor !== null) {
-                $this->audit->record($actor, 'attendance.work_mode.paused_heartbeat_lost', 'attendance_work_mode_interval', (int) $locked->getKey(),
-                    ['ended_at_utc' => null],
-                    ['ended_at_utc' => $pauseAt->toIso8601String(), 'ended_reason' => 'heartbeat_lost']);
+                $this->audit->record($actor, 'attendance.work_mode.paused_heartbeat_lost', 'attendance_session', (int) $session->getKey(),
+                    ['check_out_at_utc' => null],
+                    ['check_out_at_utc' => $pauseAt->toIso8601String(), 'check_out_reason' => 'heartbeat_lost']);
+            } elseif (Schema::hasTable('audit_logs')) {
+                $this->audit->recordSystem('attendance.session.closed_heartbeat_lost', 'attendance_session', (int) $session->getKey(), [
+                    'employee_id' => (int) $session->employee_id,
+                    'desktop_device_id' => (int) $session->desktop_device_id,
+                    'check_out_at_utc' => $pauseAt->toIso8601String(),
+                    'check_out_reason' => 'heartbeat_lost',
+                ]);
             }
+
+            $this->notifyHeartbeatLoss((int) $session->employee_id, (int) $session->getKey(), $pauseAt);
 
             return true;
         }, 3);
     }
 
-    public function resumeAfterBreak(User $actor, ?Request $request, AttendanceSession $session, CarbonImmutable $now): ?AttendanceWorkModeInterval
+    private function pairingEnforcementCutoff(): ?CarbonImmutable
+    {
+        $cutoff = config('desktop.pairing_enforced_after_utc');
+        if (! is_string($cutoff) || trim($cutoff) === '') {
+            return null;
+        }
+
+        try {
+            return CarbonImmutable::parse($cutoff, 'UTC')->utc();
+        } catch (\Throwable $exception) {
+            Log::warning('attendance.desktop.pairing_cutoff_invalid', ['message' => $exception->getMessage()]);
+
+            return null;
+        }
+    }
+
+    private function notifyHeartbeatLoss(int $employeeId, int $sessionId, CarbonImmutable $closedAt): void
+    {
+        if (! Schema::hasTable('notifications') || ! Schema::hasTable('notification_rules')) {
+            Log::warning('attendance.session.heartbeat_lost.notification_tables_unavailable', ['session_id' => $sessionId]);
+
+            return;
+        }
+        $employee = Employee::query()->with('user')->find($employeeId);
+        $publisher = app(NotificationPublisher::class);
+        $recipients = array_filter([
+            $employee?->user_id === null ? null : (int) $employee->user_id,
+            $publisher->assignedReviewer($employeeId, 'attendance.corrections.review.team'),
+        ]);
+        if (count($recipients) < 2) {
+            $hrIds = User::query()->whereHas('roles', fn ($query) => $query->whereIn('roles.name', ['HR', 'Admin']))
+                ->orderBy('id')->limit(5)->pluck('id')->map(fn ($id): int => (int) $id)->all();
+            $recipients = array_unique([...$recipients, ...$hrIds]);
+        }
+        foreach (array_unique($recipients) as $recipientId) {
+            $publisher->publish((int) $recipientId, 'attendance.desktop.heartbeat_lost', 'attendance', 'attendance_session', $sessionId,
+                'Work session paused', 'The desktop companion heartbeat was lost. The work session was closed at '.
+                $closedAt->utc()->toIso8601String().'. Sign in again after reconnecting the companion.',
+                'desktop-heartbeat-lost:'.$sessionId);
+        }
+    }
+
+    public function resumeAfterBreak(User $actor, Request $request, AttendanceSession $session, CarbonImmutable $now): ?AttendanceWorkModeInterval
     {
         if (DB::transactionLevel() < 1) {
             throw new LogicException('Work-mode resumption must share the attendance transaction.');
@@ -215,9 +382,11 @@ class WorkModeService
             return null;
         }
 
-        // Never resume System Work without the same live desktop/browser binding
-        // required when an employee starts it manually.
-        if ($previous->mode === 'SYSTEM_WORK' && ($request === null || ! $this->desktopHandoffs->hasLiveDesktopBoundToBrowserSession($actor, $request))) {
+        // Resumption follows the same device-or-approved-exemption policy as any
+        // other work start; ending a break never creates an unverified interval.
+        try {
+            $this->desktopHandoffs->assertWorkStartAllowed($actor, $request, 'attendance_break_resume:'.$previous->mode);
+        } catch (\Illuminate\Http\Exceptions\HttpResponseException) {
             return null;
         }
 

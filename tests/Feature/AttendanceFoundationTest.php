@@ -653,9 +653,10 @@ class AttendanceFoundationTest extends TestCase
             ->where('table_schema', $settings['database'])
             ->where('table_type', 'BASE TABLE')
             ->count();
-        $this->assertSame(137, $tableCount);
+        $this->assertSame(154, $tableCount, 'The isolated MySQL schema should contain every current application table.');
         $migrationCount = $this->testConnection->table('migrations')->count();
-        $this->assertSame(73, $migrationCount);
+        $expectedMigrationCount = count(glob(database_path('migrations/*.php')) ?: []);
+        $this->assertSame($expectedMigrationCount, $migrationCount, 'Every checked-in migration should be applied to the isolated schema.');
 
         $grants = $this->testConnection->select('SHOW GRANTS');
         $grantText = implode("\n", array_map(static fn (object $grant): string => (string) array_values((array) $grant)[0], $grants));
@@ -982,6 +983,7 @@ class AttendanceFoundationTest extends TestCase
             'work_mode' => 'office',
             'office_id' => $context['office']->id,
         ]);
+        $this->desktopExemptionRequest($context);
         $this->testConnection->commit();
         $this->committedFixture = true;
         $this->committedContext = [
@@ -1043,7 +1045,8 @@ class AttendanceFoundationTest extends TestCase
                     App\Models\User::findOrFail((int) getenv('TEST_MODE_USER_ID')),
                     (int) getenv('TEST_MODE_SESSION_ID'),
                     ['mode' => 'NON_SYSTEM_WORK', 'non_system_category' => 'meeting',
-                        'description' => 'Concurrent approved meeting declaration.']
+                        'description' => 'Concurrent approved meeting declaration.'],
+                    $request,
                 );
                 echo 'CREATED';
             } catch (Symfony\Component\HttpKernel\Exception\ConflictHttpException) {
@@ -1481,7 +1484,7 @@ class AttendanceFoundationTest extends TestCase
 
         try {
             CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-02 07:11:00', 'UTC'));
-            $interval = app(WorkModeService::class)->switch($context['user'], $session->id, ['mode' => 'SYSTEM_WORK']);
+            $interval = app(WorkModeService::class)->switch($context['user'], $session->id, ['mode' => 'SYSTEM_WORK'], $this->desktopExemptionRequest($context));
             CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-02 07:20:00', 'UTC'));
             $this->assertSame(0, app(WorkModeLifecycleService::class)->reconcileExpiredWfh());
             $this->assertNull($interval->fresh()->ended_at_utc);
@@ -1523,7 +1526,7 @@ class AttendanceFoundationTest extends TestCase
                 'work_mode' => 'office',
                 'office_id' => $context['office']->getKey(),
             ]);
-            $interval = app(WorkModeService::class)->switch($context['user'], (int) $session->getKey(), ['mode' => 'SYSTEM_WORK']);
+            $interval = app(WorkModeService::class)->switch($context['user'], (int) $session->getKey(), ['mode' => 'SYSTEM_WORK'], $this->desktopExemptionRequest($context));
             $effectiveAt = $now->addSeconds(5);
             $structureLock = 'eev_workforce_employee_structure_v1';
             $this->assertSame(1, (int) $this->testConnection
@@ -1568,16 +1571,17 @@ class AttendanceFoundationTest extends TestCase
 
         try {
             $attendance = app(AttendanceService::class);
-            $break = $attendance->startBreak($context['user'], (int) $session->getKey(), ['break_type' => 'scheduled']);
+            $break = $attendance->startBreak($context['user'], (int) $session->getKey(), ['break_type' => 'scheduled'], $this->desktopExemptionRequest($context));
             $this->assertSame('active', $break->status);
             $this->assertThrowsConflict(fn () => $attendance->startBreak(
                 $context['user'],
                 (int) $session->getKey(),
                 ['break_type' => 'unscheduled'],
+                $this->desktopExemptionRequest($context),
             ));
 
             CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-02 06:45:00', 'UTC'));
-            $ended = $attendance->endBreak($context['user'], (int) $session->getKey(), (int) $break->getKey());
+            $ended = $attendance->endBreak($context['user'], (int) $session->getKey(), (int) $break->getKey(), $this->desktopExemptionRequest($context));
             $this->assertSame('ended', $ended->status);
             $this->assertSame(900, abs(
                 CarbonImmutable::parse($ended->ended_at_utc)->getTimestamp()
@@ -1609,18 +1613,18 @@ class AttendanceFoundationTest extends TestCase
 
         try {
             CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-02 06:01:00', 'UTC'));
-            $modes->switch($context['user'], $session->id, ['mode' => 'SYSTEM_WORK']);
+            $modes->switch($context['user'], $session->id, ['mode' => 'SYSTEM_WORK'], $this->desktopExemptionRequest($context));
             CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-02 06:06:00', 'UTC'));
             $modes->switch($context['user'], $session->id, [
                 'mode' => 'NON_SYSTEM_WORK', 'non_system_category' => 'meeting',
                 'description' => 'Offline client planning meeting.',
-            ]);
+            ], $this->desktopExemptionRequest($context));
             CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-02 06:10:00', 'UTC'));
-            $break = $attendance->startBreak($context['user'], $session->id, []);
+            $break = $attendance->startBreak($context['user'], $session->id, [], $this->desktopExemptionRequest($context));
             CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-02 06:15:00', 'UTC'));
-            $attendance->endBreak($context['user'], $session->id, $break->id);
+            $attendance->endBreak($context['user'], $session->id, $break->id, $this->desktopExemptionRequest($context));
             CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-02 06:16:00', 'UTC'));
-            $modes->switch($context['user'], $session->id, ['mode' => 'SYSTEM_WORK']);
+            $modes->switch($context['user'], $session->id, ['mode' => 'SYSTEM_WORK'], $this->desktopExemptionRequest($context));
             CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-02 06:20:00', 'UTC'));
             $attendance->end($context['user'], $request, $session->id, ['location' => [
                 'latitude' => 12.9716, 'longitude' => 77.5946, 'accuracy_meters' => 10,
@@ -1752,29 +1756,29 @@ class AttendanceFoundationTest extends TestCase
         try {
             CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-02 06:10:00', 'UTC'));
             $this->assertNull($modes->current($context['user'], $session->id));
-            $system = $modes->switch($context['user'], $session->id, ['mode' => 'SYSTEM_WORK']);
-            $this->assertThrowsConflict(fn () => $modes->switch($context['user'], $session->id, ['mode' => 'SYSTEM_WORK']));
-            $this->assertThrowsValidation(fn () => $modes->switch($context['user'], $session->id, ['mode' => 'NON_SYSTEM_WORK', 'non_system_category' => 'meeting']));
+            $system = $modes->switch($context['user'], $session->id, ['mode' => 'SYSTEM_WORK'], $this->desktopExemptionRequest($context));
+            $this->assertThrowsConflict(fn () => $modes->switch($context['user'], $session->id, ['mode' => 'SYSTEM_WORK'], $this->desktopExemptionRequest($context)));
+            $this->assertThrowsValidation(fn () => $modes->switch($context['user'], $session->id, ['mode' => 'NON_SYSTEM_WORK', 'non_system_category' => 'meeting'], $this->desktopExemptionRequest($context)));
 
             CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-02 06:20:00', 'UTC'));
             $declared = $modes->switch($context['user'], $session->id, [
                 'mode' => 'NON_SYSTEM_WORK', 'non_system_category' => 'meeting', 'description' => 'Interview panel discussion.',
-            ]);
+            ], $this->desktopExemptionRequest($context));
             $this->assertSame('switched', $system->fresh()->ended_reason);
             $this->assertSame('NON_SYSTEM_WORK', $declared->mode);
             $this->assertSame(1, AttendanceWorkModeInterval::query()->where('attendance_session_id', $session->id)->whereNull('ended_at_utc')->count());
 
             CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-02 06:30:00', 'UTC'));
-            $break = $attendance->startBreak($context['user'], $session->id, []);
+            $break = $attendance->startBreak($context['user'], $session->id, [], $this->desktopExemptionRequest($context));
             $this->assertSame('break_started', $declared->fresh()->ended_reason);
             $this->assertNull($modes->current($context['user'], $session->id));
-            $this->assertThrowsConflict(fn () => $modes->switch($context['user'], $session->id, ['mode' => 'SYSTEM_WORK']));
+            $this->assertThrowsConflict(fn () => $modes->switch($context['user'], $session->id, ['mode' => 'SYSTEM_WORK'], $this->desktopExemptionRequest($context)));
 
             CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-02 06:45:00', 'UTC'));
-            $attendance->endBreak($context['user'], $session->id, $break->id);
+            $attendance->endBreak($context['user'], $session->id, $break->id, $this->desktopExemptionRequest($context));
             $this->assertNull($modes->current($context['user'], $session->id));
             CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-02 06:46:00', 'UTC'));
-            $resumed = $modes->switch($context['user'], $session->id, ['mode' => 'SYSTEM_WORK']);
+            $resumed = $modes->switch($context['user'], $session->id, ['mode' => 'SYSTEM_WORK'], $this->desktopExemptionRequest($context));
 
             CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-02 07:00:00', 'UTC'));
             $attendance->end($context['user'], $request, $session->id, ['location' => [
@@ -1798,7 +1802,7 @@ class AttendanceFoundationTest extends TestCase
             $this->assertSame(2100, $summary['activity']['unknown_or_unverified_seconds']);
             $this->assertSame(0, $summary['activity']['approved_overtime_seconds']);
             $this->assertSame(3, $modes->history($context['user'], $context['employee']->id, $session->id, 20)->total());
-            $this->assertThrowsConflict(fn () => $modes->switch($context['user'], $session->id, ['mode' => 'SYSTEM_WORK']));
+            $this->assertThrowsConflict(fn () => $modes->switch($context['user'], $session->id, ['mode' => 'SYSTEM_WORK'], $this->desktopExemptionRequest($context)));
         } finally {
             CarbonImmutable::setTestNow();
         }
@@ -2105,15 +2109,9 @@ class AttendanceFoundationTest extends TestCase
         $context = $this->createContext();
         $this->grantWorkspace($context['user'], ['attendance.history.view-own']);
         $context['user']->forceFill(['email_verified_at' => now('UTC')])->save();
-        $accessSessionId = $this->testConnection->table('system_access_sessions')->insertGetId([
-            'employee_id' => $context['employee']->id,
-            'session_fingerprint' => hash('sha256', Str::random(48)),
-            'logged_in_at_utc' => '2026-12-02 08:00:00',
-            'status' => 'closed', 'created_at' => now('UTC'), 'updated_at' => now('UTC'),
-        ]);
         $this->testConnection->table('attendance_location_records')->insert([
             'employee_id' => $context['employee']->id,
-            'system_access_session_id' => $accessSessionId,
+            'system_access_session_id' => null,
             'event_type' => 'login', 'latitude' => 12.9716, 'longitude' => 77.5946,
             'accuracy_meters' => 12, 'captured_at_utc' => '2026-12-02 08:00:00',
             'verification_status' => 'verified', 'created_at' => now('UTC'), 'updated_at' => now('UTC'),
@@ -2281,7 +2279,7 @@ class AttendanceFoundationTest extends TestCase
         $modes = app(WorkModeService::class);
         try {
             CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-02 06:10:00', 'UTC'));
-            $system = $modes->switch($context['user'], $session->id, ['mode' => 'SYSTEM_WORK']);
+            $system = $modes->switch($context['user'], $session->id, ['mode' => 'SYSTEM_WORK'], $this->desktopExemptionRequest($context));
             $this->selectWorkspaceForTest($context['otherUser'], $otherRole->name);
             $this->assertThrowsHttpStatus(fn () => $modes->history($context['otherUser'], $context['employee']->id, null, 20), 404);
             $this->selectWorkspaceForTest($context['user'], $ownerRole->name);
@@ -2319,18 +2317,18 @@ class AttendanceFoundationTest extends TestCase
             $next = $modes->switch($context['user'], $session->id, [
                 'mode' => 'NON_SYSTEM_WORK', 'non_system_category' => 'physical_documentation',
                 'description' => 'Prepared signed physical records.',
-            ]);
+            ], $this->desktopExemptionRequest($context));
             CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-02 06:30:00', 'UTC'));
             $modes->closeForUser($context['user'], 'access_revoked');
             $this->assertSame('access_revoked', $next->fresh()->ended_reason);
-            $last = $modes->switch($context['user'], $session->id, ['mode' => 'SYSTEM_WORK']);
+            $last = $modes->switch($context['user'], $session->id, ['mode' => 'SYSTEM_WORK'], $this->desktopExemptionRequest($context));
             $context['user']->account_status = 'suspended';
             $context['user']->save();
             CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-02 06:40:00', 'UTC'));
             $modes->closeForUser($context['user'], 'account_inactive');
             $this->assertSame('account_inactive', $last->fresh()->ended_reason);
             $this->assertThrowsHttpStatus(fn () => $modes->switch($context['user'], $session->id, ['mode' => 'NON_SYSTEM_WORK',
-                'non_system_category' => 'meeting', 'description' => 'Should be denied.']), 403);
+                'non_system_category' => 'meeting', 'description' => 'Should be denied.'], $this->desktopExemptionRequest($context)), 403);
         } finally {
             CarbonImmutable::setTestNow();
         }
@@ -2593,6 +2591,80 @@ class AttendanceFoundationTest extends TestCase
         $this->assertThrowsConflict(fn () => $corrections->review($reviewer, (int) $request->getKey(), 'approved'));
     }
 
+    public function test_hr_cannot_open_or_rewrite_an_open_manual_checkin_without_a_live_device_or_exemption(): void
+    {
+        $context = $this->createContext();
+        $this->grantWorkspace($context['user'], ['attendance.corrections.manage-own']);
+        $day = AttendanceDay::query()->create([
+            'employee_id' => $context['employee']->id,
+            'shift_id' => $context['shift']->id,
+            'office_id' => $context['office']->id,
+            'work_date' => now('Asia/Kolkata')->toDateString(),
+            'work_timezone' => 'Asia/Kolkata',
+        ]);
+        $session = AttendanceSession::query()->create([
+            'attendance_day_id' => $day->id,
+            'employee_id' => $context['employee']->id,
+            'session_number' => 1,
+            'check_in_at_utc' => null,
+            'check_out_at_utc' => null,
+            'work_mode' => 'office',
+            'office_id' => $context['office']->id,
+            'status' => 'active',
+        ]);
+        $corrections = app(AttendanceCorrectionService::class);
+        $request = $corrections->request($context['user'], [
+            'attendance_day_id' => $day->id,
+            'attendance_session_id' => $session->id,
+            'boundary' => 'check_in',
+            'action' => 'add',
+            'proposed_at_utc' => CarbonImmutable::now('UTC')->subMinute()->toIso8601String(),
+            'reason' => 'Recover a missing active check-in boundary.',
+        ]);
+        $reviewer = $this->createUser('manual-entry-reviewer');
+        $this->grantWorkspace($reviewer, ['attendance.history.view.all', 'attendance.corrections.review.all']);
+
+        $this->assertThrowsHttpStatus(
+            fn () => $corrections->review($reviewer, (int) $request->getKey(), 'approved'),
+            409,
+        );
+        $this->assertNull($session->fresh()->check_in_at_utc);
+        $this->assertSame('pending', $request->fresh()->status);
+
+        $now = CarbonImmutable::now('UTC');
+        $deviceId = DB::table('desktop_devices')->insertGetId([
+            'employee_id' => $context['employee']->id,
+            'device_name' => 'Employee paired desktop',
+            'access_token_id' => 901,
+            'credential_expires_at_utc' => $now->addDays(30)->format('Y-m-d H:i:s.u'),
+            'last_heartbeat_at_utc' => $now->format('Y-m-d H:i:s.u'),
+            'status' => 'active',
+        ]);
+
+        $approved = $corrections->review($reviewer, (int) $request->getKey(), 'approved');
+        $this->assertSame('approved', $approved->status);
+        $this->assertSame('approved_correction', $session->fresh()->check_in_source);
+        $this->assertNotNull($session->fresh()->desktop_device_id);
+        $this->assertTrue((bool) $session->fresh()->desktop_pairing_enforced);
+
+        $checkedInAt = $session->fresh()->check_in_at_utc;
+        $change = $corrections->request($context['user'], [
+            'attendance_day_id' => $day->id,
+            'attendance_session_id' => $session->id,
+            'boundary' => 'check_in',
+            'action' => 'change',
+            'proposed_at_utc' => CarbonImmutable::now('UTC')->subSeconds(30)->toIso8601String(),
+            'reason' => 'Correct the open check-in boundary after the desktop disconnected.',
+        ]);
+        DB::table('desktop_devices')->where('id', $deviceId)->update(['status' => 'revoked']);
+        $this->assertThrowsHttpStatus(
+            fn () => $corrections->review($reviewer, (int) $change->getKey(), 'approved'),
+            409,
+        );
+        $this->assertSame($checkedInAt->format('Y-m-d H:i:s.u'), $session->fresh()->check_in_at_utc->format('Y-m-d H:i:s.u'));
+        $this->assertSame('pending', $change->fresh()->status);
+    }
+
     public function test_team_attendance_scope_requires_an_effective_team_lead_assignment(): void
     {
         $context = $this->createContext();
@@ -2802,6 +2874,7 @@ class AttendanceFoundationTest extends TestCase
 
     public function test_desktop_enrollment_and_activity_sync_are_single_use_and_server_authoritative(): void
     {
+        $this->withoutMiddleware(\Illuminate\Routing\Middleware\ThrottleRequests::class);
         $context = $this->createContext();
         $context['user']->forceFill([
             'email_verified_at' => CarbonImmutable::now('UTC'),
@@ -2830,7 +2903,7 @@ class AttendanceFoundationTest extends TestCase
 
         try {
             $modes = app(WorkModeService::class);
-            $modes->switch($context['user'], $session->id, ['mode' => 'SYSTEM_WORK']);
+            $modes->switch($context['user'], $session->id, ['mode' => 'SYSTEM_WORK'], $this->desktopExemptionRequest($context));
 
             $expiredUuid = (string) Str::uuid();
             $this->authenticateForApi($context['user']);
@@ -2891,13 +2964,27 @@ class AttendanceFoundationTest extends TestCase
             ])->assertUnprocessable();
 
             Auth::forgetGuards();
+            config()->set('desktop.idle_threshold_seconds', 240);
+            $this->withToken($accessToken)->postJson('https://localhost/api/v1/desktop/heartbeat', [
+                'activity_state' => 'system_active',
+                'client_time_utc' => CarbonImmutable::now('UTC')->format('Y-m-d\\TH:i:s.u\\Z'),
+                'system_access_session_id' => $systemAccessSessionId,
+                'idle_threshold_seconds' => 60,
+            ])->assertUnprocessable();
             $heartbeat = $this->withToken($accessToken)->postJson('https://localhost/api/v1/desktop/heartbeat', [
                 'activity_state' => 'system_active',
                 'client_time_utc' => CarbonImmutable::now('UTC')->format('Y-m-d\\TH:i:s.u\\Z'),
                 'system_access_session_id' => $systemAccessSessionId,
             ])->assertOk();
             $lease = $heartbeat->json('data.offline_authorization');
+            $this->assertSame(240, $heartbeat->json('data.idle_threshold_seconds'));
             $this->assertTrue($heartbeat->json('data.authorized_for_collection'));
+            $businessTimezone = (string) config('app.business_timezone', 'Asia/Kolkata');
+            $serverNow = CarbonImmutable::parse($heartbeat->json('data.server_now_utc'))->utc();
+            $businessDayStart = $serverNow->setTimezone($businessTimezone)->startOfDay();
+            $this->assertSame($businessTimezone, $heartbeat->json('data.business_timezone'));
+            $this->assertSame($businessDayStart->utc()->format('Y-m-d\\TH:i:s.u\\Z'), $heartbeat->json('data.business_day_start_utc'));
+            $this->assertSame($businessDayStart->addDay()->utc()->format('Y-m-d\\TH:i:s.u\\Z'), $heartbeat->json('data.business_day_end_utc'));
             $this->assertTrue(app(OfflineAuthorizationLease::class)->verify($lease));
             $leaseStart = CarbonImmutable::parse($lease['issued_at_utc'])->utc();
 
@@ -2910,6 +2997,7 @@ class AttendanceFoundationTest extends TestCase
                     'client_event_uuid' => $eventId,
                     'activity_state' => $index % 2 === 0 ? 'system_active' : 'system_idle',
                     'connection_state' => $index === 1 ? 'offline' : 'connected',
+                    ... ($index === 2 ? ['end_reason' => 'segment_limit'] : []),
                     'started_at_utc' => $start->format('Y-m-d\\TH:i:s.u\\Z'),
                     'ended_at_utc' => $start->addSeconds(5)->format('Y-m-d\\TH:i:s.u\\Z'),
                 ];
@@ -2921,6 +3009,13 @@ class AttendanceFoundationTest extends TestCase
                 'offline_lease' => $lease,
                 'intervals' => array_reverse($intervals),
             ];
+            $clientThresholdOverride = $batch;
+            $clientThresholdOverride['idle_threshold_seconds'] = 60;
+            $this->withToken($accessToken)->postJson('https://localhost/api/v1/desktop/activity-batches', $clientThresholdOverride)->assertUnprocessable();
+            $clientThresholdOverride = $batch;
+            $clientThresholdOverride['intervals'][0]['idle_threshold_seconds'] = 60;
+            $this->withToken($accessToken)->postJson('https://localhost/api/v1/desktop/activity-batches', $clientThresholdOverride)->assertUnprocessable();
+            $this->assertSame(0, $this->testConnection->table('desktop_activity_intervals')->where('desktop_device_id', $deviceId)->count());
             CarbonImmutable::setTestNow($leaseStart->addSeconds(252));
             $leaseExpiresAt = CarbonImmutable::parse($lease['expires_at_utc'])->utc();
             $this->assertSame($deviceId, (int) $lease['device_id']);
@@ -2942,6 +3037,8 @@ class AttendanceFoundationTest extends TestCase
             $this->assertSame(50, $this->testConnection->table('desktop_activity_intervals')->where('desktop_device_id', $deviceId)->count());
             $this->assertSame(1, $this->testConnection->table('desktop_activity_intervals')
                 ->where('desktop_device_id', $deviceId)->where('connectivity_state', 'offline')->count());
+            $this->assertSame('segment_limit', $this->testConnection->table('desktop_activity_intervals')
+                ->where('client_event_uuid', $intervals[2]['client_event_uuid'])->value('client_end_reason'));
 
             $retry = $this->withToken($accessToken)->postJson('https://localhost/api/v1/desktop/activity-batches', $batch)->assertOk();
             $this->assertSame([], $retry->json('data.accepted_event_uuids'));
@@ -2999,7 +3096,7 @@ class AttendanceFoundationTest extends TestCase
                 'mode' => 'NON_SYSTEM_WORK',
                 'non_system_category' => 'meeting',
                 'description' => 'Declared test meeting; not desktop activity.',
-            ]);
+            ], $this->desktopExemptionRequest($context));
             $nonSystemHeartbeat = $this->withToken($accessToken)->postJson('https://localhost/api/v1/desktop/heartbeat', [
                 'activity_state' => 'system_active',
                 'client_time_utc' => CarbonImmutable::now('UTC')->format('Y-m-d\\TH:i:s.u\\Z'),
@@ -3019,7 +3116,7 @@ class AttendanceFoundationTest extends TestCase
 
             CarbonImmutable::setTestNow($leaseStart->addSeconds(267));
             $this->selectWorkspaceForTest($context['user'], $workspaceRoleName);
-            $modes->switch($context['user'], $session->id, ['mode' => 'SYSTEM_WORK']);
+            $modes->switch($context['user'], $session->id, ['mode' => 'SYSTEM_WORK'], $this->desktopExemptionRequest($context));
             CarbonImmutable::setTestNow($leaseStart->addSeconds(270));
             app(SystemAccessSessionService::class)->touchActiveSession($context['user'], request());
             $session->forceFill([
@@ -3049,8 +3146,7 @@ class AttendanceFoundationTest extends TestCase
 
             $context['user']->forceFill(['account_status' => 'active'])->save();
             Auth::forgetGuards();
-            $this->authenticateForApi($context['user']);
-            $this->postJson('https://localhost/api/v1/desktop/devices/'.$deviceId.'/revoke')->assertNoContent();
+            $this->withToken($accessToken)->postJson('https://localhost/api/v1/desktop/device/revoke')->assertNoContent();
             $this->assertSame('revoked', $this->testConnection->table('desktop_devices')->where('id', $deviceId)->value('status'));
             Auth::forgetGuards();
             $this->withToken($accessToken)->getJson('https://localhost/api/v1/desktop/me')->assertUnauthorized();
@@ -3102,7 +3198,7 @@ class AttendanceFoundationTest extends TestCase
 
         CarbonImmutable::setTestNow($start);
         try {
-            app(WorkModeService::class)->switch($context['user'], $session->id, ['mode' => 'SYSTEM_WORK']);
+            app(WorkModeService::class)->switch($context['user'], $session->id, ['mode' => 'SYSTEM_WORK'], $this->desktopExemptionRequest($context));
             $devices = app(DesktopDeviceService::class);
             $deviceUuid = (string) Str::uuid();
             $enrollment = $devices->createEnrollment($context['user'], [
@@ -3166,7 +3262,7 @@ class AttendanceFoundationTest extends TestCase
         }
     }
 
-    public function test_desktop_handoff_survives_browser_tab_close_and_expires_with_authentication_session(): void
+    public function test_desktop_handoff_survives_browser_tab_close_and_replaces_a_stale_desktop_session(): void
     {
         $context = $this->createContext();
         $context['user']->forceFill([
@@ -3217,6 +3313,12 @@ class AttendanceFoundationTest extends TestCase
         $this->withCredentials = false;
         $status = $this->withToken($credential['access_token'])->getJson('https://localhost/api/v1/desktop/me');
         $this->assertSame(200, $status->status(), $status->getContent());
+        $pendingHeartbeat = $this->withToken($credential['access_token'])->postJson('https://localhost/api/v1/desktop/heartbeat', [
+            'activity_state' => 'unknown',
+            'client_time_utc' => CarbonImmutable::now('UTC')->format('Y-m-d\TH:i:s.u\Z'),
+            'system_access_session_id' => $sessionId + 100000,
+        ])->assertOk()->assertJsonPath('data.browser_session_active', false);
+        $this->assertSame($query['handoff'], $pendingHeartbeat->json('data.pending_handoff_code'));
         $consume = $this->withToken($credential['access_token'])->postJson('https://localhost/api/v1/desktop/session-handoffs/consume', [
             'handoff_code' => $query['handoff'] ?? '',
         ]);
@@ -3225,6 +3327,9 @@ class AttendanceFoundationTest extends TestCase
         $this->assertSame($deviceId, $consume->json('data.device_id'));
         $this->assertSame($issued->json('data.session_ref'), $consume->json('data.session_ref'));
         $this->assertArrayNotHasKey('access_token', $consume->json('data'));
+        $this->assertNull(app(DesktopSessionHandoffService::class)->pendingHandoffForDevice(
+            \App\Models\DesktopDevice::query()->findOrFail($deviceId),
+        ));
         $this->withToken($credential['access_token'])->postJson('https://localhost/api/v1/desktop/session-handoffs/consume', [
             'handoff_code' => $query['handoff'] ?? '',
         ])->assertUnprocessable();
@@ -3337,6 +3442,17 @@ class AttendanceFoundationTest extends TestCase
         $credential = $devices->consumeEnrollment($enrollment['pairing_code'], $deviceUuid);
         $tokenId = (int) explode('|', $credential['access_token'], 2)[0];
 
+        $this->withToken($credential['access_token'])->postJson('https://localhost/api/v1/desktop/heartbeat', [
+            'activity_state' => 'unknown',
+            'client_time_utc' => CarbonImmutable::now('UTC')->format('Y-m-d\\TH:i:s.u\\Z'),
+            'system_access_session_id' => null,
+        ])->assertOk()
+            ->assertJsonPath('data.connection_state', 'online')
+            ->assertJsonPath('data.browser_session_active', false)
+            ->assertJsonPath('data.authorized_for_collection', false);
+        unset($this->defaultHeaders['Authorization']);
+        $this->assertNotNull(DesktopDevice::query()->findOrFail($credential['device_id'])->last_heartbeat_at_utc);
+
         $login = $this->postJson('/login', [
             'email' => $context['user']->email,
             'password' => $password,
@@ -3410,6 +3526,10 @@ class AttendanceFoundationTest extends TestCase
         ]));
 
         $otherAccount = $this->createContext();
+        $otherAccount['user']->forceFill([
+            'email_verified_at' => CarbonImmutable::now('UTC'),
+            'password_changed_at' => CarbonImmutable::now('UTC'),
+        ])->save();
         $this->grantWorkspace($otherAccount['user'], ['desktop.devices.manage-own']);
         $this->assertThrowsConflict(fn () => $devices->createEnrollment($otherAccount['user'], [
             'client_device_uuid' => $deviceUuid,
@@ -3537,7 +3657,15 @@ class AttendanceFoundationTest extends TestCase
                 CarbonImmutable::parse($enrolledDevice->credential_expires_at_utc, 'UTC'),
             );
             try {
-                app(DesktopSessionHandoffService::class)->issue($eligibleUser, $browserRequest, $deviceId);
+                $issued = app(DesktopSessionHandoffService::class)->issue($eligibleUser, $browserRequest, $deviceId);
+                $this->assertFalse(app(DesktopSessionHandoffService::class)->isBoundSessionActive(
+                    $deviceId, (int) $context['employee']->getKey(), (int) $sessionId, CarbonImmutable::now('UTC'),
+                ));
+                parse_str((string) parse_url($issued['launch_url'], PHP_URL_QUERY), $handoffQuery);
+                $tokenId = (int) explode('|', $credential['access_token'], 2)[0];
+                app(DesktopSessionHandoffService::class)->consume(
+                    $eligibleUser, $enrolledDevice, ['handoff_code' => $handoffQuery['handoff']], $tokenId,
+                );
             } catch (HttpExceptionInterface $exception) {
                 $this->fail('Expected eligible session handoff issuance; received HTTP '.$exception->getStatusCode().'.');
             }
@@ -3594,7 +3722,7 @@ class AttendanceFoundationTest extends TestCase
             'work_mode' => 'office',
             'office_id' => $context['office']->id,
         ]);
-        app(WorkModeService::class)->switch($context['user'], $session->id, ['mode' => 'SYSTEM_WORK']);
+        app(WorkModeService::class)->switch($context['user'], $session->id, ['mode' => 'SYSTEM_WORK'], $this->desktopExemptionRequest($context));
 
         $devices = app(DesktopDeviceService::class);
         $deviceUuid = (string) Str::uuid();
@@ -4070,6 +4198,38 @@ class AttendanceFoundationTest extends TestCase
         ]);
     }
 
+    /** @param array<string, mixed> $context */
+    private function desktopExemptionRequest(array $context): Request
+    {
+        $employeeId = (int) $context['employee']->getKey();
+        $exemption = $this->testConnection->table('desktop_clock_in_exemptions')
+            ->where('employee_id', $employeeId)
+            ->where('status', 'approved')
+            ->whereNull('revoked_at_utc')
+            ->first();
+        if ($exemption === null) {
+            $now = CarbonImmutable::now('UTC')->format('Y-m-d H:i:s.u');
+            $this->testConnection->table('desktop_clock_in_exemptions')->insert([
+                'employee_id' => $employeeId,
+                'requested_by_user_id' => $context['user']->getKey(),
+                'reason' => 'Approved desktop exemption for the attendance service test.',
+                'valid_from_utc' => '2000-01-01 00:00:00.000000',
+                'valid_to_utc' => '2099-01-01 00:00:00.000000',
+                'status' => 'approved',
+                'approved_by_user_id' => $context['otherUser']->getKey(),
+                'decision_reason' => 'Approved in isolated test fixture.',
+                'decided_at_utc' => $now,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+        }
+
+        $request = Request::create('/api/v1/test/work-start', 'POST');
+        $request->setUserResolver(static fn (): User => $context['user']);
+
+        return $request;
+    }
+
     private function createUser(string $label): User
     {
         $user = User::query()->create([
@@ -4122,6 +4282,8 @@ class AttendanceFoundationTest extends TestCase
             $this->fail('A conflicting attendance operation must be rejected.');
         } catch (ConflictHttpException) {
             $this->addToAssertionCount(1);
+        } catch (\Illuminate\Http\Exceptions\HttpResponseException $exception) {
+            $this->assertSame(409, $exception->getResponse()->getStatusCode());
         }
     }
 

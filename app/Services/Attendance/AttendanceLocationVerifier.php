@@ -8,6 +8,7 @@ use App\Services\Employees\LoginLocationPolicy;
 use App\Services\Employees\OfficeGeofenceService;
 use App\Services\Employees\OfficialDutyEligibilityResolver;
 use App\Services\Employees\SystemAccessSessionService;
+use App\Services\Employees\WfhEligibilityResolver;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -22,6 +23,7 @@ class AttendanceLocationVerifier
         private readonly SystemAccessSessionService $systemAccessSessions,
         private readonly AttendancePolicyContextResolver $policyContext,
         private readonly AttendancePolicyEngine $policyEngine,
+        private readonly WfhEligibilityResolver $wfhEligibility,
     ) {}
 
     /** @return array<string, mixed> */
@@ -34,6 +36,11 @@ class AttendanceLocationVerifier
         CarbonImmutable $nowUtc,
     ): array {
         $nowUtc = $nowUtc->utc();
+        $attendanceExemptions = (array) config('auth.location.attendance_exemption_sources', []);
+        $wfhExempt = $workMode === 'remote'
+            && in_array('wfh', $attendanceExemptions, true)
+            && $this->wfhEligibility->isEligibleForUpdate($employee, $nowUtc);
+
         if ($workMode === 'remote') {
             $policyInput = $this->policyContext->forLogin($employee, $nowUtc, 'OUTSIDE');
             $policyInput['policy_config'] = config('attendance_policy');
@@ -44,6 +51,18 @@ class AttendanceLocationVerifier
                         ? 'An active WFH approval is required for remote work during this shift.'
                         : 'Remote work cannot start under the current attendance policy.',
                 ]);
+            }
+
+            if ($location === null && ! $wfhExempt) {
+                throw ValidationException::withMessages(['location' => 'A fresh location is required for this work session.']);
+            }
+
+            if ($location !== null) {
+                $error = $this->locationPolicy->error($location, $nowUtc);
+                if ($error !== null) {
+                    throw ValidationException::withMessages(['location' => 'The submitted location is invalid or stale.']);
+                }
+                $this->officeGeofences->assertNotReplayed($employee, $location);
             }
 
             return [
@@ -70,7 +89,7 @@ class AttendanceLocationVerifier
 
         if ($workMode === 'field') {
             $officialDutyId = $this->officialDuty->approvedFieldAccessId($employee, $nowUtc);
-            if ($officialDutyId === null) {
+            if (! in_array('official_duty', $attendanceExemptions, true) || $officialDutyId === null) {
                 throw ValidationException::withMessages(['location' => 'Approved official duty is required for field work.']);
             }
 

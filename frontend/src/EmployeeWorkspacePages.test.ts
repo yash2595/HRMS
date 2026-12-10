@@ -9,7 +9,9 @@ describe('employee page API contracts', () => {
   });
 
   it('uses the authenticated MFA status route and attendance options include real nested sessions', () => {
-    expect(employeeWorkspaceEndpoints('/security')).toEqual(['/api/v1/me/workspaces', '/api/v1/me/mfa']);
+    expect(employeeWorkspaceEndpoints('/security')).toEqual([
+      '/api/v1/me/workspaces', '/api/v1/me/mfa', '/api/v1/me/login-geofence-exemptions',
+    ]);
     expect(attendanceDaysFromResponse([{ id: 7, work_date: '2026-12-04', status: 'present', sessions: [
       { id: 9, check_in_at_utc: '2026-12-04T03:30:00Z', check_out_at_utc: null, breaks: [{ id: 12, ended_at_utc: null }] },
     ] }])).toEqual([{ id: 7, work_date: '2026-12-04', status: 'present', sessions: [

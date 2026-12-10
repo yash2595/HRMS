@@ -6,7 +6,6 @@ use App\Models\User;
 use App\Services\Desktop\DesktopSessionHandoffService;
 use App\Services\Employees\AuthenticationSecurityAudit;
 use App\Services\Employees\InitialOrganizationSetupService;
-use App\Services\Employees\LoginLocationPolicy;
 use App\Services\Employees\SystemAccessSessionService;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
@@ -32,18 +31,11 @@ class AuthenticationLoginResponse implements LoginResponse
 
             $mode = $request->session()->pull('auth.login_mode_pending');
             $request->session()->forget('auth.login_location_captured_at');
-            $policyLocationStatus = $request->session()->pull('auth.login_policy_location_status');
             $location = $request->session()->pull('auth.login_location_payload');
             $setupUserId = (int) $request->session()->pull('auth.initial_organization_setup_pending', 0);
             $initialSetup = $setupUserId === (int) $user->getKey()
                 && app(InitialOrganizationSetupService::class)->mayStart($user);
-            $temporaryGeofenceBypass = $mode === 'temporary_geofence_exempt'
-                && ! $initialSetup && $user->employee !== null
-                && app(LoginLocationPolicy::class)->temporaryGeofenceBypassActive();
-            if (! in_array($mode, ['location', 'wfh_exempt', 'admin_exempt', 'temporary_geofence_exempt', 'policy_no_location'], true)
-                || ($mode === 'policy_no_location' && ($user->employee === null || ! is_string($policyLocationStatus)))
-                || ($mode === 'admin_exempt' && ! $user->hasRole('Admin', 'web'))
-                || ($mode === 'temporary_geofence_exempt' && ! $temporaryGeofenceBypass)) {
+            if (! in_array($mode, ['location', 'wfh_exempt', 'off_hours', 'shift_not_configured', 'role_exempt', 'on_duty_exempt', 'leave_exempt', 'hr_exempt'], true)) {
                 Auth::guard('web')->logout();
                 $request->session()->invalidate();
                 $request->session()->regenerateToken();
@@ -59,58 +51,20 @@ class AuthenticationLoginResponse implements LoginResponse
             }
 
             $exempt = $mode === 'wfh_exempt';
-            $adminExempt = $mode === 'admin_exempt';
-            if ($initialSetup && ($exempt || $temporaryGeofenceBypass || (! $adminExempt && ! is_array($location)))) {
-                Auth::guard('web')->logout();
-                $request->session()->invalidate();
-                $request->session()->regenerateToken();
-
-                return response()->json(['message' => 'A fresh location is required for initial organization setup.'], 428);
-            }
-
-            if (in_array($mode, ['location', 'wfh_exempt', 'policy_no_location'], true) && ! $initialSetup) {
-                try {
-                    $policyLocationStatus = match ($mode) {
-                        'location' => is_array($location)
-                            ? app(\App\Services\Employees\OfficeGeofenceService::class)
-                                ->classify($user->employee, $location, CarbonImmutable::now('UTC'))['location_status']
-                            : 'UNVERIFIABLE',
-                        'wfh_exempt' => 'UNVERIFIABLE',
-                        default => $policyLocationStatus,
-                    };
-                    $policyInput = app(\App\Services\Attendance\AttendancePolicyContextResolver::class)
-                        ->forLogin($user->employee, CarbonImmutable::now('UTC'), $policyLocationStatus);
-                    $decision = app(\App\Services\Attendance\AttendancePolicyDecisionService::class)
-                        ->evaluateAndRecord($policyInput, (int) $user->employee->getKey(), 'login');
-                } catch (\Throwable) {
-                    Auth::guard('web')->logout();
-                    $request->session()->invalidate();
-                    $request->session()->regenerateToken();
-
-                    return response()->json(['message' => 'Authentication is temporarily unavailable.'], 503);
-                }
-                if (! $decision['allowed']) {
-                    Auth::guard('web')->logout();
-                    $request->session()->invalidate();
-                    $request->session()->regenerateToken();
-
-                    return response()->json([
-                        'code' => 'attendance_policy_denied',
-                        'reason' => $decision['count_reason'],
-                        'required_action' => $decision['required_action'],
-                        'message' => 'Your shift or approval changed during sign-in. Check the attendance guidance and try again.',
-                    ], 422)->header('Cache-Control', 'no-store, private');
-                }
-            }
-
             try {
-                DB::transaction(function () use ($user, $request, $location, $exempt, $adminExempt, $temporaryGeofenceBypass, $initialSetup): void {
-                    app(SystemAccessSessionService::class)->recordLogin($user, $request, $initialSetup ? null : (is_array($location) ? $location : null));
-                    $action = $initialSetup ? 'auth.initial_organization_setup' : ($exempt ? 'auth.wfh_exemption_used' : ($adminExempt ? 'auth.admin_location_exemption_used' : ($temporaryGeofenceBypass ? 'auth.temporary_geofence_bypass_used' : 'auth.location_login')));
+                DB::transaction(function () use ($user, $request, $location, $exempt, $initialSetup, $mode): void {
+                    app(SystemAccessSessionService::class)->recordLogin($user, $request, $initialSetup || $mode !== 'location' ? null : (is_array($location) ? $location : null));
+                    $action = $initialSetup ? 'auth.initial_organization_setup' : match ($mode) {
+                        'wfh_exempt' => 'auth.wfh_exemption_used',
+                        'off_hours' => 'auth.location_not_required_off_hours',
+                        'shift_not_configured' => 'auth.login_shift_not_configured',
+                        'role_exempt' => 'auth.non_office_role_location_exemption_used',
+                        'on_duty_exempt' => 'auth.official_duty_location_exemption_used',
+                        'leave_exempt' => 'auth.approved_leave_location_exemption_used',
+                        'hr_exempt' => 'auth.hr_location_exemption_used',
+                        default => 'auth.location_login',
+                    };
                     app(AuthenticationSecurityAudit::class)->record($user, $action);
-                    if ($initialSetup && $adminExempt) {
-                        app(AuthenticationSecurityAudit::class)->record($user, 'auth.admin_location_exemption_used');
-                    }
                 }, 3);
             } catch (\Throwable) {
                 Auth::guard('web')->logout();

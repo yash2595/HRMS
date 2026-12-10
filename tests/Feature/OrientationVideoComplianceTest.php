@@ -165,11 +165,13 @@ class OrientationVideoComplianceTest extends TestCase
         Schema::create('audit_logs', function (Blueprint $table): void {
             $table->id();
             $table->unsignedBigInteger('actor_user_id')->nullable();
+            $table->string('actor_role', 64)->nullable();
             $table->string('action');
             $table->string('entity_type')->nullable();
             $table->unsignedBigInteger('entity_id')->nullable();
             $table->text('before_state')->nullable();
             $table->text('after_state')->nullable();
+            $table->string('ip_address', 45)->nullable();
             $table->timestamp('occurred_at_utc')->nullable();
         });
 
@@ -179,7 +181,7 @@ class OrientationVideoComplianceTest extends TestCase
 
     private function seedRolesAndEmployee(): array
     {
-        foreach (['Admin', 'HR', 'Manager', 'Employee'] as $roleName) {
+        foreach (['Admin', 'HR', 'Manager', 'Team Leader', 'Employee'] as $roleName) {
             Role::firstOrCreate(['name' => $roleName, 'guard_name' => 'web']);
         }
         foreach (['employees.profile.view-own', 'employees.profile.manage-own', 'employees.provision', 'employees.onboarding.review'] as $permName) {

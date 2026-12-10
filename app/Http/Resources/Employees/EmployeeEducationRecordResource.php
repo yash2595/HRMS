@@ -25,8 +25,6 @@ class EmployeeEducationRecordResource extends JsonResource
             'specialization' => $this->specialization,
             'qualification_status' => $this->qualification_status,
             'verification_status' => $this->verification_status,
-            'certificate_document_id' => $this->certificate_document_id,
-            'marksheet_document_id' => $this->marksheet_document_id,
         ];
     }
 }
