@@ -3260,6 +3260,12 @@ class AttendanceFoundationTest extends TestCase
         $this->withCredentials = false;
         $status = $this->withToken($credential['access_token'])->getJson('https://localhost/api/v1/desktop/me');
         $this->assertSame(200, $status->status(), $status->getContent());
+        $pendingHeartbeat = $this->withToken($credential['access_token'])->postJson('https://localhost/api/v1/desktop/heartbeat', [
+            'activity_state' => 'unknown',
+            'client_time_utc' => CarbonImmutable::now('UTC')->format('Y-m-d\TH:i:s.u\Z'),
+            'system_access_session_id' => null,
+        ])->assertOk()->assertJsonPath('data.browser_session_active', false);
+        $this->assertSame($query['handoff'], $pendingHeartbeat->json('data.pending_handoff_code'));
         $consume = $this->withToken($credential['access_token'])->postJson('https://localhost/api/v1/desktop/session-handoffs/consume', [
             'handoff_code' => $query['handoff'] ?? '',
         ]);
@@ -3268,6 +3274,9 @@ class AttendanceFoundationTest extends TestCase
         $this->assertSame($deviceId, $consume->json('data.device_id'));
         $this->assertSame($issued->json('data.session_ref'), $consume->json('data.session_ref'));
         $this->assertArrayNotHasKey('access_token', $consume->json('data'));
+        $this->assertNull(app(DesktopSessionHandoffService::class)->pendingHandoffForDevice(
+            \App\Models\DesktopDevice::query()->findOrFail($deviceId),
+        ));
         $this->withToken($credential['access_token'])->postJson('https://localhost/api/v1/desktop/session-handoffs/consume', [
             'handoff_code' => $query['handoff'] ?? '',
         ])->assertUnprocessable();
@@ -3595,7 +3604,15 @@ class AttendanceFoundationTest extends TestCase
                 CarbonImmutable::parse($enrolledDevice->credential_expires_at_utc, 'UTC'),
             );
             try {
-                app(DesktopSessionHandoffService::class)->issue($eligibleUser, $browserRequest, $deviceId);
+                $issued = app(DesktopSessionHandoffService::class)->issue($eligibleUser, $browserRequest, $deviceId);
+                $this->assertFalse(app(DesktopSessionHandoffService::class)->isBoundSessionActive(
+                    $deviceId, (int) $context['employee']->getKey(), (int) $sessionId, CarbonImmutable::now('UTC'),
+                ));
+                parse_str((string) parse_url($issued['launch_url'], PHP_URL_QUERY), $handoffQuery);
+                $tokenId = (int) explode('|', $credential['access_token'], 2)[0];
+                app(DesktopSessionHandoffService::class)->consume(
+                    $eligibleUser, $enrolledDevice, ['handoff_code' => $handoffQuery['handoff']], $tokenId,
+                );
             } catch (HttpExceptionInterface $exception) {
                 $this->fail('Expected eligible session handoff issuance; received HTTP '.$exception->getStatusCode().'.');
             }

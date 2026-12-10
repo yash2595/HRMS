@@ -56,15 +56,6 @@ function rememberLastDesktopDeviceId(deviceId?: number | null): void {
   catch { /* Handoff still succeeds when browser storage is unavailable. */ }
 }
 
-function triggerDesktopLaunchUrl(url: string): void {
-  const link = document.createElement('a');
-  link.href = url;
-  link.style.display = 'none';
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-}
-
 function hasDesktopInstallerBeenRequested(): boolean {
   try { return window.localStorage.getItem(DESKTOP_INSTALLER_REQUESTED_ON_THIS_BROWSER) === '1'; }
   catch { return false; }
@@ -447,26 +438,15 @@ function DesktopHandoffNotice({ handoff, onRefresh, onHandoffReady, refreshing, 
     return () => window.clearInterval(timer);
   }, [pairingRetryAt]);
   const [desktopPairedHere, setDesktopPairedHere] = useState(isDesktopPairedOnThisBrowser);
-  const launchedUrlsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (handoff?.status !== 'launch_ready') return;
     const timer = window.setInterval(() => setHandoffClock(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [handoff]);
-  useEffect(() => {
-    if (desktopHeartbeatFresh || !handoff || handoff.status !== 'launch_ready') return;
-    const expiry = Date.parse(handoff.expires_at_utc ?? '');
-    if (!Number.isFinite(expiry) || expiry <= Date.now()) return;
-    const url = safeDesktopLaunchUrl(handoff.launch_url);
-    if (!url || launchedUrlsRef.current.has(url)) return;
-    launchedUrlsRef.current.add(url);
-    rememberDesktopPairedOnThisBrowser();
-    triggerDesktopLaunchUrl(url);
-  }, [handoff, desktopHeartbeatFresh]);
   const copyLink = async (value: string, label: string): Promise<boolean> => {
     try {
       await navigator.clipboard.writeText(value);
-      setCopiedUrl(`${label} copied — paste into the EEV Desktop Companion window if Windows does not open automatically.`);
+      setCopiedUrl(`${label} copied — paste into the EEV Desktop Companion window and choose Connect.`);
       return true;
     } catch {
       setCopiedUrl(`Copy this link into EEV Desktop Companion: ${value}`);
@@ -523,7 +503,7 @@ function DesktopHandoffNotice({ handoff, onRefresh, onHandoffReady, refreshing, 
   let message = 'Desktop status could not be confirmed. Portal sign-in remains available; attendance stays locked until the companion is ready.';
   if (readinessState === 'not_registered' || readinessState === 'not_paired') message = 'No active EEV desktop is paired to this account. Pair this desktop once to enable attendance.';
   else if (readinessState === 'stale') message = launchUrl
-    ? 'This desktop is paired but its browser session is not linked. Choose Open desktop companion below to reconnect it.'
+    ? 'This desktop is paired and reconnecting to this browser session. Keep the companion open; use Open desktop companion below if needed.'
     : 'The paired EEV desktop heartbeat is stale. Choose Check desktop availability to create a fresh session link.';
   else if (readinessState === 'not_connected' || readinessState === 'expired_link') message = 'The paired EEV desktop is not connected to this browser session. Reconnect the desktop companion to continue.';
   else if (readinessState === 'checking') message = 'Checking the server for a paired desktop and fresh heartbeat…';
@@ -531,7 +511,7 @@ function DesktopHandoffNotice({ handoff, onRefresh, onHandoffReady, refreshing, 
     if (handoff.status === 'checking') message = 'Checking the server for a paired desktop and fresh heartbeat…';
     if (handoff.status === 'not_paired') message = 'No active EEV desktop is paired to this account. Pair this desktop once to enable attendance.';
     if (handoff.status === 'device_selection_required') message = 'Choose one of your paired devices to prepare a one-time desktop handoff.';
-    if (handoff.status === 'launch_ready') message = handoffExpired ? 'The session link expired. Choose Check desktop availability below to create a fresh link.' : launchUrl ? 'Your desktop is paired. Choose Open desktop companion and allow Windows to link this signed-in session.' : 'The server returned an invalid desktop handoff. Request a fresh one.';
+    if (handoff.status === 'launch_ready') message = handoffExpired ? 'The session link expired. Choose Check desktop availability below to create a fresh link.' : launchUrl ? 'Your paired desktop is connecting automatically. Keep EEV Workforce open; if it does not connect, choose Open desktop companion below.' : 'The server returned an invalid desktop handoff. Request a fresh one.';
     if (handoff.status === 'unavailable') message = 'Desktop handoff is unavailable. Portal sign-in remains available; attendance stays locked until the companion is ready.';
   }
   return <section className="desktop-handoff" aria-label="Desktop companion status">

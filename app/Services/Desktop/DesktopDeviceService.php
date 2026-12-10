@@ -311,6 +311,7 @@ class DesktopDeviceService
                     'server_now_utc' => $now->format('Y-m-d\\TH:i:s.u\\Z'),
                     'connection_state' => 'online',
                     'browser_session_active' => false,
+                    'pending_handoff_code' => $this->sessionHandoffs->pendingHandoffForDevice($locked),
                     'work_state' => 'unknown',
                     'activity_state' => 'unknown',
                     'idle_threshold_seconds' => (int) config('desktop.idle_threshold_seconds', 300),

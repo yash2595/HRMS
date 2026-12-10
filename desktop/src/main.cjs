@@ -13,6 +13,7 @@ const { DEVICE_UUID, loadOrCreateDeviceUuid, saveDeviceUuid } = require('./devic
 const { parseDeepLink, registerProtocolHandling } = require('./deep-link.cjs');
 const { resolvePortalUrl } = require('./portal-url.cjs');
 const { DesktopPairingLifecycle } = require('./pairing-lifecycle.cjs');
+const { consumePendingHandoff } = require('./pending-handoff.cjs');
 const { nextBackoffCap, jitteredBackoff } = require('./retry-backoff.cjs');
 const { DesktopSessionLifecycle } = require('./session-lifecycle.cjs');
 const { shouldContinueForNewSession } = require('./session-shutdown.cjs');
@@ -456,8 +457,7 @@ async function handleDeepLink(url) {
   if (!intent || !sessionLifecycle) return;
   showWindow();
   if (intent.type === 'pair') {
-    await pairFromDeepLink(intent);
-    return;
+    return pairFromDeepLink(intent);
   }
   try {
     const result = await sessionLifecycle.handle(url);
@@ -498,6 +498,7 @@ async function pairFromDeepLink(intent) {
   else if (result.status === 'encryption_unavailable') lastMessage = 'Operating-system credential encryption is unavailable. Pairing was not completed.';
   else lastMessage = 'Secure pairing failed or expired. Return to the HRMS and start a fresh pairing.';
   publish();
+  return result;
 }
 
 function normalizeServerState(state) {
@@ -580,6 +581,13 @@ async function heartbeatNow() {
       new Date().toISOString(),
       credentials.systemAccessSessionId ?? null,
     );
+    if (await consumePendingHandoff(response, Number.isInteger(credentials?.systemAccessSessionId), sessionLifecycle)) {
+        networkState = 'online';
+        lastMessage = 'Desktop connected to the signed-in portal. Clock in and select System Work to start activity tracking.';
+        publish();
+        scheduleHeartbeat(0);
+        return;
+    }
     if (typeof response?.business_timezone === 'string') {
       try {
         const calculatedBounds = businessDayBounds(new Date(), response.business_timezone);
@@ -780,7 +788,13 @@ function registerIpc() {
     const trimmed = typeof rawLink === 'string' ? rawLink.trim() : '';
     const intent = parseDeepLink(trimmed);
     if (!intent) throw new Error('Enter a valid eevworkforce:// pairing or session link from the web portal.');
-    await handleDeepLink(trimmed);
+    const result = await handleDeepLink(trimmed);
+    if (intent.type === 'pair' && result?.status === 'already_paired') {
+      throw new Error('This EEV app is already paired to an account. Revoke the existing device in EEV before pairing a different employee.');
+    }
+    if (intent.type === 'pair' && result?.status !== 'paired') {
+      throw new Error('Pairing was not completed. Check the link expiry and your connection, then create a new link in the portal.');
+    }
     return snapshot();
   });
   ipcMain.handle('desktop:sync-now', async (event) => {

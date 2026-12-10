@@ -909,11 +909,19 @@ class SystemWorkDesktopEnforcementTest extends TestCase
             'system_access_session_id' => $accessSessionId,
             'mfa_secret_digest' => null,
             'mfa_confirmed_at_utc' => null,
+            'confirmed' => false,
         ], $freshNow->addHour());
 
         $handoffSvc = app(\App\Services\Desktop\DesktopSessionHandoffService::class);
         CarbonImmutable::setTestNow($freshNow);
         try {
+            DB::table('desktop_devices')->where('id', $deviceId)->update([
+                'last_heartbeat_at_utc' => $freshNow->format('Y-m-d H:i:s.u'),
+            ]);
+            $this->assertFalse($handoffSvc->desktopReadinessStatus($empUser->fresh(), $boundRequest)['connected']);
+            $bindingKey = 'desktop:session-handoff:active-session:'.$deviceId;
+            $binding = \Illuminate\Support\Facades\Cache::store('database')->get($bindingKey);
+            \Illuminate\Support\Facades\Cache::store('database')->put($bindingKey, [...$binding, 'confirmed' => true], $freshNow->addHour());
             // (window - 1s) with matching active session -> connected: true
             DB::table('desktop_devices')->where('id', $deviceId)->update([
                 'last_heartbeat_at_utc' => $freshNow->subSeconds($window - 1)->format('Y-m-d H:i:s.u'),

@@ -14,6 +14,7 @@ use Carbon\CarbonImmutable;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
@@ -348,6 +349,29 @@ class DesktopSessionHandoffService
         return $this->desktopReadinessStatus($actor, $request)['connected'];
     }
 
+    public function pendingHandoffForDevice(DesktopDevice $device): ?string
+    {
+        $cache = Cache::store('database');
+        $encryptedCode = $cache->get($this->pendingHandoffKey((int) $device->getKey()));
+        try {
+            $code = is_string($encryptedCode) ? Crypt::decryptString($encryptedCode) : null;
+        } catch (\Throwable) {
+            return null;
+        }
+        if (! is_string($code) || preg_match('/\A[a-f0-9]{64}\z/D', $code) !== 1) {
+            return null;
+        }
+        $hash = hash('sha256', $code);
+        $current = $cache->get($this->currentHandoffKey((int) $device->getKey()));
+        $handoff = $cache->get($this->handoffKey($hash));
+
+        return is_string($current) && hash_equals($current, $hash)
+            && is_array($handoff)
+            && (int) ($handoff['device_id'] ?? 0) === (int) $device->getKey()
+            && (int) ($handoff['employee_id'] ?? 0) === (int) $device->employee_id
+            ? $code : null;
+    }
+
     /** @return array<string, mixed> */
     public function issue(User $actor, Request $request, ?int $deviceId = null): array
     {
@@ -502,6 +526,7 @@ class DesktopSessionHandoffService
                     'expires_at_utc' => $expiresAt->format('Y-m-d\TH:i:s.u\Z'),
                 ], $ttl);
                 $cache->put($this->currentHandoffKey((int) $device->getKey()), $handoffHash, $ttl);
+                $cache->put($this->pendingHandoffKey((int) $device->getKey()), Crypt::encryptString($handoffCode), $ttl);
                 $cache->put(
                     $this->activeSessionKey((int) $device->getKey()),
                     [
@@ -511,6 +536,7 @@ class DesktopSessionHandoffService
                         'workspace_role_id' => (int) $workspaceRoleId,
                         'mfa_confirmed_at_utc' => $mfaConfirmedAt,
                         'mfa_secret_digest' => $mfaSecretDigest,
+                        'confirmed' => false,
                     ],
                     $this->sessionBindingTtl($systemSession->logged_in_at_utc),
                 );
@@ -612,6 +638,11 @@ class DesktopSessionHandoffService
 
             $cache->forget($this->handoffKey($handoffHash));
             $cache->forget($this->currentHandoffKey((int) $device->getKey()));
+            $cache->forget($this->pendingHandoffKey((int) $device->getKey()));
+            $cache->put($this->activeSessionKey((int) $device->getKey()), [
+                ...$activeBinding,
+                'confirmed' => true,
+            ], $this->sessionBindingTtl($accessSession->logged_in_at_utc));
 
             return [
                 'device_id' => (int) $device->getKey(),
@@ -643,6 +674,7 @@ class DesktopSessionHandoffService
         $cache = Cache::store('database');
         $binding = $cache->get($this->activeSessionKey($deviceId));
         if (! is_array($binding)
+            || ($binding['confirmed'] ?? true) !== true
             || (int) ($binding['system_access_session_id'] ?? 0) !== $accessSessionId
             || (int) ($binding['employee_id'] ?? 0) !== $employeeId) {
             return false;
@@ -767,6 +799,7 @@ class DesktopSessionHandoffService
                         $cache->forget($this->handoffKey($currentHash));
                     }
                     $cache->forget($currentKey);
+                    $cache->forget($this->pendingHandoffKey($deviceId));
                     $cache->forget($bindingKey);
                 });
             });
@@ -858,6 +891,11 @@ class DesktopSessionHandoffService
     private function currentHandoffKey(int $deviceId): string
     {
         return 'desktop:session-handoff:current:'.$deviceId;
+    }
+
+    private function pendingHandoffKey(int $deviceId): string
+    {
+        return 'desktop:session-handoff:pending:'.$deviceId;
     }
 
     private function activeSessionKey(int $deviceId): string
