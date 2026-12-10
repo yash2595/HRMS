@@ -587,6 +587,7 @@ export function App() {
   const [desktopHandoffError, setDesktopHandoffError] = useState('');
   const [desktopHandoffRetryAt, setDesktopHandoffRetryAt] = useState(0);
   const desktopHandoffRetryAtRef = useRef(0);
+  const desktopHandoffRequestInFlightRef = useRef(false);
   const [desktopShutdownUrl, setDesktopShutdownUrl] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
@@ -760,17 +761,20 @@ export function App() {
         const retryAt = Date.now() + retryAfterSeconds * 1000;
         desktopHandoffRetryAtRef.current = retryAt;
         setDesktopHandoffRetryAt(retryAt);
-        setDesktopHandoffError(`The server temporarily limited reconnect attempts. EEV will retry automatically in ${retryAfterSeconds} seconds.`);
+        setDesktopHandoffError('The server temporarily limited reconnect attempts. EEV will retry automatically after the cooldown.');
       } else {
         desktopHandoffRetryAtRef.current = 0;
         setDesktopHandoffRetryAt(0);
         setDesktopHandoffError(error instanceof ApiError ? `Desktop reconnect failed (HTTP ${error.status}): ${error.message}` : 'Desktop reconnect failed. Check your network connection and try again.');
       }
     },
+    onSettled: () => {
+      desktopHandoffRequestInFlightRef.current = false;
+    },
   });
   const refreshDesktopMutate = refreshDesktop.mutate;
   const requestDesktopHandoff = useCallback((deviceId?: number) => {
-    if (desktopHandoffRetryAtRef.current > Date.now()) return;
+    if (desktopHandoffRequestInFlightRef.current || desktopHandoffRetryAtRef.current > Date.now()) return;
     const resolvedDeviceId = deviceId ?? getLastDesktopDeviceId()
       ?? (activeDesktopDevices.length === 1 ? activeDesktopDevices[0].id : undefined);
     if (resolvedDeviceId && user) {
@@ -780,6 +784,7 @@ export function App() {
     setDesktopHandoffRetryAt(0);
     setDesktopHandoffError('');
     setDesktopHandoff({ status: 'checking' });
+    desktopHandoffRequestInFlightRef.current = true;
     refreshDesktopMutate(deviceId);
   }, [activeDesktopDevices, refreshDesktopMutate, user, workspace?.id]);
   useEffect(() => {
