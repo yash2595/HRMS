@@ -488,6 +488,7 @@ async function pairFromDeepLink(intent) {
     deviceUuid = intent.clientDeviceUuid;
     networkState = 'online';
     lastMessage = 'Desktop paired securely. Sign in to the HRMS to link a work session.';
+    scheduleHeartbeat(0);
   } else if (result.status === 'already_paired') lastMessage = 'This desktop is already paired. Revoke it before pairing another account.';
   else if (result.status === 'encryption_unavailable') lastMessage = 'Operating-system credential encryption is unavailable. Pairing was not completed.';
   else lastMessage = 'Secure pairing failed or expired. Return to the HRMS and start a fresh pairing.';
@@ -559,7 +560,7 @@ async function rotateIfRequired() {
 }
 
 async function heartbeatNow() {
-  if (heartbeatInFlight || !credentials?.accessToken || !Number.isInteger(credentials.systemAccessSessionId)) return;
+  if (heartbeatInFlight || !credentials?.accessToken) return;
   heartbeatInFlight = true;
   try {
     const activityState = engine.activeInterval?.state ?? 'unknown';
@@ -572,7 +573,7 @@ async function heartbeatNow() {
       credentials.accessToken,
       normalizeServerState(activityState),
       new Date().toISOString(),
-      credentials.systemAccessSessionId,
+      credentials.systemAccessSessionId ?? null,
     );
     if (typeof response?.business_timezone === 'string') {
       try {
@@ -602,7 +603,7 @@ async function heartbeatNow() {
     }
     networkState = response?.connection_state === 'online' ? 'online' : 'unknown';
     lastServerWorkState = response?.work_state ?? 'unknown';
-    if (response?.browser_session_active === false) {
+    if (response?.browser_session_active === false && Number.isInteger(credentials.systemAccessSessionId)) {
       clearBoundSession();
       lastMessage = 'The browser session ended or expired. Collection stopped; local records are preserved.';
       publish();
@@ -647,9 +648,9 @@ function scheduleHeartbeat(delayMs = 0) {
     try {
       await heartbeatNow();
       heartbeatRetryCapMs = INITIAL_HEARTBEAT_RETRY_MS;
-      if (credentials?.systemAccessSessionId) scheduleHeartbeat(heartbeatIntervalMs);
+      if (credentials?.accessToken) scheduleHeartbeat(heartbeatIntervalMs);
     } catch {
-      if (credentials?.systemAccessSessionId) {
+      if (credentials?.accessToken) {
         const delay = jitteredBackoff(heartbeatRetryCapMs, INITIAL_HEARTBEAT_RETRY_MS, MAX_HEARTBEAT_RETRY_MS);
         heartbeatRetryCapMs = nextBackoffCap(heartbeatRetryCapMs, INITIAL_HEARTBEAT_RETRY_MS, MAX_HEARTBEAT_RETRY_MS);
         scheduleHeartbeat(delay);
@@ -771,11 +772,9 @@ function registerIpc() {
   ipcMain.handle('desktop:sync-now', async (event) => {
     if (!isTrustedRenderer(event)) throw new Error('Untrusted renderer.');
     if (!credentials?.accessToken) throw new Error('Pair this desktop with the web portal before syncing.');
-    if (Number.isInteger(credentials.systemAccessSessionId)) {
-      await heartbeatNow();
-    } else {
-      await flushPending();
-      lastMessage = 'Device credential verified. Sign in on the web portal or link a session to start activity tracking.';
+    await heartbeatNow();
+    if (!Number.isInteger(credentials.systemAccessSessionId)) {
+      lastMessage = 'Device is online. Open the web portal to link this browser session; activity collection is still paused.';
     }
     publish();
     return snapshot();
@@ -879,7 +878,7 @@ if (protocolRegistration.primary) {
     app.on('activate', showWindow);
     const initialLinks = pendingDeepLinks.splice(0);
     for (const link of initialLinks) queueDeepLink(link);
-    if (initialLinks.length === 0 && credentials?.accessToken && Number.isInteger(credentials.systemAccessSessionId)) {
+    if (initialLinks.length === 0 && credentials?.accessToken) {
       void restoreSessionAuthorization();
     }
   });
@@ -919,9 +918,17 @@ async function restoreSessionAuthorization() {
   try {
     await heartbeatNow();
     heartbeatRetryCapMs = INITIAL_HEARTBEAT_RETRY_MS;
-    if (credentials?.systemAccessSessionId) scheduleHeartbeat(heartbeatIntervalMs);
+    if (credentials?.accessToken) scheduleHeartbeat(heartbeatIntervalMs);
   } catch (error) {
-    if (error?.status === 401 || error?.status === 403 || !credentials?.systemAccessSessionId) return;
+    if (error?.status === 401 || error?.status === 403 || !credentials?.accessToken) return;
+
+    if (!Number.isInteger(credentials.systemAccessSessionId)) {
+      const delay = jitteredBackoff(heartbeatRetryCapMs, INITIAL_HEARTBEAT_RETRY_MS, MAX_HEARTBEAT_RETRY_MS);
+      heartbeatRetryCapMs = nextBackoffCap(heartbeatRetryCapMs, INITIAL_HEARTBEAT_RETRY_MS, MAX_HEARTBEAT_RETRY_MS);
+      scheduleHeartbeat(delay);
+      publish();
+      return;
+    }
 
     if (applyStoredLease()) {
       lastMessage = 'The HRMS is unavailable. The prior server-signed work authorization remains valid for a limited time.';

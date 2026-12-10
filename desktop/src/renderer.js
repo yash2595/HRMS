@@ -2,6 +2,7 @@ const pairingSection = document.querySelector('#pairing');
 const deviceControls = document.querySelector('#device-controls');
 const errorBox = document.querySelector('#error');
 const portalLinkInput = document.querySelector('#portal-link-input');
+const applyLinkButton = document.querySelector('#apply-link-btn');
 const apiUrlInput = document.querySelector('#api-base-url');
 const apiUrlWrap = document.querySelector('#api-url-wrap');
 let currentStatus;
@@ -128,10 +129,13 @@ async function run(action) {
   }
 }
 
-document.querySelector('#apply-link-btn').addEventListener('click', async () => {
+applyLinkButton.disabled = portalLinkInput.value.trim() === '';
+portalLinkInput.addEventListener('input', () => { applyLinkButton.disabled = portalLinkInput.value.trim() === ''; });
+applyLinkButton.addEventListener('click', async () => {
   await run(async () => {
     const next = await window.workModeDesktop.applyLink(portalLinkInput.value);
     portalLinkInput.value = '';
+    applyLinkButton.disabled = true;
     return next;
   });
 });
