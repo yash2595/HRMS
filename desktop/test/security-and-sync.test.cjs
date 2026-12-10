@@ -107,6 +107,26 @@ test('paired desktop can send an online pre-session heartbeat without collection
   assert.equal(response.authorized_for_collection, false);
 });
 
+test('heartbeat and session handoff tolerate a slow server without extending activity batch uploads', async () => {
+  const originalTimeout = AbortSignal.timeout;
+  const durations = [];
+  AbortSignal.timeout = (milliseconds) => {
+    durations.push(milliseconds);
+    return originalTimeout(milliseconds);
+  };
+  try {
+    const client = new DesktopApiClient('https://hrms.example.test', {
+      fetchImpl: async () => ({ ok: true, json: async () => ({ data: {} }) }),
+    });
+    await client.heartbeat('device-token', 'unknown', '2026-12-10T10:00:00.000Z', null);
+    await client.consumeSessionHandoff('device-token', 'a'.repeat(64));
+    await client.syncBatch('device-token', { intervals: [] });
+    assert.deepEqual(durations, [75000, 75000, 15000]);
+  } finally {
+    AbortSignal.timeout = originalTimeout;
+  }
+});
+
 test('pairing enrollment is exchanged only with the configured HTTPS origin', async () => {
   let request;
   const client = new DesktopApiClient('https://hrms.example.test', {
