@@ -221,6 +221,12 @@ class SystemWorkDesktopEnforcementTest extends TestCase
             $table->timestamp('effective_to')->nullable();
             $table->timestamps();
         });
+        Schema::create('holidays', function (Blueprint $table): void {
+            $table->id();
+            $table->unsignedBigInteger('scope_office_id')->nullable();
+            $table->date('holiday_date');
+            $table->string('status')->default('active');
+        });
         Schema::create('shifts', function (Blueprint $table): void {
             $table->id();
             $table->string('name')->default('General');
@@ -290,6 +296,7 @@ class SystemWorkDesktopEnforcementTest extends TestCase
             $table->date('work_date');
             $table->unsignedInteger('version')->default(1);
             $table->string('status')->default('submitted');
+            $table->dateTime('submitted_at_utc')->nullable();
             $table->timestamps();
         });
         Schema::create('tcr_entries', function (Blueprint $table): void {
@@ -307,9 +314,25 @@ class SystemWorkDesktopEnforcementTest extends TestCase
             $table->string('system_session_status');
             $table->string('tcr_status');
             $table->string('result_status');
+            $table->string('system_status', 32)->nullable();
+            $table->json('context_flags')->nullable();
+            $table->string('final_status', 32)->nullable();
+            $table->text('final_reason')->nullable();
+            $table->unsignedBigInteger('finalized_by_user_id')->nullable();
+            $table->dateTime('finalized_at_utc')->nullable();
+            $table->unsignedBigInteger('locked_by_user_id')->nullable();
+            $table->dateTime('locked_at_utc')->nullable();
+            $table->unsignedSmallInteger('decision_version')->default(0);
             $table->unsignedInteger('rules_version')->default(1);
             $table->timestamp('reconciled_at_utc')->nullable();
             $table->timestamps();
+        });
+        Schema::create('attendance_reconciliation_rule_sets', function (Blueprint $table): void {
+            $table->id();
+            $table->unsignedSmallInteger('version')->unique();
+            $table->json('rules');
+            $table->unsignedSmallInteger('tcr_late_grace_minutes')->default(30);
+            $table->string('status')->default('draft');
         });
         Schema::create('attendance_exceptions', function (Blueprint $table): void {
             $table->id();
@@ -323,6 +346,7 @@ class SystemWorkDesktopEnforcementTest extends TestCase
             $table->text('description')->nullable();
             $table->timestamp('raised_at_utc')->nullable();
             $table->unsignedBigInteger('resolved_by_user_id')->nullable();
+            $table->unsignedBigInteger('assigned_to_user_id')->nullable();
             $table->timestamp('resolved_at_utc')->nullable();
             $table->text('resolution_notes')->nullable();
             $table->timestamps();

@@ -34,6 +34,7 @@ class AttendanceLocationVerifier
         mixed $location,
         string $workTimezone,
         CarbonImmutable $nowUtc,
+        bool $enforceSessionStartPolicy = true,
     ): array {
         $nowUtc = $nowUtc->utc();
         $attendanceExemptions = (array) config('auth.location.attendance_exemption_sources', []);
@@ -42,15 +43,17 @@ class AttendanceLocationVerifier
             && $this->wfhEligibility->isEligibleForUpdate($employee, $nowUtc);
 
         if ($workMode === 'remote') {
-            $policyInput = $this->policyContext->forLogin($employee, $nowUtc, 'OUTSIDE');
-            $policyInput['policy_config'] = config('attendance_policy');
-            $policy = $this->policyEngine->evaluate($policyInput);
-            if (! $policy['allowed']) {
-                throw ValidationException::withMessages([
-                    'work_mode' => $policy['required_action'] === 'REQUEST_WFH'
-                        ? 'An active WFH approval is required for remote work during this shift.'
-                        : 'Remote work cannot start under the current attendance policy.',
-                ]);
+            if ($enforceSessionStartPolicy) {
+                $policyInput = $this->policyContext->forLogin($employee, $nowUtc, 'OUTSIDE');
+                $policyInput['policy_config'] = config('attendance_policy');
+                $policy = $this->policyEngine->evaluate($policyInput);
+                if (! $policy['allowed']) {
+                    throw ValidationException::withMessages([
+                        'work_mode' => $policy['required_action'] === 'REQUEST_WFH'
+                            ? 'An active WFH approval is required for remote work during this shift.'
+                            : 'Remote work cannot start under the current attendance policy.',
+                    ]);
+                }
             }
 
             if ($location === null && ! $wfhExempt) {
@@ -88,8 +91,11 @@ class AttendanceLocationVerifier
         $this->officeGeofences->assertNotReplayed($employee, $location);
 
         if ($workMode === 'field') {
-            $officialDutyId = $this->officialDuty->approvedFieldAccessId($employee, $nowUtc);
-            if (! in_array('official_duty', $attendanceExemptions, true) || $officialDutyId === null) {
+            $officialDutyId = $enforceSessionStartPolicy
+                ? $this->officialDuty->approvedFieldAccessId($employee, $nowUtc)
+                : null;
+            if ($enforceSessionStartPolicy
+                && (! in_array('official_duty', $attendanceExemptions, true) || $officialDutyId === null)) {
                 throw ValidationException::withMessages(['location' => 'Approved official duty is required for field work.']);
             }
 

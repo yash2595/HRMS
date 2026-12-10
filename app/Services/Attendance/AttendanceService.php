@@ -242,6 +242,7 @@ class AttendanceService
                 $data['location'] ?? null,
                 $day->work_timezone,
                 $now,
+                enforceSessionStartPolicy: false,
             );
 
             // Clock-out closes an open break at the exact same server boundary,
