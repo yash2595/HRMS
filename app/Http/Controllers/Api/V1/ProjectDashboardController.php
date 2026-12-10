@@ -73,9 +73,10 @@ class ProjectDashboardController extends Controller
 
         $empIdsToLoad = array_values(array_unique(array_filter([...$pmIds, $reportingManagerId])));
         $people = $empIdsToLoad === [] ? collect() : DB::table('employees as e')
+            ->leftJoin('users as u', 'u.id', '=', 'e.user_id')
             ->leftJoin('designations as d', 'd.id', '=', 'e.designation_id')
             ->whereIn('e.id', $empIdsToLoad)
-            ->get(['e.id', 'e.full_name', 'e.official_email', 'd.name as designation'])
+            ->get(['e.id', 'u.name as full_name', 'u.email as official_email', 'd.name as designation'])
             ->keyBy('id');
 
         $projectRows = collect($memberships->items())->map(function (object $proj) use ($people): array {
