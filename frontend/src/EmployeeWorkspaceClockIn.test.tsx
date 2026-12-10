@@ -1,9 +1,19 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EmployeeWorkspaceDashboard } from './EmployeeWorkspace';
+
+vi.mock('./auth', () => ({
+  captureLoginLocation: vi.fn(async () => ({
+    latitude: 28.6139,
+    longitude: 77.209,
+    accuracy_meters: 20,
+    captured_at: new Date().toISOString(),
+  })),
+  formatLocationCaptureError: vi.fn(() => 'Location unavailable.'),
+}));
 
 function mockApiFetch(desktopStatusData: Record<string, unknown>) {
   return vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
@@ -86,5 +96,47 @@ describe('EmployeeWorkspaceDashboard Clock in desktop guard', () => {
     await waitFor(() => {
       expect((screen.getByRole('button', { name: 'Clock in' }) as HTMLButtonElement).disabled).toBe(false);
     });
+  });
+
+  it('checks attendance state and retries once after a Render 502 restart', async () => {
+    let checkinAttempts = 0;
+    const okJson = (payload: unknown, status = 200) => new Response(JSON.stringify(payload), {
+      status,
+      headers: { 'Content-Type': 'application/json' },
+    });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/v1/desktop/status')) return okJson({ data: { connected: true, state: 'connected' } });
+      if (url.includes('/api/v1/dashboard')) return okJson({ data: { sections: {} } });
+      if (url.includes('/api/v1/attendance/work-sessions') && init?.method === 'POST') {
+        checkinAttempts += 1;
+        if (checkinAttempts === 1) return okJson({ message: 'upstream restarting' }, 502);
+        return okJson({ data: { id: 77, policy_outcome: { count_reason: 'NO_SHIFT_ASSIGNED', countable: false } } }, 201);
+      }
+      if (url.includes('/api/v1/attendance/me/days')) {
+        const sessions = checkinAttempts >= 2
+          ? [{ id: 77, check_in_at_utc: new Date().toISOString(), check_out_at_utc: null, breaks: [] }]
+          : [];
+        return okJson({ data: { data: [{ id: 5, work_date: new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date()), status: 'open', sessions }] } });
+      }
+      if (url.includes('/api/v1/attendance/me/task-time/current')) return okJson({ data: null });
+      return okJson({ data: [] });
+    });
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <EmployeeWorkspaceDashboard name="Bhardwaj" userId={7} officeId={1} />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+
+    const clockInButton = await screen.findByRole('button', { name: 'Clock in' });
+    await waitFor(() => expect((clockInButton as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(clockInButton);
+
+    expect(await screen.findByText(/No shift is assigned, so today's attendance is saved pending review/i)).toBeTruthy();
+    expect(checkinAttempts).toBe(2);
   });
 });

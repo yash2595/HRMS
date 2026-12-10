@@ -335,25 +335,91 @@ export function EmployeeWorkspaceDashboard({
     }
   };
 
+  const checkForSavedClockIn = async () => {
+    const response = await api<{ data?: unknown }>(
+      `/api/v1/attendance/me/days?from=${weekFrom}&to=${todayStr}&per_page=31`,
+      { signal: AbortSignal.timeout(8_000) },
+    );
+    queryClient.setQueryData(['employee-dashboard-days', weekFrom, todayStr], response);
+    return attendanceDaysFromResponse(response.data)
+      .find((day) => day.work_date === todayStr)?.sessions
+      .find((session) => session.check_in_at_utc !== null && session.check_out_at_utc === null) ?? null;
+  };
+
+  const isTransientServerFailure = (error: unknown) => error instanceof ApiError && [502, 503, 504].includes(error.status);
+
   const sessionActionMutation = useMutation({
     mutationFn: async (kind: 'checkin' | 'checkout' | 'break-start' | 'break-end') => {
       if (kind === 'checkin') {
-        const loc = await getGeoLocation();
-        const attendance = await api<{ data?: { id?: number; policy_outcome?: { count_reason?: string | null; countable?: boolean } } }>('/api/v1/attendance/work-sessions', {
-          method: 'POST',
-          body: JSON.stringify({
-            work_mode: effectiveWorkMode,
-            activity_mode: activityMode,
-            ...(activityMode === 'NON_SYSTEM_WORK' ? { non_system_category: 'meeting', description: 'Workday activity logged from the employee dashboard' } : {}),
-            ...(effectiveWorkMode === 'office' && officeId ? { office_id: officeId } : {}),
-            location: loc,
-          }),
+        const submitClockIn = async () => {
+          const loc = await getGeoLocation();
+          return api<{ data?: { id?: number; policy_outcome?: { count_reason?: string | null; countable?: boolean } } }>('/api/v1/attendance/work-sessions', {
+            method: 'POST',
+            body: JSON.stringify({
+              work_mode: effectiveWorkMode,
+              activity_mode: activityMode,
+              ...(activityMode === 'NON_SYSTEM_WORK' ? { non_system_category: 'meeting', description: 'Workday activity logged from the employee dashboard' } : {}),
+              ...(effectiveWorkMode === 'office' && officeId ? { office_id: officeId } : {}),
+              location: loc,
+            }),
+          });
+        };
+        const asConfirmed = (id: number, recovered: boolean) => ({
+          payload: { data: { id } },
+          activityStarted: true,
+          activityError: null,
+          recovered,
         });
-        const sessionId = Number(attendance.data?.id ?? 0);
-        if (!Number.isSafeInteger(sessionId) || sessionId < 1) {
-          return { payload: attendance, activityStarted: false, activityError: 'The server did not return the new work session. Refresh before continuing.' };
+
+        try {
+          const attendance = await submitClockIn();
+          const sessionId = Number(attendance.data?.id ?? 0);
+          if (!Number.isSafeInteger(sessionId) || sessionId < 1) {
+            return { payload: attendance, activityStarted: false, activityError: 'The server did not return the new work session. Refresh before continuing.', recovered: false };
+          }
+          return { payload: attendance, activityStarted: true, activityError: null, recovered: false };
+        } catch (error) {
+          if (!isTransientServerFailure(error)) throw error;
+
+          setActionNotice({ text: 'The portal is restarting. I’m checking whether your clock-in was saved before retrying.' });
+          let serviceReady = false;
+          let savedSession: Awaited<ReturnType<typeof checkForSavedClockIn>> = null;
+          const waits = [0, 1_000, 2_000, 4_000, 8_000, 12_000, 12_000, 12_000];
+          for (const delay of waits) {
+            if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+            try {
+              savedSession = await checkForSavedClockIn();
+              serviceReady = true;
+              break;
+            } catch (statusError) {
+              if (!isTransientServerFailure(statusError)) throw statusError;
+            }
+          }
+
+          if (savedSession) return asConfirmed(savedSession.id, true);
+          if (!serviceReady) {
+            throw new ApiError(502, 'The portal is still restarting. Your clock-in was not confirmed; try again once the dashboard reconnects.');
+          }
+
+          try {
+            const retried = await submitClockIn();
+            const retriedId = Number(retried.data?.id ?? 0);
+            if (!Number.isSafeInteger(retriedId) || retriedId < 1) {
+              return { payload: retried, activityStarted: false, activityError: 'The server did not return the new work session. Refresh before continuing.', recovered: false };
+            }
+            return { payload: retried, activityStarted: true, activityError: null, recovered: true };
+          } catch (retryError) {
+            if (retryError instanceof ApiError && retryError.status === 409) {
+              try {
+                const savedAfterRetry = await checkForSavedClockIn();
+                if (savedAfterRetry) return asConfirmed(savedAfterRetry.id, true);
+              } catch {
+                // Keep the original retry error when the status check also fails.
+              }
+            }
+            throw retryError;
+          }
         }
-        return { payload: attendance, activityStarted: true, activityError: null };
       }
       if (!activeSession) throw new Error('No active session is open right now.');
       if (kind === 'checkout') {
@@ -378,7 +444,9 @@ export function EmployeeWorkspaceDashboard({
     onSuccess: async (response, kind) => {
       const payload = asRecord(response.payload);
       const label = kind === 'checkin'
-        ? response.activityStarted === true
+        ? ('recovered' in response && response.recovered === true)
+          ? 'Clock-in confirmed after the portal restarted. Your attendance status is syncing.'
+          : response.activityStarted === true
           ? 'Checked in. Your workday timer and selected activity mode have started.'
           : 'Checked in; your workday timer is running, but activity tracking did not start.'
         : kind === 'checkout'
