@@ -67,7 +67,9 @@ function render(status) {
   document.querySelector('#stat-active').textContent = formatDuration(stats.activeSeconds ?? 0);
   document.querySelector('#stat-active-sub').textContent = presentation.activityHint;
   document.querySelector('#stat-idle').textContent = formatDuration(stats.idleSeconds ?? 0);
-  document.querySelector('#stat-idle-sub').textContent = status.sessionBound ? 'No input over the configured threshold' : 'Starts after session authorization';
+  document.querySelector('#stat-idle-sub').textContent = !status.sessionBound && status.inputState === 'idle'
+    ? 'Idle detected locally; link a portal work session to record time'
+    : status.sessionBound ? 'No input over the configured threshold' : 'Starts after session authorization';
   document.querySelector('#stat-unverified').textContent = formatDuration(stats.unverifiedSeconds ?? 0);
   const prod = stats.productivityPercent;
   document.querySelector('#stat-productivity').textContent = prod === null || prod === undefined ? '—' : `${prod}%`;

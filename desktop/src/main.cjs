@@ -160,6 +160,10 @@ function snapshot() {
     idleThresholdConfirmed,
     sampleIntervalSeconds,
     currentIdleSeconds: lastIdleSeconds,
+    inputState: classifyInactivity(lastIdleSeconds, idleThresholdSeconds, {
+      screenLocked: status.screenLocked,
+      suspended: status.suspended,
+    }),
     serverWorkState: lastServerWorkState,
     apiBaseUrl: resolvedUrl,
     portalUrl: resolveEmployeePortalUrl(),

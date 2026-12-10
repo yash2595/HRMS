@@ -5,11 +5,18 @@ const { connectionPresentation } = require('../src/companion-display.cjs');
 test('paired device without a browser session is shown as awaiting sign-in, not offline', () => {
   assert.deepEqual(connectionPresentation({ paired: true, sessionBound: false, networkState: 'offline' }), {
     heading: 'Paired; awaiting browser sign-in',
-    detail: 'Sign in to the EEV portal with this employee account, allow the session link, then clock in and select System Work.',
+    detail: 'This computer can detect idle input, but work time cannot be recorded until this employee’s portal session is linked and System Work is authorized. Open the portal and connect this desktop.',
     pill: 'Awaiting sign-in',
     activityHint: 'Waiting for portal sign-in',
     syncHint: 'No session linked; activity collection has not started.',
   });
+});
+
+test('locally detected idle is visible without claiming recorded work time', () => {
+  const view = connectionPresentation({ paired: true, sessionBound: false, inputState: 'idle' });
+  assert.equal(view.heading, 'Idle detected · work session not linked');
+  assert.equal(view.pill, 'Idle · not recorded');
+  assert.equal(view.syncHint, 'No session linked; activity collection has not started.');
 });
 
 test('linked session without a server lease explains that System Work authorization is needed', () => {
