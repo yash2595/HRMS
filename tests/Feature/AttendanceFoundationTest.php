@@ -2920,6 +2920,12 @@ class AttendanceFoundationTest extends TestCase
             $lease = $heartbeat->json('data.offline_authorization');
             $this->assertSame(240, $heartbeat->json('data.idle_threshold_seconds'));
             $this->assertTrue($heartbeat->json('data.authorized_for_collection'));
+            $businessTimezone = (string) config('app.business_timezone', 'Asia/Kolkata');
+            $serverNow = CarbonImmutable::parse($heartbeat->json('data.server_now_utc'))->utc();
+            $businessDayStart = $serverNow->setTimezone($businessTimezone)->startOfDay();
+            $this->assertSame($businessTimezone, $heartbeat->json('data.business_timezone'));
+            $this->assertSame($businessDayStart->utc()->format('Y-m-d\\TH:i:s.u\\Z'), $heartbeat->json('data.business_day_start_utc'));
+            $this->assertSame($businessDayStart->addDay()->utc()->format('Y-m-d\\TH:i:s.u\\Z'), $heartbeat->json('data.business_day_end_utc'));
             $this->assertTrue(app(OfflineAuthorizationLease::class)->verify($lease));
             $leaseStart = CarbonImmutable::parse($lease['issued_at_utc'])->utc();
 

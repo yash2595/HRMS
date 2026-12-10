@@ -5,6 +5,7 @@ const { app, BrowserWindow, ipcMain, Menu, nativeImage, powerMonitor, safeStorag
 const { autoUpdater } = require('electron-updater');
 const { ActivityEngine } = require('./activity-engine.cjs');
 const { ActivityStore } = require('./activity-store.cjs');
+const { businessDayBounds } = require('./business-day.cjs');
 const { DEFAULT_IDLE_THRESHOLD_SECONDS, classifyInactivity } = require('./activity-classifier.cjs');
 const { CredentialStore } = require('./credential-store.cjs');
 const { DesktopApiClient } = require('./desktop-api-client.cjs');
@@ -55,6 +56,8 @@ let collectionPaused = false;
 let networkState = 'offline';
 let lastMessage = '';
 let idleThresholdSeconds = DEFAULT_IDLE_THRESHOLD_SECONDS;
+let businessTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+let currentBusinessDayBounds = businessDayBounds(new Date(), businessTimeZone);
 let sampleIntervalSeconds = 2;
 let configuredApiBaseUrl = '';
 let lastIdleSeconds = 0;
@@ -124,12 +127,17 @@ function api() {
   return apiClient;
 }
 
-function utcDayStartIso() {
-  const now = new Date();
-  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 0, 0, 0, 0)).toISOString();
+function refreshBusinessDayBounds(now = new Date()) {
+  const currentStartMs = Date.parse(currentBusinessDayBounds.startUtc);
+  const currentEndMs = Date.parse(currentBusinessDayBounds.endUtc);
+  if (!Number.isFinite(currentStartMs) || !Number.isFinite(currentEndMs)
+    || currentEndMs <= currentStartMs || now.getTime() >= currentEndMs) {
+    currentBusinessDayBounds = businessDayBounds(now, businessTimeZone);
+  }
 }
 
 function snapshot() {
+  refreshBusinessDayBounds();
   const status = engine?.status() ?? { tracking: false, eligible: false, suspended: false, screenLocked: false, state: null };
   let resolvedUrl = '';
   try { resolvedUrl = resolveApiBaseUrl() || ''; } catch { resolvedUrl = ''; }
@@ -148,7 +156,7 @@ function snapshot() {
     serverWorkState: lastServerWorkState,
     apiBaseUrl: resolvedUrl,
     isPackaged: app.isPackaged,
-    stats: store?.todaySummary(utcDayStartIso()) ?? {
+    stats: store?.todaySummary(currentBusinessDayBounds.startUtc, currentBusinessDayBounds.endUtc) ?? {
       activeSeconds: 0,
       idleSeconds: 0,
       unverifiedSeconds: 0,
@@ -170,6 +178,16 @@ function publish() {
 
 function saveCredentials() {
   if (credentials) credentialStore.save(credentials);
+}
+
+function saveSettings() {
+  if (!settingsPath) return;
+  fs.writeFileSync(settingsPath, JSON.stringify({
+    idleThresholdSeconds,
+    sampleIntervalSeconds,
+    businessTimeZone,
+    ...(configuredApiBaseUrl ? { apiBaseUrl: configuredApiBaseUrl } : {}),
+  }), { mode: 0o600 });
 }
 
 function validLease(lease, deviceId) {
@@ -549,6 +567,24 @@ async function heartbeatNow() {
       new Date().toISOString(),
       credentials.systemAccessSessionId,
     );
+    if (typeof response?.business_timezone === 'string') {
+      try {
+        const calculatedBounds = businessDayBounds(new Date(), response.business_timezone);
+        const startMs = Date.parse(response.business_day_start_utc);
+        const endMs = Date.parse(response.business_day_end_utc);
+        if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs
+          || endMs - startMs < 20 * 60 * 60 * 1000 || endMs - startMs > 28 * 60 * 60 * 1000) {
+          throw new Error('Invalid business-day bounds.');
+        }
+        const timezoneChanged = businessTimeZone !== response.business_timezone;
+        businessTimeZone = response.business_timezone;
+        currentBusinessDayBounds = { startUtc: new Date(startMs).toISOString(), endUtc: new Date(endMs).toISOString() };
+        if (timezoneChanged) saveSettings();
+        if (Date.now() >= Date.parse(currentBusinessDayBounds.endUtc)) currentBusinessDayBounds = calculatedBounds;
+      } catch {
+        // Keep the last trusted business-day boundary if a server config is malformed.
+      }
+    }
     const serverIdleThreshold = Number(response?.idle_threshold_seconds);
     if (Number.isInteger(serverIdleThreshold) && serverIdleThreshold > 0 && serverIdleThreshold !== idleThresholdSeconds) {
       idleThresholdSeconds = serverIdleThreshold;
@@ -742,11 +778,7 @@ function registerIpc() {
       }
     }
     sampleIntervalSeconds = sampleInterval;
-    fs.writeFileSync(settingsPath, JSON.stringify({
-      idleThresholdSeconds,
-      sampleIntervalSeconds,
-      ...(configuredApiBaseUrl ? { apiBaseUrl: configuredApiBaseUrl } : {}),
-    }), { mode: 0o600 });
+    saveSettings();
     resetSampler();
     return snapshot();
   });
@@ -772,6 +804,12 @@ if (protocolRegistration.primary) {
       const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
       if (Number.isInteger(settings.sampleIntervalSeconds) && settings.sampleIntervalSeconds >= 2 && settings.sampleIntervalSeconds <= 60) sampleIntervalSeconds = settings.sampleIntervalSeconds;
       if (typeof settings.apiBaseUrl === 'string' && settings.apiBaseUrl.trim()) configuredApiBaseUrl = settings.apiBaseUrl.trim();
+      if (typeof settings.businessTimeZone === 'string') {
+        try {
+          currentBusinessDayBounds = businessDayBounds(new Date(), settings.businessTimeZone);
+          businessTimeZone = settings.businessTimeZone;
+        } catch {}
+      }
     } catch {}
     engine = new ActivityEngine({
       store,

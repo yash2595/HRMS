@@ -28,6 +28,7 @@ class DesktopDeviceService
         private readonly WfhEligibilityResolver $wfhEligibility,
         private readonly OfflineAuthorizationLease $leaseSigner,
         private readonly DesktopSessionHandoffService $sessionHandoffs,
+        private readonly BusinessDayWindow $businessDayWindow,
     ) {}
 
     /** @param array{client_device_uuid: string, device_name: string, platform: string, app_version?: string|null} $data
@@ -288,6 +289,8 @@ class DesktopDeviceService
             );
 
             $now = CarbonImmutable::now('UTC');
+            $businessTimezone = (string) config('app.business_timezone', 'Asia/Kolkata');
+            $businessDayBounds = $this->businessDayWindow->for($now, $businessTimezone);
             $systemAccessSessionId = (int) ($data['system_access_session_id'] ?? 0);
             if ($systemAccessSessionId < 1 || ! $this->sessionHandoffs->isBoundSessionActive(
                 (int) $locked->getKey(),
@@ -303,6 +306,7 @@ class DesktopDeviceService
                 ])->save();
 
                 return [
+                    ...$businessDayBounds,
                     'device_id' => (int) $locked->getKey(),
                     'server_now_utc' => $now->format('Y-m-d\\TH:i:s.u\\Z'),
                     'connection_state' => 'online',
@@ -353,6 +357,7 @@ class DesktopDeviceService
                         $locked->save();
 
                         return [
+                            ...$businessDayBounds,
                             'device_id' => (int) $locked->getKey(),
                             'server_now_utc' => $now->format('Y-m-d\\TH:i:s.u\\Z'),
                             'connection_state' => 'online',
@@ -397,6 +402,7 @@ class DesktopDeviceService
             $locked->save();
 
             return [
+                ...$businessDayBounds,
                 'device_id' => (int) $locked->getKey(),
                 'server_now_utc' => $now->format('Y-m-d\TH:i:s.u\Z'),
                 'connection_state' => 'online',

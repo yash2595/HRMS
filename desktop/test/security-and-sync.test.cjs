@@ -7,10 +7,22 @@ const { CredentialStore } = require('../src/credential-store.cjs');
 const { DesktopApiClient } = require('../src/desktop-api-client.cjs');
 const { loadOrCreateDeviceUuid } = require('../src/device-identity.cjs');
 const { ActivityStore } = require('../src/activity-store.cjs');
+const { businessDayBounds } = require('../src/business-day.cjs');
 
 function temporaryDirectory(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
+
+test('business-day boundaries follow the configured timezone including daylight-saving changes', () => {
+  assert.deepEqual(businessDayBounds(new Date('2026-12-10T00:30:00.000Z'), 'Asia/Kolkata'), {
+    startUtc: '2026-12-09T18:30:00.000Z',
+    endUtc: '2026-12-10T18:30:00.000Z',
+  });
+  assert.deepEqual(businessDayBounds(new Date('2026-03-08T16:00:00.000Z'), 'America/New_York'), {
+    startUtc: '2026-03-08T05:00:00.000Z',
+    endUtc: '2026-03-09T04:00:00.000Z',
+  });
+});
 
 test('credentials are encrypted at rest and decryption stays in the main process module', () => {
   const directory = temporaryDirectory('eev-credential-store-');
@@ -207,6 +219,29 @@ test('todaySummary aggregates fractional seconds before rounding each metric', (
     assert.equal(summary.activeSeconds, 4);
     assert.equal(summary.idleSeconds, 0);
     assert.equal(summary.productivityPercent, 100);
+  } finally {
+    store.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('todaySummary clips intervals at the configured business-day boundaries', () => {
+  const directory = temporaryDirectory('eev-summary-business-day-');
+  const store = new ActivityStore(path.join(directory, 'activity.sqlite'));
+  try {
+    const bounds = businessDayBounds(new Date('2026-12-10T00:30:00.000Z'), 'Asia/Kolkata');
+    for (const [sessionRef, state, start, end] of [
+      ['prior-midnight-active', 'active', '2026-12-09T18:29:58.000Z', '2026-12-09T18:30:02.000Z'],
+      ['next-midnight-idle', 'idle', '2026-12-10T18:29:58.000Z', '2026-12-10T18:30:02.000Z'],
+    ]) {
+      store.start({ sessionRef, state, connectivityState: 'connected', startedAt: start });
+      store.end(sessionRef, end, 'test_end');
+    }
+
+    const summary = store.todaySummary(bounds.startUtc, bounds.endUtc);
+    assert.equal(summary.activeSeconds, 2);
+    assert.equal(summary.idleSeconds, 2);
+    assert.equal(summary.productivityPercent, 50);
   } finally {
     store.close();
     fs.rmSync(directory, { recursive: true, force: true });
