@@ -80,8 +80,6 @@ class EmployeeProjectDashboardComplianceTest extends TestCase
             $table->id();
             $table->unsignedBigInteger('user_id')->nullable();
             $table->string('employee_number')->unique();
-            $table->string('full_name');
-            $table->string('official_email')->unique();
             $table->string('mobile_number')->nullable();
             $table->unsignedBigInteger('department_id')->nullable();
             $table->unsignedBigInteger('designation_id')->nullable();
@@ -247,6 +245,7 @@ class EmployeeProjectDashboardComplianceTest extends TestCase
     {
         Role::firstOrCreate(['name' => 'Employee', 'guard_name' => 'web']);
         Role::firstOrCreate(['name' => 'Manager', 'guard_name' => 'web']);
+        Role::firstOrCreate(['name' => 'Team Leader', 'guard_name' => 'web']);
         foreach (['projects.view.own', 'projects.tasks.progress.own', 'projects.tasks.manage', 'projects.tasks.review', 'projects.view.all', 'projects.manage.all'] as $perm) {
             Permission::firstOrCreate(['name' => $perm, 'guard_name' => 'web']);
         }
@@ -258,25 +257,25 @@ class EmployeeProjectDashboardComplianceTest extends TestCase
         $desigPm = DB::table('designations')->insertGetId(['department_id' => $deptId, 'code' => 'PM', 'name' => 'Project Manager', 'created_at' => now(), 'updated_at' => now()]);
         $desigTl = DB::table('designations')->insertGetId(['department_id' => $deptId, 'code' => 'TL', 'name' => 'Team Lead', 'created_at' => now(), 'updated_at' => now()]);
 
-        $pmUser = User::factory()->create(['account_status' => 'active', 'must_change_password' => false, 'email_verified_at' => now()]);
+        $pmUser = User::factory()->create(['name' => 'Priya PM', 'account_status' => 'active', 'must_change_password' => false, 'email_verified_at' => now()]);
         $pmUser->assignRole('Manager');
         $pmEmpId = DB::table('employees')->insertGetId([
-            'user_id' => $pmUser->id, 'employee_number' => 'EEV-PM1', 'full_name' => 'Priya PM',
-            'official_email' => $pmUser->email, 'designation_id' => $desigPm, 'status' => 'active', 'created_at' => now(), 'updated_at' => now(),
+            'user_id' => $pmUser->id, 'employee_number' => 'EEV-PM1',
+            'designation_id' => $desigPm, 'status' => 'active', 'created_at' => now(), 'updated_at' => now(),
         ]);
 
-        $tlUser = User::factory()->create(['account_status' => 'active', 'must_change_password' => false, 'email_verified_at' => now()]);
+        $tlUser = User::factory()->create(['name' => 'Rahul Lead', 'account_status' => 'active', 'must_change_password' => false, 'email_verified_at' => now()]);
         $tlUser->assignRole('Manager');
         $tlEmpId = DB::table('employees')->insertGetId([
-            'user_id' => $tlUser->id, 'employee_number' => 'EEV-TL1', 'full_name' => 'Rahul Lead',
-            'official_email' => $tlUser->email, 'designation_id' => $desigTl, 'status' => 'active', 'created_at' => now(), 'updated_at' => now(),
+            'user_id' => $tlUser->id, 'employee_number' => 'EEV-TL1',
+            'designation_id' => $desigTl, 'status' => 'active', 'created_at' => now(), 'updated_at' => now(),
         ]);
 
-        $empUser = User::factory()->create(['account_status' => 'active', 'must_change_password' => false, 'email_verified_at' => now()]);
+        $empUser = User::factory()->create(['name' => 'Ananya Dev', 'account_status' => 'active', 'must_change_password' => false, 'email_verified_at' => now()]);
         $empUser->assignRole('Employee');
         $empId = DB::table('employees')->insertGetId([
-            'user_id' => $empUser->id, 'employee_number' => 'EEV-EMP1', 'full_name' => 'Ananya Dev',
-            'official_email' => $empUser->email, 'status' => 'active', 'created_at' => now(), 'updated_at' => now(),
+            'user_id' => $empUser->id, 'employee_number' => 'EEV-EMP1',
+            'status' => 'active', 'created_at' => now(), 'updated_at' => now(),
         ]);
         DB::table('employee_onboarding_records')->insert(['employee_id' => $empId, 'status' => 'approved', 'created_at' => now(), 'updated_at' => now()]);
 

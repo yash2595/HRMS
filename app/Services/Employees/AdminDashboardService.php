@@ -96,7 +96,9 @@ class AdminDashboardService
             : (($projectData['availability'] ?? null) !== 'available'
                 ? ['availability' => 'unavailable', 'message' => 'Project finance is temporarily unavailable.']
                 : $this->widget('finance', fn (): array => $this->financeSummary($actor, $filters, $projectData['data'], $includeAllFinanceRows)));
-        unset($projectData['finance_rows']);
+        if (is_array($projectData['data'] ?? null)) {
+            unset($projectData['data']['finance_rows']);
+        }
 
         return [
             'generated_at_utc' => CarbonImmutable::now('UTC')->toIso8601String(),

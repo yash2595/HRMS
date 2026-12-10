@@ -2,8 +2,10 @@
 
 namespace App\Providers;
 
+use App\Http\Middleware\ScopedThrottleRequests;
 use App\Mail\Transport\HostingerMailApiTransport;
 use Illuminate\Http\Client\Factory as HttpFactory;
+use Illuminate\Routing\Middleware\ThrottleRequests;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\ServiceProvider;
 
@@ -14,7 +16,7 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
-        //
+        $this->app->bind(ThrottleRequests::class, ScopedThrottleRequests::class);
     }
 
     /**

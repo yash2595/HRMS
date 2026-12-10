@@ -58,7 +58,7 @@ class AdminDashboardController extends Controller
         }
         if (is_array($financeData['totals'] ?? null)) {
             $totals = $financeData['totals'];
-            $currency = (string) $financeData['reporting_currency'];
+            $currency = (string) ($financeData['reporting_currency'] ?? 'INR');
             $rows[] = ['Company totals', $currency.' '.$totals['earned_revenue'], $currency.' '.$totals['employee_cost'],
                 $currency.' '.$totals['fixed_expenses'], $currency.' '.$totals['vendor_expenses'],
                 $currency.' '.$totals['other_expenses'], $currency.' '.$totals['total_project_cost'], $currency.' '.$totals['profit']];
@@ -76,7 +76,7 @@ class AdminDashboardController extends Controller
 
         $audit->record($actor, 'organization.dashboard.finance.exported', 'organization_dashboard_export', null, null, [
             'filters' => $data['filters'], 'row_count' => count($financeData['table']['data']),
-            'reporting_currency' => $financeData['reporting_currency'], 'generated_at_utc' => $data['generated_at_utc'],
+            'reporting_currency' => $financeData['reporting_currency'] ?? null, 'generated_at_utc' => $data['generated_at_utc'],
         ]);
 
         return response($csv, 200, [

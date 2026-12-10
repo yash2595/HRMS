@@ -1095,7 +1095,11 @@ class OnboardingOrientationService
     {
         $this->assertOrientationManager($actor);
         $config = $this->configuration();
-        $employees = Employee::query()->whereNull('archived_at')->orderBy('id')->get(['id', 'employee_number', 'full_name', 'official_email']);
+        $employees = Employee::query()
+            ->with('user:id,name,email')
+            ->whereNull('archived_at')
+            ->orderBy('id')
+            ->get(['id', 'user_id', 'employee_number']);
         $segmentsByEmp = DB::table('orientation_watched_segments')->where('content_version', $config['version'])->get()->keyBy('employee_id');
         $completionsByEmp = DB::table('orientation_completion_records')->where('content_version', $config['version'])->get()->keyBy('employee_id');
 
@@ -1112,8 +1116,8 @@ class OnboardingOrientationService
                 return [
                     'employee_id' => $emp->id,
                     'employee_number' => $emp->employee_number,
-                    'full_name' => $emp->full_name,
-                    'official_email' => $emp->official_email,
+                    'full_name' => $emp->user?->name,
+                    'official_email' => $emp->user?->email,
                     'status' => $comp ? 'COMPLETED' : ($seg ? 'IN_PROGRESS' : 'NOT_STARTED'),
                     'coverage_pct' => $comp ? (float) $comp->coverage_pct : $eval['coverage_pct'],
                     'sessions_count' => (int) ($seg->sessions_count ?? 0),

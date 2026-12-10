@@ -133,7 +133,7 @@ class ProjectMembershipService
             $row = (array) DB::table('project_members')->where('id', $id)->first();
             if (Schema::hasTable('leave_applications')) {
                 $rangeStart = $from->toDateString();
-                $rangeEnd = $project->ends_on ?? $rangeStart;
+                $rangeEnd = $projectEnds ?? $rangeStart;
                 $hasLeave = DB::table('leave_applications')
                     ->where('employee_id', $employeeId)
                     ->where('status', 'approved')
