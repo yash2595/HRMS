@@ -783,7 +783,6 @@ export function onboardingSectionUnlocked(
   if (index === 6) return true;
   if (!onboardingEmploymentComplete(snapshot.classification, snapshot.employment, snapshot.documents.data)) return false;
   if (index === 7) return true;
-  if (!onboardingDocumentsComplete(snapshot.documents.data)) return false;
   return index === 8;
 }
 
@@ -803,7 +802,6 @@ export function onboardingSectionBlocker(index: number, passwordConfirmed: boole
   if (index === 6) return null;
   if (!onboardingEmploymentComplete(snapshot.classification, snapshot.employment, snapshot.documents.data)) return 'Save your employment category and complete any required work history.';
   if (index === 7) return null;
-  if (!onboardingDocumentsComplete(snapshot.documents.data)) return 'Upload the required identity documents before review.';
   return null;
 }
 

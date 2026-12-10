@@ -11,7 +11,7 @@ import {
   buildOnboardingAddressPayload, calculateEmploymentDuration, certificateTypeOptionsForQualification, EDUCATION_QUALIFICATION_OPTIONS,
   educationDraftFromOption, educationDraftFromRecord, employerDraftFromRecord, formatEmploymentDurationSummary,
   formatFriendlyDocumentLabel, isSchoolMarksheetOnlyQualification, loadCandidate, loadReviewDetails, loadReviewQueue,
-  matchEducationOptionKey, onboardingAddressAndContactsComplete, onboardingDocumentsComplete, onboardingEducationComplete,
+  matchEducationOptionKey, onboardingAddressAndContactsComplete, onboardingEducationComplete,
   onboardingEmploymentComplete, onboardingMandatoryIdentityDocsStatus, onboardingPersonalComplete, onboardingPoliciesComplete,
   onboardingSectionBlocker, onboardingSections, onboardingSectionUnlocked, onboardingVideoComplete, openDocument,
   parseYoutubePlaybackMessage, policyContentPath, provisionEmployee, reviewOnboarding, saveJson, uploadDocument, youtubePlayerUrl,
@@ -148,7 +148,6 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
     if (!onboardingAddressAndContactsComplete(snapshot.addresses, snapshot.emergencyContacts)) return 4;
     if (!onboardingEducationComplete(snapshot.education, snapshot.documents.data)) return 5;
     if (!onboardingEmploymentComplete(snapshot.classification, snapshot.employment, snapshot.documents.data)) return 6;
-    if (!onboardingDocumentsComplete(snapshot.documents.data)) return 7;
     return 8;
   });
   const [busy, setBusy] = useState(false); const [error, setError] = useState(''); const [notice, setNotice] = useState('');
@@ -1449,8 +1448,8 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
     if (section === 7) {
       const employmentRecords = Array.isArray(snapshot.employment.records) ? snapshot.employment.records as Array<Record<string, unknown>> : [];
       const isFresher = snapshot.classification.employment_category === 'fresher';
-      const mandatoryDocs = onboardingMandatoryIdentityDocsStatus(documentOptions);
-      const selectedSecondaryType = mandatoryDocs.secondaryId?.document_type ?? secondaryIdDocType;
+      const kycDocs = onboardingMandatoryIdentityDocsStatus(documentOptions);
+      const selectedSecondaryType = kycDocs.secondaryId?.document_type ?? secondaryIdDocType;
       const secondaryLabel = ADDITIONAL_PHOTO_ID_OPTIONS.find(([key]) => key === selectedSecondaryType)?.[1]
         ?? 'Driving Licence / Passport / Voter ID';
       const openDocButton = (doc: DocumentItem, label: string) => (
@@ -1462,7 +1461,7 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
           window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
         }, false)}>View file</button>
       );
-      const renderRequiredDocCard = (
+      const renderIdentityDocCard = (
         id: string,
         title: string,
         hint: string,
@@ -1471,9 +1470,9 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
       ) => (
         <div className="edu-doc-box" key={id}>
           <div className="edu-doc-box-head">
-            <strong>{title} <span className="required-star" aria-hidden="true">*</span></strong>
+            <strong>{title}</strong>
             <div className={`edu-doc-status${attachedDoc ? ' attached' : ''}`}>
-              <span>{attachedDoc ? formatFriendlyDocumentLabel(attachedDoc, title) : 'Not uploaded yet'}</span>
+              <span>{attachedDoc ? formatFriendlyDocumentLabel(attachedDoc, title) : 'Optional — not uploaded'}</span>
               {attachedDoc && openDocButton(attachedDoc, title)}
             </div>
           </div>
@@ -1512,44 +1511,44 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
 
       return <Panel title="Identity & KYC documents">
         <p className="onboarding-required-hint">
-          Upload clear PDF, JPG, PNG, or WebP copies ({mandatoryDocs.uploadedCount} of {mandatoryDocs.totalRequired} mandatory documents uploaded). Aadhaar Card, PAN Card, Domicile Certificate, and any one of Driving Licence / Passport / Voter ID are mandatory.{isFresher ? ' Experience and relieving letters are not required for Fresher candidates.' : ''}
+          Upload clear PDF, JPG, PNG, or WebP copies if available. KYC documents are optional and will not block onboarding ({kycDocs.uploadedCount} of 4 uploaded).{isFresher ? ' Experience and relieving letters are not required for Fresher candidates.' : ''}
         </p>
 
         <div className="edu-docs-section" style={{ marginBottom: 18 }}>
-          {renderRequiredDocCard(
+          {renderIdentityDocCard(
             'aadhaar',
             'Aadhaar Card (Masked)',
             'Upload front and back masked Aadhaar copy (mask the first 8 digits).',
             'masked_aadhaar',
-            mandatoryDocs.aadhaar,
+            kycDocs.aadhaar,
           )}
-          {renderRequiredDocCard(
+          {renderIdentityDocCard(
             'pan',
             'PAN Card',
             'Upload a clear copy of your Permanent Account Number (PAN) card.',
             'pan_card',
-            mandatoryDocs.pan,
+            kycDocs.pan,
           )}
-          {renderRequiredDocCard(
+          {renderIdentityDocCard(
             'domicile',
             'Domicile Certificate',
             'Upload your state-issued Domicile Certificate.',
             'domicile_certificate',
-            mandatoryDocs.domicile,
+            kycDocs.domicile,
           )}
 
           <div className="edu-doc-box">
             <div className="edu-doc-box-head">
-              <strong>Driving Licence / Passport / Voter ID (Any 1) <span className="required-star" aria-hidden="true">*</span></strong>
-              <div className={`edu-doc-status${mandatoryDocs.secondaryId ? ' attached' : ''}`}>
-                <span>{mandatoryDocs.secondaryId ? formatFriendlyDocumentLabel(mandatoryDocs.secondaryId, formatEnumText(mandatoryDocs.secondaryId.document_type)) : 'Not uploaded yet'}</span>
-                {mandatoryDocs.secondaryId && openDocButton(mandatoryDocs.secondaryId, secondaryLabel)}
+              <strong>Driving Licence / Passport / Voter ID (Any 1, optional)</strong>
+              <div className={`edu-doc-status${kycDocs.secondaryId ? ' attached' : ''}`}>
+                <span>{kycDocs.secondaryId ? formatFriendlyDocumentLabel(kycDocs.secondaryId, formatEnumText(kycDocs.secondaryId.document_type)) : 'Not uploaded'}</span>
+                {kycDocs.secondaryId && openDocButton(kycDocs.secondaryId, secondaryLabel)}
               </div>
             </div>
             <div className="onboarding-form">
               <SelectField
                 idPrefix="secondary-id"
-                label="Select available document (or apply for Voter ID)"
+                label="Select available document (optional)"
                 value={secondaryIdDocType}
                 onChange={setSecondaryIdDocType}
                 options={[...ADDITIONAL_PHOTO_ID_OPTIONS]}
