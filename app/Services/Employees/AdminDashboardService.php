@@ -159,7 +159,9 @@ class AdminDashboardService
             ->whereIn('days.employee_id', $employeeQuery()->select('employees.id'))
             ->whereBetween('days.work_date', [$from, $to])
             ->selectRaw("COALESCE(reconciliations.system_status, reconciliations.result_status, 'unreconciled') AS status")
-            ->selectRaw('COUNT(DISTINCT days.id) AS total')->groupBy('status')->get()
+            ->selectRaw('COUNT(DISTINCT days.id) AS total')
+            ->groupByRaw("COALESCE(reconciliations.system_status, reconciliations.result_status, 'unreconciled')")
+            ->get()
             ->mapWithKeys(fn ($row) => [(string) $row->status => (int) $row->total])->all();
         $finalRows = DB::table('attendance_days as days')
             ->leftJoin('attendance_reconciliations as reconciliations', function ($join): void {
