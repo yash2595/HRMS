@@ -29,6 +29,7 @@ const OFFLINE_WINDOW_MS = 5 * 60 * 1000;
 const configuredHeartbeatSeconds = Number(process.env.EEV_DESKTOP_HEARTBEAT_SECONDS || 15);
 const heartbeatIntervalMs = Math.max(10, Math.min(60,
   Number.isFinite(configuredHeartbeatSeconds) && configuredHeartbeatSeconds > 0 ? configuredHeartbeatSeconds : 15)) * 1000;
+const WAITING_FOR_WORK_HEARTBEAT_MS = 5000;
 const INITIAL_HEARTBEAT_RETRY_MS = 5000;
 const MAX_HEARTBEAT_RETRY_MS = 120000;
 const INITIAL_SYNC_RETRY_MS = 30000;
@@ -467,7 +468,7 @@ async function handleDeepLink(url) {
       try {
         await heartbeatNow();
         heartbeatRetryCapMs = INITIAL_HEARTBEAT_RETRY_MS;
-        scheduleHeartbeat(heartbeatIntervalMs);
+        scheduleHeartbeat(nextHeartbeatDelay());
       } catch {
         heartbeatRetryCapMs = nextBackoffCap(heartbeatRetryCapMs, INITIAL_HEARTBEAT_RETRY_MS, MAX_HEARTBEAT_RETRY_MS);
         scheduleHeartbeat(jitteredBackoff(heartbeatRetryCapMs, INITIAL_HEARTBEAT_RETRY_MS, MAX_HEARTBEAT_RETRY_MS));
@@ -646,13 +647,19 @@ async function heartbeatNow() {
   }
 }
 
+function nextHeartbeatDelay() {
+  return Number.isInteger(credentials?.systemAccessSessionId) && !engine?.eligibility
+    ? WAITING_FOR_WORK_HEARTBEAT_MS
+    : heartbeatIntervalMs;
+}
+
 function scheduleHeartbeat(delayMs = 0) {
   if (heartbeatTimer) clearTimeout(heartbeatTimer);
   heartbeatTimer = setTimeout(async () => {
     try {
       await heartbeatNow();
       heartbeatRetryCapMs = INITIAL_HEARTBEAT_RETRY_MS;
-      if (credentials?.accessToken) scheduleHeartbeat(heartbeatIntervalMs);
+      if (credentials?.accessToken) scheduleHeartbeat(nextHeartbeatDelay());
     } catch {
       if (credentials?.accessToken) {
         const delay = jitteredBackoff(heartbeatRetryCapMs, INITIAL_HEARTBEAT_RETRY_MS, MAX_HEARTBEAT_RETRY_MS);
@@ -922,7 +929,7 @@ async function restoreSessionAuthorization() {
   try {
     await heartbeatNow();
     heartbeatRetryCapMs = INITIAL_HEARTBEAT_RETRY_MS;
-    if (credentials?.accessToken) scheduleHeartbeat(heartbeatIntervalMs);
+    if (credentials?.accessToken) scheduleHeartbeat(nextHeartbeatDelay());
   } catch (error) {
     if (error?.status === 401 || error?.status === 403 || !credentials?.accessToken) return;
 

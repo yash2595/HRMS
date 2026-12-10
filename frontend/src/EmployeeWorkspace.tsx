@@ -206,7 +206,7 @@ export function EmployeeWorkspaceDashboard({
     queryKey: ['employee-dashboard-desktop-presence', userId, workspaceId],
     queryFn: () => api<{ data?: { device_name?: string; connection_state?: string; work_state?: string; today_active_seconds?: number; today_idle_seconds?: number; today_productivity_percent?: number | null; last_heartbeat_at_utc?: string | null }[] }>('/api/v1/desktop/presence?per_page=5'),
     staleTime: 10_000,
-    refetchInterval: 15_000,
+    refetchInterval: activeSession ? 5_000 : 15_000,
     refetchIntervalInBackground: false,
     retry: false,
   });
