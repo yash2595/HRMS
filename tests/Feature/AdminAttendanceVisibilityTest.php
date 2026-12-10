@@ -24,6 +24,14 @@ class AdminAttendanceVisibilityTest extends TestCase
 
     private function createMinimalSchema(): void
     {
+        Schema::create('attendance_reconciliation_rule_sets', function (Blueprint $table): void {
+            $table->id();
+            $table->unsignedSmallInteger('version')->unique();
+            $table->json('rules')->nullable();
+            $table->unsignedSmallInteger('tcr_late_grace_minutes')->default(30);
+            $table->string('status')->default('active');
+            $table->timestamps();
+        });
         Schema::create('users', function (Blueprint $table): void {
             $table->id();
             $table->string('name');
@@ -211,6 +219,11 @@ class AdminAttendanceVisibilityTest extends TestCase
             $table->string('system_session_status');
             $table->string('tcr_status');
             $table->string('result_status');
+            $table->string('system_status')->nullable();
+            $table->json('context_flags')->nullable();
+            $table->string('final_status')->nullable();
+            $table->text('final_reason')->nullable();
+            $table->unsignedSmallInteger('decision_version')->default(0);
             $table->unsignedInteger('rules_version')->default(1);
             $table->timestamp('reconciled_at_utc')->nullable();
             $table->timestamps();
@@ -227,6 +240,7 @@ class AdminAttendanceVisibilityTest extends TestCase
             $table->text('description')->nullable();
             $table->timestamp('raised_at_utc')->nullable();
             $table->unsignedBigInteger('resolved_by_user_id')->nullable();
+            $table->unsignedBigInteger('assigned_to_user_id')->nullable();
             $table->timestamp('resolved_at_utc')->nullable();
             $table->text('resolution_notes')->nullable();
             $table->timestamps();
@@ -446,7 +460,7 @@ class AdminAttendanceVisibilityTest extends TestCase
         $leaveDayId = DB::table('attendance_days')->insertGetId(['employee_id' => $leaveEmpId, 'work_date' => '2026-12-07', 'work_timezone' => 'Asia/Kolkata', 'status' => 'open']);
         DB::table('leave_applications')->insert(['employee_id' => $leaveEmpId, 'status' => 'approved', 'starts_on' => '2026-12-07', 'ends_on' => '2026-12-07']);
         $rec = app(AttendanceReconciliationService::class)->reconcile($hrUser->fresh(), $leaveDayId);
-        $this->assertSame('verified', $rec->result_status);
+        $this->assertSame('excused', $rec->result_status);
         $this->assertSame(0, DB::table('attendance_exceptions')->where('attendance_day_id', $leaveDayId)->count());
 
         $odReqId = DB::table('official_duty_requests')->insertGetId([

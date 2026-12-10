@@ -1379,6 +1379,7 @@ class AuthenticationApiTest extends TestCase
 
     public function test_missing_or_invalid_location_never_creates_a_session(): void
     {
+        config(['auth.location.max_accuracy_meters' => 100]);
         [$user, $password] = $this->createActiveEmployee();
         $credentials = ['email' => $user->email, 'password' => $password];
 

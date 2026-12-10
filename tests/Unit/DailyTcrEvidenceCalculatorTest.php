@@ -28,9 +28,9 @@ class DailyTcrEvidenceCalculatorTest extends TestCase
             ['id' => 9, 'mode' => 'SYSTEM_WORK', 'started_at_utc' => '2026-12-03 11:00:00', 'ended_at_utc' => '2026-12-03 12:00:00'],
         ];
         $evidence['desktop'] = [
-            ['id' => 10, 'activity_state' => 'system_active', 'connectivity_state' => 'connected', 'started_at_utc' => '2026-12-03 09:00:00', 'ended_at_utc' => '2026-12-03 09:15:00'],
-            ['id' => 11, 'activity_state' => 'system_idle', 'connectivity_state' => 'connected', 'started_at_utc' => '2026-12-03 09:15:00', 'ended_at_utc' => '2026-12-03 09:30:00'],
-            ['id' => 12, 'activity_state' => 'system_active', 'connectivity_state' => 'offline', 'started_at_utc' => '2026-12-03 11:00:00', 'ended_at_utc' => '2026-12-03 11:30:00'],
+            ['id' => 10, 'activity_state' => 'system_active', 'connectivity_state' => 'connected', 'policy_countable' => true, 'started_at_utc' => '2026-12-03 09:00:00', 'ended_at_utc' => '2026-12-03 09:15:00'],
+            ['id' => 11, 'activity_state' => 'system_idle', 'connectivity_state' => 'connected', 'policy_countable' => true, 'started_at_utc' => '2026-12-03 09:15:00', 'ended_at_utc' => '2026-12-03 09:30:00'],
+            ['id' => 12, 'activity_state' => 'system_active', 'connectivity_state' => 'offline', 'policy_countable' => true, 'started_at_utc' => '2026-12-03 11:00:00', 'ended_at_utc' => '2026-12-03 11:30:00'],
             ['id' => 13, 'activity_state' => 'system_active', 'connectivity_state' => 'unknown', 'started_at_utc' => '2026-12-03 11:30:00', 'ended_at_utc' => '2026-12-03 12:00:00'],
         ];
         $evidence['official_duty'] = [['id' => 14, 'request_id' => 15, 'starts_at_utc' => '2026-12-03 10:30:00', 'ends_at_utc' => '2026-12-03 12:30:00']];

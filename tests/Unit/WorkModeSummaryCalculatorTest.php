@@ -22,11 +22,11 @@ class WorkModeSummaryCalculatorTest extends TestCase
                 $modes[] = ['mode' => 'SYSTEM_WORK', 'started_at_utc' => $at(0), 'ended_at_utc' => $at(20)];
                 $modes[] = ['mode' => 'NON_SYSTEM_WORK', 'started_at_utc' => $at(25), 'ended_at_utc' => $at(45)];
                 $modes[] = ['mode' => 'SYSTEM_WORK', 'started_at_utc' => $at(45), 'ended_at_utc' => $at(60)];
-                $activity[] = ['activity_state' => 'system_active', 'connection_state' => 'connected', 'started_at_utc' => $at(0), 'ended_at_utc' => $at(10)];
-                $activity[] = ['activity_state' => 'system_idle', 'connection_state' => 'connected', 'started_at_utc' => $at(10), 'ended_at_utc' => $at(15)];
-                $activity[] = ['activity_state' => 'system_active', 'connection_state' => 'offline', 'started_at_utc' => $at(15), 'ended_at_utc' => $at(20)];
-                $activity[] = ['activity_state' => 'system_active', 'connection_state' => 'connected', 'started_at_utc' => $at(45), 'ended_at_utc' => $at(50)];
-                $activity[] = ['activity_state' => 'system_idle', 'connection_state' => 'connected', 'started_at_utc' => $at(50), 'ended_at_utc' => $at(53)];
+                $activity[] = ['activity_state' => 'system_active', 'connection_state' => 'connected', 'policy_countable' => true, 'started_at_utc' => $at(0), 'ended_at_utc' => $at(10)];
+                $activity[] = ['activity_state' => 'system_idle', 'connection_state' => 'connected', 'policy_countable' => true, 'started_at_utc' => $at(10), 'ended_at_utc' => $at(15)];
+                $activity[] = ['activity_state' => 'system_active', 'connection_state' => 'offline', 'policy_countable' => true, 'started_at_utc' => $at(15), 'ended_at_utc' => $at(20)];
+                $activity[] = ['activity_state' => 'system_active', 'connection_state' => 'connected', 'policy_countable' => true, 'started_at_utc' => $at(45), 'ended_at_utc' => $at(50)];
+                $activity[] = ['activity_state' => 'system_idle', 'connection_state' => 'connected', 'policy_countable' => true, 'started_at_utc' => $at(50), 'ended_at_utc' => $at(53)];
                 $activity[] = ['activity_state' => 'system_active', 'connection_state' => 'unknown', 'started_at_utc' => $at(53), 'ended_at_utc' => $at(55)];
             }
 
