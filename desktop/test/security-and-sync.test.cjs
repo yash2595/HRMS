@@ -85,6 +85,28 @@ test('API requests require HTTPS and refuse redirects while keeping bearer token
   assert.ok(request.options.signal);
 });
 
+test('paired desktop can send an online pre-session heartbeat without collection authorization', async () => {
+  let request;
+  const client = new DesktopApiClient('https://hrms.example.test', {
+    fetchImpl: async (url, options) => {
+      request = { url, options };
+      return { ok: true, json: async () => ({ data: {
+        connection_state: 'online', browser_session_active: false, authorized_for_collection: false,
+      } }) };
+    },
+  });
+
+  const response = await client.heartbeat('device-token', 'unknown', '2026-12-10T10:00:00.000Z', null);
+
+  assert.equal(request.url, 'https://hrms.example.test/api/v1/desktop/heartbeat');
+  assert.deepEqual(JSON.parse(request.options.body), {
+    activity_state: 'unknown', client_time_utc: '2026-12-10T10:00:00.000Z', system_access_session_id: null,
+  });
+  assert.equal(response.connection_state, 'online');
+  assert.equal(response.browser_session_active, false);
+  assert.equal(response.authorized_for_collection, false);
+});
+
 test('pairing enrollment is exchanged only with the configured HTTPS origin', async () => {
   let request;
   const client = new DesktopApiClient('https://hrms.example.test', {

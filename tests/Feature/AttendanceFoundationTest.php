@@ -3380,6 +3380,17 @@ class AttendanceFoundationTest extends TestCase
         $credential = $devices->consumeEnrollment($enrollment['pairing_code'], $deviceUuid);
         $tokenId = (int) explode('|', $credential['access_token'], 2)[0];
 
+        $this->withToken($credential['access_token'])->postJson('https://localhost/api/v1/desktop/heartbeat', [
+            'activity_state' => 'unknown',
+            'client_time_utc' => CarbonImmutable::now('UTC')->format('Y-m-d\\TH:i:s.u\\Z'),
+            'system_access_session_id' => null,
+        ])->assertOk()
+            ->assertJsonPath('data.connection_state', 'online')
+            ->assertJsonPath('data.browser_session_active', false)
+            ->assertJsonPath('data.authorized_for_collection', false);
+        unset($this->defaultHeaders['Authorization']);
+        $this->assertNotNull(DesktopDevice::query()->findOrFail($credential['device_id'])->last_heartbeat_at_utc);
+
         $login = $this->postJson('/login', [
             'email' => $context['user']->email,
             'password' => $password,

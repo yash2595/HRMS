@@ -271,7 +271,7 @@ class DesktopDeviceService
         $this->revoke($actor, $device, $accessTokenId);
     }
 
-    /** @param array{activity_state: string, client_time_utc: string, system_access_session_id: int} $data
+    /** @param array{activity_state: string, client_time_utc: string, system_access_session_id?: int|null} $data
      * @return array<string, mixed>
      */
     public function heartbeat(User $actor, DesktopDevice $device, array $data, ?int $accessTokenId): array

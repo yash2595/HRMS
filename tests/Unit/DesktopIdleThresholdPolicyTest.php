@@ -9,6 +9,17 @@ use Tests\TestCase;
 
 class DesktopIdleThresholdPolicyTest extends TestCase
 {
+    public function test_pre_session_heartbeat_accepts_a_null_browser_session_id(): void
+    {
+        $validator = Validator::make([
+            'activity_state' => 'unknown',
+            'client_time_utc' => '2026-12-10T10:00:00.000000Z',
+            'system_access_session_id' => null,
+        ], (new DesktopHeartbeatRequest)->rules());
+
+        $this->assertFalse($validator->fails(), $validator->errors()->toJson());
+    }
+
     public function test_heartbeat_rejects_a_client_supplied_idle_threshold(): void
     {
         $validator = Validator::make([
