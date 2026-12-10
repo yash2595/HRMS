@@ -63,6 +63,54 @@ if (empty($cipher->Value)) {
     throw new RuntimeException('The isolated bootstrap connection must use verified TLS.');
 }
 
+$migrationDirectory = dirname(__DIR__).'/database/migrations';
+$roleDependentMigration = '2026_12_10_130000_sync_team_leader_rbac_workspaces.php';
+$bootstrapMigrations = sys_get_temp_dir().DIRECTORY_SEPARATOR.'eev-migrations-'.bin2hex(random_bytes(8));
+
+if (! mkdir($bootstrapMigrations, 0700)) {
+    throw new RuntimeException('Could not prepare the isolated migration bootstrap directory.');
+}
+
+try {
+    foreach (glob($migrationDirectory.'/*.php') ?: [] as $migrationFile) {
+        if (strcmp(basename($migrationFile), $roleDependentMigration) >= 0) {
+            continue;
+        }
+
+        if (! copy($migrationFile, $bootstrapMigrations.DIRECTORY_SEPARATOR.basename($migrationFile))) {
+            throw new RuntimeException('Could not prepare the isolated migration bootstrap files.');
+        }
+    }
+
+    $bootstrapExitCode = Artisan::call('migrate', [
+        '--database' => 'isolated_bootstrap',
+        '--path' => [$bootstrapMigrations],
+        '--realpath' => true,
+        '--force' => true,
+    ]);
+    if ($bootstrapExitCode !== 0) {
+        throw new RuntimeException('Isolated prerequisite migrations did not complete.');
+    }
+
+    // The production migrations intentionally expect the standard RBAC roles
+    // to exist first. Seed only those baseline roles before the role-dependent
+    // migrations; the full DatabaseSeeder is not needed to bootstrap schema.
+    $now = now('UTC');
+    $connection->table('roles')->insertOrIgnore(array_map(static fn (string $name): array => [
+        'name' => $name,
+        'guard_name' => 'web',
+        'created_at' => $now,
+        'updated_at' => $now,
+    ], ['Employee', 'Team Leader', 'Manager', 'HR', 'Admin']));
+} finally {
+    foreach (glob($bootstrapMigrations.DIRECTORY_SEPARATOR.'*') ?: [] as $migrationFile) {
+        if (is_file($migrationFile)) {
+            unlink($migrationFile);
+        }
+    }
+    rmdir($bootstrapMigrations);
+}
+
 $exitCode = Artisan::call('migrate', ['--database' => 'isolated_bootstrap', '--force' => true]);
 if ($exitCode !== 0) {
     throw new RuntimeException('Isolated migrations did not complete.');
