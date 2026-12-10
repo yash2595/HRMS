@@ -382,7 +382,7 @@ class AuthenticationApiTest extends TestCase
                 'Origin' => 'http://localhost:5173',
                 'Referer' => 'http://localhost:5173/',
             ])->assertOk();
-            $this->assertSame($initialWorkspace, $profile->json('data.active_workspace.name'));
+            $this->assertSame($initialWorkspace === 'Team Leader' ? 'Employee' : $initialWorkspace, $profile->json('data.active_workspace.name'));
             $expectedWorkspaces = $assignedWorkspaces;
             sort($expectedWorkspaces);
             $this->assertSame($expectedWorkspaces, $profile->json('data.roles'));
@@ -587,7 +587,7 @@ class AuthenticationApiTest extends TestCase
         $this->postJson('/login', ['email' => $user->email, 'password' => $password])->assertOk();
         $this->withHeaders(['Origin' => 'http://localhost:5173', 'Referer' => 'http://localhost:5173/']);
         $this->getJson('/api/v1/me/workspaces')->assertOk()->assertJsonCount(2, 'data.workspaces')
-            ->assertJsonPath('data.active_workspace.name', 'Team Leader');
+            ->assertJsonPath('data.active_workspace.name', 'Employee');
         $this->putJson('/api/v1/me/workspace', ['workspace_id' => $employeeRole->id])
             ->assertOk()->assertJsonPath('data.active_workspace.name', 'Employee');
         $this->putJson('/api/v1/me/workspace', ['workspace_id' => $managerRole->id])->assertNotFound();

@@ -29,4 +29,6 @@ function connectionPresentation(status = {}) {
   return { heading, detail, pill, activityHint, syncHint };
 }
 
-module.exports = { connectionPresentation };
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = { connectionPresentation };
+}

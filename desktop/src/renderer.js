@@ -24,7 +24,7 @@ function formatDuration(seconds) {
 
 function render(status) {
   currentStatus = status;
-  const presentation = window.workModeDesktop.connectionPresentation(status);
+  const presentation = connectionPresentation(status);
   document.querySelector('#status-heading').textContent = presentation.heading;
   const authorizedUntil = formatLocalTime(status.authorizedUntilUtc) ?? 'soon';
   document.querySelector('#status-detail').textContent = status.tracking

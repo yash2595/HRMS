@@ -1,9 +1,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
-const { connectionPresentation } = require('./companion-display.cjs');
 
 contextBridge.exposeInMainWorld('workModeDesktop', Object.freeze({
   getStatus: () => ipcRenderer.invoke('desktop:get-status'),
-  connectionPresentation,
   openPortal: () => ipcRenderer.invoke('desktop:open-portal'),
   checkForUpdates: () => ipcRenderer.invoke('desktop:update-check'),
   downloadUpdate: () => ipcRenderer.invoke('desktop:update-download'),
