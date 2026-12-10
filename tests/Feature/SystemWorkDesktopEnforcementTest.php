@@ -409,7 +409,7 @@ class SystemWorkDesktopEnforcementTest extends TestCase
         });
     }
 
-    public function test_system_work_requires_live_desktop_heartbeat_while_non_system_work_allows_manual_checkin_and_blocks_bypass(): void
+    public function test_all_attendance_checkins_require_a_live_desktop_and_work_mode_bypass_is_blocked(): void
     {
         Permission::findOrCreate('attendance.sessions.manage-own', 'web');
         Permission::findOrCreate('attendance.reports.view.all', 'web');
@@ -446,7 +446,7 @@ class SystemWorkDesktopEnforcementTest extends TestCase
 
         $location = ['latitude' => 28.5355, 'longitude' => 77.3910, 'accuracy_meters' => 15.0, 'captured_at' => now('UTC')->toIso8601String()];
 
-        // 1. Not registered -> desktop status is not_registered & SYSTEM_WORK check-in is BLOCKED (409 DESKTOP_NOT_CONNECTED)
+        // 1. Not registered -> both work modes are blocked before any attendance row is created.
         $this->getJson('/api/v1/desktop/status')
             ->assertOk()
             ->assertJsonPath('data.connected', false)
@@ -455,11 +455,15 @@ class SystemWorkDesktopEnforcementTest extends TestCase
         $this->postJson('/api/v1/attendance/work-sessions', [
             'work_mode' => 'remote', 'activity_mode' => 'SYSTEM_WORK', 'location' => $location,
         ])->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_NOT_CONNECTED');
+        $this->postJson('/api/v1/attendance/work-sessions', [
+            'work_mode' => 'remote', 'activity_mode' => 'NON_SYSTEM_WORK', 'location' => $location,
+        ])->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_NOT_CONNECTED');
 
         // Zero attendance rows created on blocked attempt
         $this->assertSame(0, DB::table('attendance_sessions')->count());
         $this->assertSame(0, DB::table('attendance_days')->count());
-        $this->assertSame(1, DB::table('audit_logs')->where('action', 'attendance.system_work.blocked')->count());
+        $this->assertSame(0, DB::table('audit_logs')->where('action', 'attendance.system_work.blocked')->count());
+        $this->assertSame(2, DB::table('audit_logs')->where('action', 'attendance.desktop_required.blocked')->count());
 
         // 2. Registered device but stale heartbeat -> BLOCKED (409 DESKTOP_HEARTBEAT_STALE)
         $now = CarbonImmutable::now('UTC');
@@ -477,6 +481,9 @@ class SystemWorkDesktopEnforcementTest extends TestCase
         $this->postJson('/api/v1/attendance/work-sessions', [
             'work_mode' => 'remote', 'activity_mode' => 'SYSTEM_WORK', 'location' => $location,
         ])->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_HEARTBEAT_STALE');
+        $this->postJson('/api/v1/attendance/work-sessions', [
+            'work_mode' => 'remote', 'activity_mode' => 'NON_SYSTEM_WORK', 'location' => $location,
+        ])->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_HEARTBEAT_STALE');
 
         // 3. Fresh heartbeat but no active bound browser session -> BLOCKED (409 DESKTOP_SESSION_EXPIRED)
         DB::table('desktop_devices')->where('id', $deviceId)->update([
@@ -490,11 +497,30 @@ class SystemWorkDesktopEnforcementTest extends TestCase
         $this->postJson('/api/v1/attendance/work-sessions', [
             'work_mode' => 'remote', 'activity_mode' => 'SYSTEM_WORK', 'location' => $location,
         ])->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_SESSION_EXPIRED');
-
-        // 4. Non-System Work (Manual) -> ALLOWED without desktop connection
-        $sessionId = $this->postJson('/api/v1/attendance/work-sessions', [
+        $this->postJson('/api/v1/attendance/work-sessions', [
             'work_mode' => 'remote', 'activity_mode' => 'NON_SYSTEM_WORK', 'location' => $location,
-        ])->assertStatus(201)->json('data.id');
+        ])->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_SESSION_EXPIRED');
+
+        // Blocked API attempts must not create either an attendance day or a session.
+        $this->assertSame(0, DB::table('attendance_sessions')->count());
+        $this->assertSame(0, DB::table('attendance_days')->count());
+
+        // 4. Existing sessions can still be closed, and switching to System Work remains protected.
+        $attendanceDayId = DB::table('attendance_days')->insertGetId([
+            'employee_id' => $empId,
+            'shift_id' => $shiftId,
+            'work_date' => now('Asia/Kolkata')->toDateString(),
+            'work_timezone' => 'Asia/Kolkata',
+            'status' => 'open',
+        ]);
+        $sessionId = DB::table('attendance_sessions')->insertGetId([
+            'attendance_day_id' => $attendanceDayId,
+            'employee_id' => $empId,
+            'session_number' => 1,
+            'check_in_at_utc' => $now->subMinutes(40)->format('Y-m-d H:i:s.u'),
+            'work_mode' => 'remote',
+            'status' => 'active',
+        ]);
 
         // 5. Bypass attempt: switching from Non-System Work to SYSTEM_WORK without bound desktop -> BLOCKED (409)
         $this->postJson("/api/v1/attendance/work-sessions/{$sessionId}/work-mode", [
@@ -502,6 +528,7 @@ class SystemWorkDesktopEnforcementTest extends TestCase
         ])->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_SESSION_EXPIRED');
 
         // 6. Clock-out always works even with desktop disconnected
+        app(\Illuminate\Cache\RateLimiter::class)->clear(sha1((string) $empUser->getKey()));
         $this->postJson("/api/v1/attendance/work-sessions/{$sessionId}/end", [
             'location' => [...$location, 'captured_at' => now('UTC')->addSeconds(2)->toIso8601String()],
         ])->assertStatus(200);
@@ -523,11 +550,11 @@ class SystemWorkDesktopEnforcementTest extends TestCase
 
         $this->getJson('/api/v1/attendance/system-work/blocked-attempts')
             ->assertOk()
-            ->assertJsonPath('meta.total', 4);
+            ->assertJsonPath('meta.total', 7);
 
         // 8. Mid-session heartbeat loss beyond grace closes SYSTEM_WORK interval at last_heartbeat + grace
         $session2Id = DB::table('attendance_sessions')->insertGetId([
-            'attendance_day_id' => 1, 'employee_id' => $empId, 'session_number' => 2,
+            'attendance_day_id' => $attendanceDayId, 'employee_id' => $empId, 'session_number' => 2,
             'check_in_at_utc' => $now->subMinutes(15)->format('Y-m-d H:i:s.u'),
             'work_mode' => 'remote', 'status' => 'active',
         ]);
@@ -536,7 +563,7 @@ class SystemWorkDesktopEnforcementTest extends TestCase
             'last_heartbeat_at_utc' => $staleHb->format('Y-m-d H:i:s.u'),
         ]);
         DB::table('attendance_work_mode_intervals')->insert([
-            'employee_id' => $empId, 'attendance_day_id' => 1, 'attendance_session_id' => $session2Id,
+            'employee_id' => $empId, 'attendance_day_id' => $attendanceDayId, 'attendance_session_id' => $session2Id,
             'mode' => 'SYSTEM_WORK', 'started_at_utc' => $now->subMinutes(12)->format('Y-m-d H:i:s.u'),
         ]);
         app('auth')->forgetGuards();

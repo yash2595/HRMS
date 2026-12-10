@@ -177,7 +177,7 @@ class WorkModeController extends Controller
         $query = DB::table('audit_logs as al')
             ->leftJoin('users as u', 'u.id', '=', 'al.actor_user_id')
             ->leftJoin('employees as e', 'e.user_id', '=', 'al.actor_user_id')
-            ->where('al.action', 'attendance.system_work.blocked')
+            ->whereIn('al.action', ['attendance.system_work.blocked', 'attendance.desktop_required.blocked'])
             ->when(isset($data['employee_id']), fn ($q) => $q->where('e.id', (int) $data['employee_id']))
             ->when(isset($data['from']), fn ($q) => $q->where('al.created_at', '>=', $data['from'].' 00:00:00'))
             ->when(isset($data['to']), fn ($q) => $q->where('al.created_at', '<=', $data['to'].' 23:59:59'))

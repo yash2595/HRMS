@@ -96,6 +96,8 @@ class RbacFoundationTest extends TestCase
             'attendance.corrections.review.all',
             'attendance.corrections.review.department',
             'attendance.corrections.review.team',
+            'attendance.discrepancies.view.all',
+            'attendance.exceptions.resolve',
             'attendance.history.export-own',
             'attendance.history.export.all',
             'attendance.history.export.department',
@@ -107,7 +109,12 @@ class RbacFoundationTest extends TestCase
             'attendance.import.all',
             'attendance.import.department',
             'attendance.import.team',
+            'attendance.override',
             'attendance.reconciliation.run',
+            'attendance.reconciliation.review',
+            'attendance.reconciliation.rules.manage',
+            'attendance.reconciliation.unlock',
+            'attendance.reports.view.all',
             'attendance.sessions.manage-own',
             'attendance.work-summary.submit-own',
             'biometric.devices.manage.all',
@@ -179,6 +186,7 @@ class RbacFoundationTest extends TestCase
             'official-duty.requests.decide',
             'official-duty.requests.manage-own',
             'organization.chart.view',
+            'organization.dashboard.view',
             'organization.departments.archive',
             'organization.departments.manage',
             'organization.departments.view',
@@ -237,6 +245,7 @@ class RbacFoundationTest extends TestCase
             'tcr.manage.own',
             'tcr.review.direct',
             'tcr.review.team',
+            'tcr.view.all',
             'tcr.view.own',
             'wfh.requests.decide',
             'wfh.requests.manage-own',
@@ -244,7 +253,7 @@ class RbacFoundationTest extends TestCase
         sort($expectedPermissions, SORT_STRING);
         $this->assertSame($expectedPermissions, $permissions);
         $this->assertSame(0, DB::table('model_has_roles')->count());
-        $this->assertSame(361, DB::table('role_has_permissions')->count());
+        $this->assertSame(375, DB::table('role_has_permissions')->count());
         $this->assertTrue(Role::findByName('Admin', 'web')->hasPermissionTo('system.configuration.manage'));
         foreach (['Employee', 'Team Leader', 'Manager', 'HR'] as $roleName) {
             $this->assertFalse(Role::findByName($roleName, 'web')->hasPermissionTo('system.configuration.manage'));

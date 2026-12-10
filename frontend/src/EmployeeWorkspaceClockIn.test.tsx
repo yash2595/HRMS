@@ -36,12 +36,12 @@ describe('EmployeeWorkspaceDashboard Clock in desktop guard', () => {
     vi.restoreAllMocks();
   });
 
-  it('disables Clock in with inline message when SYSTEM_WORK and desktop not ready, and enables on Non-System Work', async () => {
+  it('keeps Clock in disabled for both work modes until the desktop is ready', async () => {
     mockApiFetch({
       connected: false,
       state: 'expired_link',
       code: 'DESKTOP_SESSION_EXPIRED',
-      message: 'Connect EEV Workforce Desktop to clock in for System Work, or choose Non-System Work.',
+      message: 'EEV Workforce Desktop is required to clock in. Reconnect the desktop companion to this browser session, then retry.',
     });
 
     const queryClient = new QueryClient({
@@ -61,14 +61,14 @@ describe('EmployeeWorkspaceDashboard Clock in desktop guard', () => {
 
     const statusBanner = await screen.findByRole('status');
     expect(statusBanner.textContent).toContain(
-      'Connect EEV Workforce Desktop to clock in for System Work, or choose Non-System Work.',
+      'EEV Workforce Desktop is required to clock in. Reconnect the desktop companion to this browser session, then retry.',
     );
 
     const manualModeButton = screen.getByRole('button', { name: /Non-System Work/i });
     fireEvent.click(manualModeButton);
 
     await waitFor(() => {
-      expect((screen.getByRole('button', { name: 'Clock in' }) as HTMLButtonElement).disabled).toBe(false);
+      expect((screen.getByRole('button', { name: 'Clock in' }) as HTMLButtonElement).disabled).toBe(true);
     });
   });
 

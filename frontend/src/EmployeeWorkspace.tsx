@@ -160,12 +160,11 @@ export function EmployeeWorkspaceDashboard({
     queryKey: ['desktop-readiness-status'],
     queryFn: () => api<{ data?: { connected?: boolean; state?: string; code?: string | null; message?: string } }>('/api/v1/desktop/status'),
     staleTime: 5_000,
-    refetchInterval: 10_000,
-    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: false,
     retry: false,
   });
   const desktopReady = desktopReadinessQuery.data?.data?.connected === true;
-  const desktopReadinessMessage = desktopReadinessQuery.data?.data?.message ?? 'Connect EEV Workforce Desktop to clock in for System Work, or choose Non-System Work.';
+  const desktopReadinessMessage = desktopReadinessQuery.data?.data?.message ?? 'EEV Workforce Desktop must be installed, paired, open, and connected before you can clock in.';
 
   const sections = dashboardQuery.data?.data?.sections ?? {};
   const profile = asRecord(isSectionAvailable(sections.profile) ? sections.profile?.data : null);
@@ -200,9 +199,7 @@ export function EmployeeWorkspaceDashboard({
   const presenceQuery = useQuery({
     queryKey: ['employee-dashboard-desktop-presence', userId, workspaceId],
     queryFn: () => api<{ data?: { device_name?: string; connection_state?: string; work_state?: string; today_active_seconds?: number; today_idle_seconds?: number; today_productivity_percent?: number | null; last_heartbeat_at_utc?: string | null }[] }>('/api/v1/desktop/presence?per_page=5'),
-    staleTime: 10_000,
-    refetchInterval: 15_000,
-    refetchIntervalInBackground: false,
+    enabled: false,
     retry: false,
   });
 
@@ -665,8 +662,8 @@ export function EmployeeWorkspaceDashboard({
             <button
               type="button"
               className="bk"
-              disabled={sessionActionMutation.isPending || (activityMode === 'SYSTEM_WORK' && !desktopReady)}
-              title={activityMode === 'SYSTEM_WORK' && !desktopReady ? desktopReadinessMessage : undefined}
+              disabled={sessionActionMutation.isPending || !desktopReady}
+              title={!desktopReady ? desktopReadinessMessage : undefined}
               onClick={() => sessionActionMutation.mutate('checkin')}
             >
               Clock in
@@ -675,7 +672,7 @@ export function EmployeeWorkspaceDashboard({
         </div>
       </div>
 
-      {!activeSession && activityMode === 'SYSTEM_WORK' && !desktopReady && (
+      {!activeSession && !desktopReady && (
         <div className="bn2" role="status" style={{ borderColor: '#d98a1f', padding: '12px 18px' }}>
           <span className="f1">{desktopReadinessMessage}</span>
           <button type="button" className="gh" onClick={() => void desktopReadinessQuery.refetch()}>Check desktop availability</button>
@@ -892,10 +889,8 @@ export function EmployeeWorkspaceDashboard({
                 <b>Desktop ({presenceDevice.device_name ?? 'Companion'})</b>: {formatEnumText(String(presenceDevice.connection_state ?? 'unknown'))} · {formatEnumText(String(presenceDevice.work_state ?? 'unknown'))}
                 {liveProductivityPct !== null ? <span style={{ color: '#5ee0a0', fontWeight: 700 }}> · {liveProductivityPct}% active input</span> : null}
               </div>
-            ) : activityMode === 'SYSTEM_WORK'
-              ? 'System Work requires the paired EEV Desktop Companion to be open and sending a recent heartbeat. The server rejects new System Work if the app is closed, deleted, or disconnected.'
-              : 'Non-System Work records verified offline/meeting intervals for reconciliation.'}
-            <small style={{ display: 'block', marginTop: 6 }}>System Work starts only when the server confirms this browser session is securely paired to an active desktop companion.</small>
+            ) : 'EEV Workforce Desktop must be installed, paired, open, and connected before either work mode can clock in.'}
+            <small style={{ display: 'block', marginTop: 6 }}>The server verifies a fresh desktop heartbeat and the secure link to this browser session before creating attendance.</small>
           </div>
         </section>
       </div>
