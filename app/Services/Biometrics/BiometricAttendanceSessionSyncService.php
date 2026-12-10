@@ -7,6 +7,7 @@ use App\Models\AttendanceSession;
 use App\Models\BiometricAttendancePunch;
 use App\Models\BiometricDevice;
 use App\Models\Employee;
+use App\Models\User;
 use App\Services\Attendance\AttendanceScheduleContextResolver;
 use App\Services\Employees\EmployeeOfficeAssignmentResolver;
 use App\Services\Desktop\DesktopSessionHandoffService;
@@ -17,6 +18,11 @@ use Throwable;
 
 class BiometricAttendanceSessionSyncService
 {
+    /** @var array<string, array{employee: Employee, work_date: string}> */
+    private array $pendingReconciliationRefreshes = [];
+
+    private bool $reconciliationRefreshScheduled = false;
+
     public function __construct(
         private readonly AttendanceScheduleContextResolver $scheduleContext,
         private readonly EmployeeOfficeAssignmentResolver $officeAssignments,
@@ -48,7 +54,19 @@ class BiometricAttendanceSessionSyncService
             ->lockForUpdate()
             ->first();
 
-        if ($day !== null && in_array($day->status, ['finalized', 'void'], true)) {
+        if ($day === null) {
+            $day = AttendanceDay::query()->create([
+                'employee_id' => $employee->getKey(),
+                'shift_id' => $shiftId,
+                'office_id' => $this->officeAssignments->officeIdAt($employee, $occurredAtUtc) ?? $device->office_id,
+                'work_date' => $workDate,
+                'work_timezone' => $timezone,
+            ]);
+        }
+
+        $this->scheduleReconciliationRefresh($employee, $workDate);
+
+        if (in_array($day->status, ['finalized', 'void'], true)) {
             return;
         }
 
@@ -114,16 +132,6 @@ class BiometricAttendanceSessionSyncService
             return;
         }
 
-        if ($day === null) {
-            $day = AttendanceDay::query()->create([
-                'employee_id' => $employee->getKey(),
-                'shift_id' => $shiftId,
-                'office_id' => $this->officeAssignments->officeIdAt($employee, $occurredAtUtc) ?? $device->office_id,
-                'work_date' => $workDate,
-                'work_timezone' => $timezone,
-            ]);
-        }
-
         $sessionNumber = (int) AttendanceSession::query()
             ->where('attendance_day_id', $day->getKey())
             ->max('session_number') + 1;
@@ -143,5 +151,41 @@ class BiometricAttendanceSessionSyncService
             $sessionAttributes['desktop_pairing_enforced'] = true;
         }
         AttendanceSession::query()->create($sessionAttributes);
+    }
+
+    public function refreshAfterSourceChange(Employee $employee, CarbonImmutable $occurredAtUtc): void
+    {
+        try {
+            $workDate = (string) $this->scheduleContext->forInstant($employee, $occurredAtUtc)['work_date'];
+        } catch (Throwable) {
+            $timezone = (string) config('app.business_timezone', 'Asia/Kolkata');
+            $workDate = $occurredAtUtc->setTimezone($timezone)->toDateString();
+        }
+
+        $this->scheduleReconciliationRefresh($employee, $workDate);
+    }
+
+    private function scheduleReconciliationRefresh(Employee $employee, string $workDate): void
+    {
+        $key = $employee->getKey().'|'.$workDate;
+        $this->pendingReconciliationRefreshes[$key] = ['employee' => $employee, 'work_date' => $workDate];
+        if ($this->reconciliationRefreshScheduled) {
+            return;
+        }
+
+        $this->reconciliationRefreshScheduled = true;
+        DB::afterCommit(function (): void {
+            $refreshes = $this->pendingReconciliationRefreshes;
+            $this->pendingReconciliationRefreshes = [];
+            $this->reconciliationRefreshScheduled = false;
+            foreach ($refreshes as $refresh) {
+                $employee = $refresh['employee'];
+                $user = User::query()->find($employee->user_id);
+                if ($user?->canCompleteAuthentication()) {
+                    app(\App\Services\Attendance\AttendanceReconciliationService::class)->refreshFromSource(
+                        $user, (int) $employee->getKey(), $refresh['work_date']);
+                }
+            }
+        });
     }
 }

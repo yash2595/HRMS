@@ -222,6 +222,10 @@ class AttendanceCorrectionService
                     ? (bool) $session?->desktop_pairing_enforced
                     : null,
             ]);
+            if ($decision === 'approved') {
+                DB::afterCommit(fn () => app(AttendanceReconciliationService::class)->refreshFromSource(
+                    $actor, (int) $employee->getKey(), $day->work_date->toDateString()));
+            }
             app(NotificationPublisher::class)->publish((int) $correction->requested_by_user_id, 'correction.'.$decision,
                 'attendance_correction', 'attendance_correction_request', (int) $correction->getKey(),
                 'Attendance correction updated', 'Your attendance correction has a decision.');

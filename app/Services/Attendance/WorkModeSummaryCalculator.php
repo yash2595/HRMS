@@ -40,9 +40,13 @@ class WorkModeSummaryCalculator
         $workModes = $convert($modes, 'mode');
         $computer = $convert($activity, 'activity_state');
         $connectivity = $convert($activity, 'connection_state');
+        $countableActivity = $convert(array_values(array_filter(
+            $activity,
+            static fn (array $row): bool => ($row['policy_countable'] ?? false) === true,
+        )), 'policy_countable');
         $schedule = $scheduleStartUtc === null ? [] : $convert([['started_at_utc' => $scheduleStartUtc, 'ended_at_utc' => $scheduleEndUtc]]);
         $boundaries = [];
-        foreach ([$work, $rest, $workModes, $computer, $connectivity, $schedule] as $ranges) {
+        foreach ([$work, $rest, $workModes, $computer, $connectivity, $countableActivity, $schedule] as $ranges) {
             foreach ($ranges as [$start, $end]) {
                 $boundaries[$start] = true;
                 $boundaries[$end] = true;
@@ -92,6 +96,9 @@ class WorkModeSummaryCalculator
             if ($mode === ['NON_SYSTEM_WORK']) {
                 $nonSystem += $duration;
             } elseif ($mode === ['SYSTEM_WORK']) {
+                if (! $covers($countableActivity, $start, $end)) {
+                    continue;
+                }
                 $system += $duration;
                 $connection = $states($connectivity, $start, $end);
                 if ($connection === ['offline']) {

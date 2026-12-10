@@ -1,11 +1,21 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { DesktopSessionLifecycle } = require('../src/session-lifecycle.cjs');
+const { DesktopSessionLifecycle, startupAuthorizationIntent } = require('../src/session-lifecycle.cjs');
 
 const handoffCode = 'a'.repeat(64);
 const sessionRef = 'b'.repeat(64);
 const startUrl = `eevworkforce://session/start?handoff=${handoffCode}`;
 const endUrl = `eevworkforce://session/end?session_ref=${sessionRef}`;
+
+test('a saved session alone never restores authorization on desktop startup', () => {
+  assert.equal(startupAuthorizationIntent([]), 'awaiting_start');
+});
+
+test('desktop authorization starts only from a fresh validated browser handoff', () => {
+  assert.equal(startupAuthorizationIntent([startUrl]), 'explicit_start');
+  assert.equal(startupAuthorizationIntent([endUrl]), 'explicit_end');
+  assert.equal(startupAuthorizationIntent(['eevworkforce://session/start?handoff=invalid']), 'awaiting_start');
+});
 
 function fixture(overrides = {}) {
   let credentials = { version: 1, deviceId: 8, accessToken: 'device-token', employeeId: null, systemAccessSessionId: null, sessionRef: null, offlineAuthorization: null };

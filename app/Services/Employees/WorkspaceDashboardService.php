@@ -119,9 +119,10 @@ class WorkspaceDashboardService
         $tz = (string) config('app.business_timezone', 'Asia/Kolkata');
         $todayIst = CarbonImmutable::now($tz)->startOfDay();
         $joiningDate = $employee->joining_date ? CarbonImmutable::parse($employee->joining_date, $tz)->startOfDay() : null;
-        $probationExtended = Schema::hasColumn('employees', 'probation_extended_to') && $employee->probation_extended_to
+        $employeeColumns = $this->schemaColumns('employees');
+        $probationExtended = in_array('probation_extended_to', $employeeColumns, true) && $employee->probation_extended_to
             ? CarbonImmutable::parse($employee->probation_extended_to, $tz)->startOfDay() : null;
-        $probationEnds = Schema::hasColumn('employees', 'probation_ends_on') && $employee->probation_ends_on
+        $probationEnds = in_array('probation_ends_on', $employeeColumns, true) && $employee->probation_ends_on
             ? CarbonImmutable::parse($employee->probation_ends_on, $tz)->startOfDay()
             : ($joiningDate ? $joiningDate->addDays(90) : null);
         $effectiveProbationEnd = $probationExtended ?? $probationEnds;
@@ -156,7 +157,8 @@ class WorkspaceDashboardService
                 ]);
         }
 
-        $photoDocId = Schema::hasTable('employee_documents') && Schema::hasColumn('employee_documents', 'document_type')
+        $photoDocId = $this->schemaTableExists('employee_documents')
+            && in_array('document_type', $this->schemaColumns('employee_documents'), true)
             ? DB::table('employee_documents')
                 ->where('employee_id', $employeeId)
                 ->where('document_type', 'passport_photo')
@@ -166,7 +168,7 @@ class WorkspaceDashboardService
 
         $accessDayStartUtc = CarbonImmutable::parse($to, $tz)->startOfDay()->utc();
         $accessDayEndUtc = CarbonImmutable::parse($to, $tz)->endOfDay()->utc();
-        $accessSummary = Schema::hasTable('system_access_sessions')
+        $accessSummary = $this->schemaTableExists('system_access_sessions')
             ? DB::table('system_access_sessions')
                 ->where('employee_id', $employeeId)
                 ->whereBetween('logged_in_at_utc', [$accessDayStartUtc, $accessDayEndUtc])
@@ -793,6 +795,35 @@ class WorkspaceDashboardService
     {
         return (clone $query)->select($column)->selectRaw('COUNT(*) AS total')->groupBy($column)
             ->get()->mapWithKeys(fn ($row) => [$row->{$column} => (int) $row->total])->all();
+    }
+
+    /** @return list<string> */
+    private function schemaColumns(string $table): array
+    {
+        $request = app('request');
+        $cacheKey = 'workspace_dashboard.schema_columns';
+        $columnsByTable = $request->attributes->get($cacheKey, []);
+
+        if (! array_key_exists($table, $columnsByTable)) {
+            $columnsByTable[$table] = Schema::getColumnListing($table);
+            $request->attributes->set($cacheKey, $columnsByTable);
+        }
+
+        return $columnsByTable[$table];
+    }
+
+    private function schemaTableExists(string $table): bool
+    {
+        $request = app('request');
+        $cacheKey = 'workspace_dashboard.schema_tables';
+        $tables = $request->attributes->get($cacheKey, []);
+
+        if (! array_key_exists($table, $tables)) {
+            $tables[$table] = Schema::hasTable($table);
+            $request->attributes->set($cacheKey, $tables);
+        }
+
+        return $tables[$table];
     }
 
     /** @return array{availability: string, data: mixed, endpoint: ?string} */

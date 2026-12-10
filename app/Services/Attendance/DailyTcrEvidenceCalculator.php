@@ -266,6 +266,7 @@ class DailyTcrEvidenceCalculator
                 'mode' => $state === 'mode' ? $row['mode'] : null,
                 'activity_state' => $state === 'activity_state' ? $row['activity_state'] : null,
                 'connection_state' => $connection === 'connectivity_state' ? $row['connectivity_state'] : null,
+                'policy_countable' => $state === 'activity_state' ? ($row['policy_countable'] ?? false) : null,
             ], static fn (mixed $value): bool => $value !== null);
         }
 

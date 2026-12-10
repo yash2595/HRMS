@@ -7,6 +7,8 @@ const applyLinkButton = document.querySelector('#apply-link-btn');
 const apiUrlInput = document.querySelector('#api-base-url');
 const apiUrlWrap = document.querySelector('#api-url-wrap');
 let currentStatus;
+let locationWatchId = null;
+let locationWatchEnabled = false;
 
 function formatLocalTime(value) {
   if (typeof value !== 'string' || !value.trim()) return null;
@@ -52,6 +54,28 @@ function render(status) {
   if (linkSection) linkSection.hidden = Boolean(status.paired);
   document.querySelector('#open-portal').hidden = !status.paired || status.sessionBound || !status.portalUrl;
   document.querySelector('#pause-collection').textContent = status.collectionPaused ? 'Resume collection' : 'Pause collection';
+  const locationControls = document.querySelector('#location-controls');
+  const locationConsent = document.querySelector('#share-office-location');
+  const locationStatus = document.querySelector('#location-status');
+  locationControls.hidden = status.locationSampleRequired !== true;
+  if (document.activeElement !== locationConsent) locationConsent.checked = status.locationSharingEnabled === true;
+  const locationMessages = {
+    not_requested: 'Location has not been requested.',
+    consent_required: 'Enable location sharing to verify the office geofence.',
+    waiting_for_location: 'Waiting for a fresh location from Windows.',
+    sample_ready: 'Fresh office location received; checking with the HRMS.',
+    checking: 'The HRMS is checking the office geofence.',
+    verified: 'Office location verified.',
+    outside_geofence: 'Location is outside the assigned office geofence. Collection is paused.',
+    outside_pending_confirmation: 'The HRMS is checking repeated location samples before changing access.',
+    inaccurate: 'Location accuracy is insufficient. Check Windows Location settings and try again.',
+    unavailable: 'Location is unavailable. Check Windows Location settings and try again.',
+    not_provided: 'A current office location is required before collection can start.',
+    not_required: 'Location checks are not needed for this work mode.',
+    disabled: 'Location sharing is off. Office collection remains paused.',
+  };
+  locationStatus.textContent = locationMessages[status.locationCaptureStatus] ?? 'Office location verification is pending.';
+  ensureLocationWatch(status.locationSampleRequired === true && status.locationSharingEnabled === true);
 
   // Live idle timer + productivity metrics
   const idleSec = Number(status.currentIdleSeconds ?? 0);
@@ -130,6 +154,34 @@ function render(status) {
   }
 }
 
+function ensureLocationWatch(enabled) {
+  if (enabled === locationWatchEnabled) return;
+  locationWatchEnabled = enabled;
+  if (!enabled) {
+    if (locationWatchId !== null && navigator.geolocation) navigator.geolocation.clearWatch(locationWatchId);
+    locationWatchId = null;
+    return;
+  }
+  if (!navigator.geolocation) {
+    void window.workModeDesktop.submitLocationSample({}).catch(() => {});
+    return;
+  }
+  locationWatchId = navigator.geolocation.watchPosition(
+    (position) => {
+      void window.workModeDesktop.submitLocationSample({
+        latitude: position.coords.latitude,
+        longitude: position.coords.longitude,
+        accuracy_meters: position.coords.accuracy,
+        captured_at_utc: new Date(position.timestamp).toISOString(),
+      }).catch(() => {});
+    },
+    () => {
+      document.querySelector('#location-status').textContent = 'Location permission or Windows Location is unavailable. Enable it to continue office tracking.';
+    },
+    { enableHighAccuracy: true, maximumAge: 0, timeout: 15_000 },
+  );
+}
+
 async function run(action) {
   errorBox.hidden = true;
   try { render(await action()); }
@@ -152,6 +204,9 @@ applyLinkButton.addEventListener('click', async () => {
 document.querySelector('#open-portal').addEventListener('click', () => run(() => window.workModeDesktop.openPortal()));
 document.querySelector('#sync-now').addEventListener('click', () => run(() => window.workModeDesktop.syncNow()));
 document.querySelector('#pause-collection').addEventListener('click', () => run(() => window.workModeDesktop.setPaused(!currentStatus?.collectionPaused)));
+document.querySelector('#share-office-location').addEventListener('change', (event) => {
+  void run(() => window.workModeDesktop.setLocationSharing(event.currentTarget.checked));
+});
 document.querySelector('#revoke-device').addEventListener('click', () => {
   if (window.confirm('Revoke this desktop credential? Local history will be preserved.')) run(() => window.workModeDesktop.revoke());
 });

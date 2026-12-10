@@ -81,8 +81,8 @@
         <div>
           <h2>Paired device</h2>
           <p class="hint">Device ID: <code id="paired-device-id"></code></p>
-          <p class="hint">This computer is securely paired. Sign in to the EEV portal with the same employee account; the portal session connects automatically. Clock in and select System Work to start activity tracking.</p>
-          <button id="open-portal" type="button" class="secondary">Open EEV portal</button>
+          <p class="hint">This computer is securely paired and stays paired after restarts. Sign in to the EEV portal with the same employee account; the portal session connects automatically. Clock in and select System Work to start tracking. A saved pairing never resumes a work session by itself, and each new computer needs its own initial pairing.</p>
+          <button id="open-portal" type="button" class="secondary">Open EEV portal to connect</button>
         </div>
         <div class="controls">
           <button id="sync-now" type="button">Sync now</button>
@@ -90,6 +90,13 @@
           <button id="revoke-device" type="button" class="danger">Revoke device</button>
         </div>
       </div>
+    </section>
+
+    <section id="location-controls" class="settings" aria-labelledby="location-heading" hidden>
+      <h2 id="location-heading">Office location verification</h2>
+      <p class="hint">During an office System Work session, the HRMS needs a fresh location check to authorize activity. Location is requested only after you enable it here. Coordinates are sent for office geofence verification; they are not collected during WFH or other work modes.</p>
+      <label class="location-consent"><input id="share-office-location" type="checkbox"> Allow location checks while this office session is active</label>
+      <p id="location-status" class="hint" role="status" aria-live="polite"></p>
     </section>
 
     <section class="settings" aria-labelledby="settings-heading">

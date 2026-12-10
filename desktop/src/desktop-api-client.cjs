@@ -34,12 +34,14 @@ class DesktopApiClient {
     });
   }
 
-  heartbeat(accessToken, activityState, clientTimeUtc, systemAccessSessionId) {
+  heartbeat(accessToken, activityState, clientTimeUtc, systemAccessSessionId, { locationSharingEnabled = false, locationSample = null } = {}) {
     return this.request('/api/v1/desktop/heartbeat', {
       method: 'POST', accessToken, timeoutMs: 75000, body: {
         activity_state: activityState,
         client_time_utc: clientTimeUtc,
         system_access_session_id: systemAccessSessionId,
+        ...(locationSharingEnabled === true ? { location_sharing_enabled: true } : {}),
+        ...(locationSharingEnabled === true && locationSample ? { location_sample: locationSample } : {}),
       },
     });
   }

@@ -45,6 +45,8 @@ class TcrWorkflowService
             $this->audit->record($actor, 'tcr.submitted', 'daily_tcr_report', (int) $report->getKey(),
                 ['status' => 'draft'], ['status' => 'submitted', 'version' => (int) $report->version,
                     'entry_count' => $entries, 'total_minutes' => $totalMinutes]);
+            DB::afterCommit(fn () => app(AttendanceReconciliationService::class)->refreshFromSource(
+                $actor, $employeeId, $report->work_date->toDateString()));
 
             return $this->reportPayload($report->fresh());
         }, 3);
@@ -83,6 +85,8 @@ class TcrWorkflowService
             $this->audit->record($actor, 'tcr.revision.created', 'daily_tcr_report', (int) $revision->getKey(),
                 ['supersedes_report_id' => (int) $previous->getKey(), 'version' => (int) $previous->version],
                 ['version' => $nextVersion, 'entry_count' => DB::table('tcr_entries')->where('daily_tcr_report_id', $revision->getKey())->count()]);
+            DB::afterCommit(fn () => app(AttendanceReconciliationService::class)->refreshFromSource(
+                $actor, $employeeId, $revision->work_date->toDateString()));
 
             return $this->reportPayload($revision);
         }, 3);
@@ -169,6 +173,8 @@ class TcrWorkflowService
                 ['status' => $decision === 'modified' ? 'locked' : $decision,
                     'total_minutes_after' => $decision === 'modified' ? $after : $before,
                     'successor_report_id' => $successor?->getKey()]);
+            DB::afterCommit(fn () => app(AttendanceReconciliationService::class)->refreshFromSource(
+                $actor, (int) $report->employee_id, $report->work_date->toDateString()));
 
             return [
                 'reviewed_report' => $this->reportPayload($report->fresh()),

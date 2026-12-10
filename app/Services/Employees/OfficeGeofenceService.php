@@ -82,6 +82,22 @@ class OfficeGeofenceService
     }
 
     /** @param array{latitude: float, longitude: float, accuracy_meters: float, captured_at: string} $location
+     * @return array{office_id: int, distance_meters: float, radius_meters: int, location_status: 'INSIDE'|'OUTSIDE'}
+     */
+    public function classify(Employee $employee, array $location, CarbonImmutable $at, ?int $requestedOfficeId = null): array
+    {
+        $office = $this->effectiveOffice($employee, $at);
+        if ($requestedOfficeId !== null && $requestedOfficeId !== (int) $office->getKey()) {
+            throw ValidationException::withMessages(['office_id' => 'The selected office is not effective for this employee.']);
+        }
+
+        $result = $this->measureAgainstOffice($office, $location, true);
+        $result['location_status'] = $result['distance_meters'] <= $result['radius_meters'] ? 'INSIDE' : 'OUTSIDE';
+
+        return $result;
+    }
+
+    /** @param array{latitude: float, longitude: float, accuracy_meters: float, captured_at: string} $location
      * @return array{office_id: int, distance_meters: float, radius_meters: int}
      */
     private function measureAgainstOffice(Office $office, array $location, bool $allowOutsideRadiusForTest, bool $allowAccuracyOverlap = false): array

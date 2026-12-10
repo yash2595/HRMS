@@ -1,6 +1,17 @@
 const crypto = require('node:crypto');
 const { parseDeepLink } = require('./deep-link.cjs');
 
+function startupAuthorizationIntent(links) {
+  if (!Array.isArray(links)) return 'awaiting_start';
+  for (const link of links) {
+    const intent = parseDeepLink(link);
+    if (intent?.type === 'start') return 'explicit_start';
+    if (intent?.type === 'end') return 'explicit_end';
+  }
+
+  return 'awaiting_start';
+}
+
 class DesktopSessionLifecycle {
   constructor({ api, getCredentials, setCredentials, saveCredentials, engine, onSessionStarted, onSessionEnded }) {
     this.api = api;
@@ -86,4 +97,4 @@ class DesktopSessionLifecycle {
   }
 }
 
-module.exports = { DesktopSessionLifecycle };
+module.exports = { DesktopSessionLifecycle, startupAuthorizationIntent };

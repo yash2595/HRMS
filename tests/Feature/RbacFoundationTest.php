@@ -111,6 +111,9 @@ class RbacFoundationTest extends TestCase
             'attendance.import.team',
             'attendance.override',
             'attendance.reconciliation.run',
+            'attendance.reconciliation.review',
+            'attendance.reconciliation.rules.manage',
+            'attendance.reconciliation.unlock',
             'attendance.reports.view.all',
             'attendance.sessions.manage-own',
             'attendance.work-summary.submit-own',
@@ -183,6 +186,7 @@ class RbacFoundationTest extends TestCase
             'official-duty.requests.decide',
             'official-duty.requests.manage-own',
             'organization.chart.view',
+            'organization.dashboard.view',
             'organization.departments.archive',
             'organization.departments.manage',
             'organization.departments.view',
@@ -249,7 +253,7 @@ class RbacFoundationTest extends TestCase
         sort($expectedPermissions, SORT_STRING);
         $this->assertSame($expectedPermissions, $permissions);
         $this->assertSame(0, DB::table('model_has_roles')->count());
-        $this->assertSame(369, DB::table('role_has_permissions')->count());
+        $this->assertSame(375, DB::table('role_has_permissions')->count());
         $this->assertTrue(Role::findByName('Admin', 'web')->hasPermissionTo('system.configuration.manage'));
         foreach (['Employee', 'Team Leader', 'Manager', 'HR'] as $roleName) {
             $this->assertFalse(Role::findByName($roleName, 'web')->hasPermissionTo('system.configuration.manage'));

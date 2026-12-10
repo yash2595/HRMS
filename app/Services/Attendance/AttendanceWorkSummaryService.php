@@ -339,7 +339,11 @@ class AttendanceWorkSummaryService
             ->whereNotNull('ended_at_utc')->get();
         $modes = AttendanceWorkModeInterval::query()->where('attendance_session_id', $session->getKey())
             ->whereNotNull('ended_at_utc')->get();
-        $activity = DesktopActivityInterval::query()->where('attendance_session_id', $session->getKey())->get();
+        $activity = DesktopActivityInterval::query()->where('attendance_session_id', $session->getKey())
+            ->addSelect(['policy_countable' => DB::table('attendance_policy_decisions as decisions')
+                ->select('countable')->whereColumn('decisions.desktop_activity_interval_id', 'desktop_activity_intervals.id')
+                ->orderByDesc('evaluated_at_utc')->orderByDesc('id')->limit(1)])
+            ->get();
         $schedule = $this->scheduleContext->forDay($session->attendanceDay);
 
         return $this->calculator->calculateActivity(
@@ -349,6 +353,7 @@ class AttendanceWorkSummaryService
             $activity->map(fn ($row): array => [
                 'activity_state' => $row->activity_state,
                 'connection_state' => $row->connectivity_state,
+                'policy_countable' => $row->policy_countable !== null && (bool) $row->policy_countable,
                 'started_at_utc' => $row->started_at_utc,
                 'ended_at_utc' => $row->ended_at_utc,
             ])->all(),

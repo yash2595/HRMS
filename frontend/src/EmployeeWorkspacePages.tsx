@@ -311,13 +311,14 @@ function RequestForm({ kind, onDone }: { kind: 'leave' | 'wfh' | 'overtime' | 'o
   const [message, setMessage] = useState('');
   const [form, setForm] = useState<Record<string, string>>({ starts_on: date(), ends_on: date(), timezone: 'Asia/Kolkata', duty_date: date(), period_type: 'full_day', requested_minutes: '60' });
   const query = useQuery({ queryKey: ['employee-request-options', kind], enabled: kind === 'leave', queryFn: () => api<PageData>('/api/v1/leave/types') });
+  const documentQuery = useQuery({ queryKey: ['employee-leave-supporting-documents'], enabled: kind === 'leave', queryFn: () => api<PageData>('/api/v1/onboarding/documents?per_page=100') });
   const attendanceQuery = useQuery({ queryKey: ['employee-attendance-option-days'], enabled: kind === 'overtime', queryFn: () => api<PageData>(attendanceHistoryEndpoint()) });
   const attendanceDays = attendanceDaysFromResponse(attendanceQuery.data?.data);
   const selectedAttendanceDay = attendanceDays.find((day) => String(day.id) === form.attendance_day_id);
   const selectedSessionIds = (form.attendance_session_ids ?? '').split(',').filter(Boolean);
   const toApiIso = (value: string) => new Date(value).toISOString().replace(/\.\d{3}Z$/, '+00:00');
   const mutation = useMutation({ mutationFn: async () => {
-    if (kind === 'leave') return api('/api/v1/leave/applications', { method: 'POST', body: JSON.stringify({ leave_type_id: Number(form.leave_type_id), starts_on: form.starts_on, ends_on: form.ends_on, reason: form.reason, half_day: form.half_day === 'true', pay_classification: form.pay_classification || 'paid' }) });
+    if (kind === 'leave') return api('/api/v1/leave/applications', { method: 'POST', body: JSON.stringify({ leave_type_id: Number(form.leave_type_id), starts_on: form.starts_on, ends_on: form.ends_on, reason: form.reason, half_day: form.half_day === 'true', half_day_period: form.half_day === 'true' ? form.half_day_period : null, pay_classification: form.pay_classification || 'paid', supporting_document_id: form.supporting_document_id ? Number(form.supporting_document_id) : null }) });
     if (kind === 'wfh') return api('/api/v1/wfh-requests', { method: 'POST', body: JSON.stringify({ period_type: 'partial_day', starts_at: toApiIso(form.starts_at), ends_at: toApiIso(form.ends_at), reason: form.reason }) });
     if (kind === 'overtime') return api('/api/v1/overtime/requests', { method: 'POST', body: JSON.stringify({ attendance_day_id: Number(form.attendance_day_id), attendance_session_ids: selectedSessionIds.map(Number), requested_minutes: Number(form.requested_minutes), reason: form.reason, regular_work_summary: form.regular_work_summary, overtime_work_summary: form.overtime_work_summary }) });
     return api('/api/v1/official-duty-requests', { method: 'POST', body: JSON.stringify({ duty_date: form.duty_date, period_type: form.period_type, work_timezone: form.timezone, purpose: form.purpose, work_description: form.work_description, intervals: [{ starts_at: toApiIso(form.starts_at), ends_at: toApiIso(form.ends_at), visit_location: form.visit_location, work_description: form.work_description }] }) });
@@ -328,20 +329,19 @@ function RequestForm({ kind, onDone }: { kind: 'leave' | 'wfh' | 'overtime' | 'o
     overtime: [['requested_minutes','Requested minutes','number'],['regular_work_summary','Regular work summary','textarea'],['overtime_work_summary','Overtime work summary','textarea'],['reason','Reason','textarea']],
     official: [['duty_date','Duty date','date'],['starts_at','Start time','datetime-local'],['ends_at','End time','datetime-local'],['visit_location','Visit location','text'],['purpose','Purpose','textarea'],['work_description','Work description','textarea']],
   };
-  const leaveDaysCount = (() => {
-    if (kind !== 'leave') return 0;
-    if (form.half_day === 'true') return 0.5;
-    const s = Date.parse(form.starts_on || '');
-    const e = Date.parse(form.ends_on || '');
-    if (!Number.isFinite(s) || !Number.isFinite(e) || e < s) return 0;
-    return Math.round((e - s) / 86_400_000) + 1;
-  })();
+  const leaveTypes = records(query.data?.data).map((value) => value as Record<string, unknown>);
+  const selectedLeaveType = leaveTypes.find((value) => String(value.id) === form.leave_type_id);
+  const verifiedDocuments = records(documentQuery.data?.data).map((value) => value as Record<string, unknown>)
+    .filter((value) => value.verification_status === 'verified');
   return <form className="employee-action-form" onSubmit={(event: FormEvent) => { event.preventDefault(); setMessage(''); mutation.mutate(); }}>
     <h3>New {kind === 'official' ? 'official duty' : kind === 'wfh' ? 'WFH' : kind} request</h3>
     {kind === 'leave' && <>
       <label>Leave type<select required value={form.leave_type_id ?? ''} onChange={(e) => setForm({ ...form, leave_type_id: e.target.value })}><option value="">Choose a type</option>{records(query.data?.data).map((r) => <option key={String((r as Record<string, unknown>).id)} value={String((r as Record<string, unknown>).id)}>{String((r as Record<string, unknown>).name ?? (r as Record<string, unknown>).code)}</option>)}</select></label>
       <label>Pay classification<select value={form.pay_classification || 'paid'} onChange={(e) => setForm({ ...form, pay_classification: e.target.value })}><option value="paid">Paid leave</option><option value="unpaid">Unpaid leave (LWP)</option></select></label>
-      <label style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}><input type="checkbox" style={{ width: 'auto' }} checked={form.half_day === 'true'} onChange={(e) => setForm((s) => ({ ...s, half_day: e.target.checked ? 'true' : 'false', ends_on: e.target.checked ? s.starts_on : s.ends_on }))} /> Half-day leave</label>
+      <label style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}><input type="checkbox" style={{ width: 'auto' }} checked={form.half_day === 'true'} onChange={(e) => setForm((s) => ({ ...s, half_day: e.target.checked ? 'true' : 'false', half_day_period: e.target.checked ? (s.half_day_period || 'first_half') : '', ends_on: e.target.checked ? s.starts_on : s.ends_on }))} /> Half-day leave</label>
+      {form.half_day === 'true' && <label>Half-day period<select required value={form.half_day_period ?? 'first_half'} onChange={(e) => setForm({ ...form, half_day_period: e.target.value })}><option value="first_half">First half</option><option value="second_half">Second half</option></select></label>}
+      <label>Verified supporting document<select required={Boolean(selectedLeaveType?.requires_supporting_document)} disabled={Boolean(selectedLeaveType?.requires_supporting_document) && (documentQuery.isPending || documentQuery.isError)} value={form.supporting_document_id ?? ''} onChange={(e) => setForm({ ...form, supporting_document_id: e.target.value })}><option value="">{selectedLeaveType?.requires_supporting_document ? 'Choose verified document' : 'No document'}</option>{verifiedDocuments.map((document) => <option key={String(document.id)} value={String(document.id)}>{String(document.document_type)} · {String(document.id)}</option>)}</select></label>
+      {documentQuery.isError && <p role="alert">Verified private documents could not be loaded. Upload and verify a document in the Documents section, then retry.</p>}
     </>}
     {kind === 'overtime' && <>
       {attendanceQuery.isError && <p role="alert">Your attendance sessions could not be loaded. Overtime submission is unavailable.</p>}
@@ -352,8 +352,8 @@ function RequestForm({ kind, onDone }: { kind: 'leave' | 'wfh' | 'overtime' | 'o
     </>}
     {kind === 'wfh' && <label>Timezone<input value={form.timezone} onChange={(e) => setForm({ ...form, timezone: e.target.value })} /></label>}
     {kind === 'official' && <><label>Period<select value={form.period_type} onChange={(e) => setForm({ ...form, period_type: e.target.value })}><option value="full_day">Full day</option><option value="partial_day">Partial day</option></select></label><label>Timezone<input value={form.timezone} onChange={(e) => setForm({ ...form, timezone: e.target.value })} /></label></>}
-    {fields[kind].map(([key, label, type]) => <label key={key}>{label}{type === 'textarea' ? <textarea required={key !== 'work_description' && key !== 'regular_work_summary'} value={form[key] ?? ''} onChange={(e) => setForm({ ...form, [key]: e.target.value })} /> : <input required type={type} disabled={kind === 'leave' && key === 'ends_on' && form.half_day === 'true'} value={form[key] ?? ''} onChange={(e) => setForm((s) => ({ ...s, [key]: e.target.value, ...(kind === 'leave' && key === 'starts_on' && s.half_day === 'true' ? { ends_on: e.target.value } : {}) }))} />}</label>)}
-    {kind === 'leave' && leaveDaysCount > 0 && <p className="status">Requested duration: <strong>{leaveDaysCount}</strong> {leaveDaysCount === 1 ? 'day' : 'days'} ({form.pay_classification === 'unpaid' ? 'Unpaid' : 'Paid'})</p>}
+    {fields[kind].map(([key, label, type]) => <label key={key}>{label}{type === 'textarea' ? <textarea required={key !== 'work_description' && key !== 'regular_work_summary'} value={form[key] ?? ''} onChange={(e) => setForm({ ...form, [key]: e.target.value })} /> : <input required type={type} min={kind === 'leave' && key === 'starts_on' ? date() : kind === 'leave' && key === 'ends_on' ? form.starts_on : undefined} disabled={kind === 'leave' && key === 'ends_on' && form.half_day === 'true'} value={form[key] ?? ''} onChange={(e) => setForm((s) => ({ ...s, [key]: e.target.value, ...(kind === 'leave' && key === 'starts_on' && s.half_day === 'true' ? { ends_on: e.target.value } : {}) }))} />}</label>)}
+    {kind === 'leave' && <p className="status">The server calculates working days from your shift, weekly offs, holidays and leave policy. A paid/unpaid split, if allowed by the policy, is shown after submission.</p>}
     <button className="primary-button" disabled={mutation.isPending || (kind === 'overtime' && (attendanceQuery.isPending || attendanceQuery.isError || attendanceDays.length === 0))}>{mutation.isPending ? 'Submitting…' : 'Submit request'}</button>{message && <p role={mutation.isError ? 'alert' : 'status'}>{message}</p>}
   </form>;
 }
@@ -401,7 +401,10 @@ export function EmployeeWorkspacePage({ item, user }: { item: PageItem; user: Cu
     {['/leave','/wfh','/overtime','/on-duty','/meetings'].includes(item.path) && <ExistingRequestActions kind={item.path} requests={requestList} onDone={() => void queries.refetch()} />}
     {paths.length === 0 && <section className="glass-card"><p>No records are available for this section.</p></section>}
     {kind && <section className="glass-card"><RequestForm kind={kind} onDone={() => { void queries.refetch(); void client.invalidateQueries({ queryKey: ['workspace-dashboard'] }); }} /></section>}
-    {item.path === '/tasks' && user.employee?.id && <TaskTimer employeeId={user.employee.id} onChanged={() => void queries.refetch()} />}
+    {item.path === '/tasks' && user.employee?.id && <TaskTimer
+      employeeId={user.employee.id}
+      onChanged={() => void queries.refetch()}
+    />}
     {(item.path === '/projects' || item.path === '/tasks') && <EmployeeProjectDashboardPanel onChanged={() => { void queries.refetch(); void client.invalidateQueries({ queryKey: ['workspace-dashboard'] }); }} />}
     {item.path === '/attendance' && <AttendanceCorrection onDone={() => void queries.refetch()} />}
     {item.path === '/attendance' && <AttendanceControls assignedOfficeId={user.employee?.office_id ?? null} assignedOfficeName={user.employee?.office ?? null} onChanged={() => void queries.refetch()} />}
@@ -655,7 +658,6 @@ function TaskTimer({ employeeId, onChanged }: { employeeId: number; onChanged: (
     queryFn: () => api<{data?: {connected?: boolean; state?: string; message?: string}}>('/api/v1/desktop/status'),
     enabled: employeeId > 0,
     staleTime: 5_000,
-    refetchInterval: 10_000,
     refetchIntervalInBackground: false,
     retry: false,
   });
@@ -1058,21 +1060,67 @@ function MfaControls() {
 
 function ExistingRequestActions({kind,requests,onDone}:{kind:string;requests:unknown;onDone:()=>void}){
   const [id,setId]=useState('');const [reason,setReason]=useState('');const [response,setResponse]=useState('');const [notice,setNotice]=useState('');
+  const [leaveForm,setLeaveForm]=useState<Record<string,string>>({starts_on:date(),ends_on:date(),half_day:'false',pay_classification:'paid'});
   const options = records(requests).flatMap((value) => {
     if (!value || typeof value !== 'object') return [];
     const row = value as Record<string, unknown>;
     const itemId = row.id === undefined || row.id === null ? '' : String(row.id);
-    return itemId ? [{ id: itemId, status: String(row.status ?? 'current'), label: String(row.starts_on ?? row.duty_date ?? row.work_date ?? row.title ?? row.subject ?? `Request ${itemId}`) }] : [];
+    return itemId ? [{ id: itemId, status: String(row.status ?? 'current'), label: String(row.starts_on ?? row.duty_date ?? row.work_date ?? row.title ?? row.subject ?? `Request ${itemId}`), row }] : [];
   });
+  const selected = options.find((item) => item.id === id);
+  const timeline = Array.isArray(selected?.row.status_timeline)
+    ? selected.row.status_timeline as Array<Record<string, unknown>> : [];
+  const isLeave = kind === '/leave';
+  const canEdit = isLeave && selected?.status === 'pending';
+  const canRespond = isLeave && selected?.status === 'clarification_required';
+  const leaveTypesQuery = useQuery({ queryKey: ['employee-request-options','leave'], enabled: isLeave && Boolean(id) && (canEdit || canRespond), queryFn: () => api<PageData>('/api/v1/leave/types') });
+  const documentQuery = useQuery({ queryKey: ['employee-leave-supporting-documents'], enabled: isLeave && Boolean(id) && (canEdit || canRespond), queryFn: () => api<PageData>('/api/v1/onboarding/documents?per_page=100') });
+  const leaveTypes = records(leaveTypesQuery.data?.data).map((value) => value as Record<string,unknown>);
+  const selectedLeaveType = leaveTypes.find((value) => String(value.id) === leaveForm.leave_type_id);
+  const documents = records(documentQuery.data?.data).map((value) => value as Record<string,unknown>).filter((value) => value.verification_status === 'verified');
   const mutation=useMutation({mutationFn:async(action:string)=>{
     const base=kind==='/leave'?`/api/v1/leave/applications/${Number(id)}`:kind==='/wfh'?`/api/v1/wfh-requests/${Number(id)}`:kind==='/overtime'?`/api/v1/overtime/requests/${Number(id)}`:kind==='/on-duty'?`/api/v1/official-duty-requests/${Number(id)}`:`/api/v1/meetings/${Number(id)}`;
-    const path=action==='cancel'?`${base}/cancel`:action==='clarification'?`${base}/clarification-response`:action==='withdraw'?`${base}/cancel`:`${base}/cancel`;
-    return api(path,{method:'POST',body:JSON.stringify(action==='clarification'?{response}:{reason})});
+    if(action==='edit') return api(base,{method:'PATCH',body:JSON.stringify({...leavePayload(),expected_version:Number(selected?.row.request_version)})});
+    if(action==='clarification') return api(`${base}/clarification-response`,{method:'POST',body:JSON.stringify({response,expected_version:Number(selected?.row.request_version),...leavePayload()})});
+    return api(`${base}/cancel`,{method:'POST',body:JSON.stringify({reason})});
   },onSuccess:()=>{setNotice('Request updated.');setReason('');setResponse('');onDone()},onError:(e)=>setNotice(e instanceof ApiError?e.message:'Request action failed.')});
+  function leavePayload(): Record<string,unknown> {
+    return {leave_type_id:Number(leaveForm.leave_type_id),starts_on:leaveForm.starts_on,ends_on:leaveForm.ends_on,
+      half_day:leaveForm.half_day==='true',half_day_period:leaveForm.half_day==='true'?leaveForm.half_day_period:null,
+      pay_classification:leaveForm.pay_classification,reason:leaveForm.reason,
+      supporting_document_id:leaveForm.supporting_document_id?Number(leaveForm.supporting_document_id):null};
+  }
+  function chooseRequest(value:string) {
+    setId(value);setReason('');setResponse('');setNotice('');
+    const row=options.find((item)=>item.id===value)?.row;
+    if(row) setLeaveForm({leave_type_id:String(row.leave_type_id??''),starts_on:String(row.starts_on??date()),ends_on:String(row.ends_on??date()),
+      reason:String(row.reason??''),half_day:row.half_day?'true':'false',half_day_period:String(row.half_day_period??'first_half'),
+      pay_classification:String(row.pay_classification??'paid'),supporting_document_id:String(row.supporting_document_id??'')});
+  }
   if (options.length === 0) return null;
-  const selected = options.find((item) => item.id === id);
-  const canRespond = kind === '/leave' && selected?.status === 'clarification_required';
-  return <section className="glass-card employee-action-form"><h2>Update an existing request</h2><label>Request<select required value={id} onChange={(e)=>setId(e.target.value)}><option value="">Choose a request</option>{options.map((item)=><option key={item.id} value={item.id}>{formatDateOnly(item.label)} · {formatEnumText(item.status)}</option>)}</select></label>{id && <>{canRespond&&<label>Clarification response<textarea value={response} onChange={(e)=>setResponse(e.target.value)}/></label>}<label>Cancellation reason<textarea value={reason} onChange={(e)=>setReason(e.target.value)}/></label><div className="employee-actions"><button type="button" disabled={!reason.trim()||mutation.isPending} onClick={()=>mutation.mutate('cancel')}>Cancel request</button>{canRespond&&<button type="button" disabled={response.trim().length<5||mutation.isPending} onClick={()=>mutation.mutate('clarification')}>Send clarification response</button>}</div></>}{notice&&<p role={mutation.isError?'alert':'status'}>{notice}</p>}</section>;
+  return <section className="glass-card employee-action-form"><h2>Update an existing request</h2><label>Request<select required value={id} onChange={(e)=>chooseRequest(e.target.value)}><option value="">Choose a request</option>{options.map((item)=><option key={item.id} value={item.id}>{formatDateOnly(item.label)} · {formatEnumText(item.status)}</option>)}</select></label>{id && <>
+    {(canEdit||canRespond)&&<>
+      <label>Leave type<select required value={leaveForm.leave_type_id??''} onChange={(e)=>setLeaveForm({...leaveForm,leave_type_id:e.target.value})}><option value="">Choose a type</option>{leaveTypes.map((type)=><option key={String(type.id)} value={String(type.id)}>{String(type.name??type.code)}</option>)}</select></label>
+      <label>Start date<input type="date" required min={date()} value={leaveForm.starts_on??''} onChange={(e)=>setLeaveForm({...leaveForm,starts_on:e.target.value,...(leaveForm.half_day==='true'?{ends_on:e.target.value}:{})})}/></label>
+      <label>End date<input type="date" required min={leaveForm.starts_on||date()} disabled={leaveForm.half_day==='true'} value={leaveForm.ends_on??''} onChange={(e)=>setLeaveForm({...leaveForm,ends_on:e.target.value})}/></label>
+      <label>Reason<textarea required minLength={5} value={leaveForm.reason??''} onChange={(e)=>setLeaveForm({...leaveForm,reason:e.target.value})}/></label>
+      <label>Pay classification<select value={leaveForm.pay_classification??'paid'} onChange={(e)=>setLeaveForm({...leaveForm,pay_classification:e.target.value})}><option value="paid">Paid</option><option value="unpaid">Unpaid leave</option></select></label>
+      <label style={{flexDirection:'row',alignItems:'center',gap:8}}><input type="checkbox" style={{width:'auto'}} checked={leaveForm.half_day==='true'} onChange={(e)=>setLeaveForm({...leaveForm,half_day:e.target.checked?'true':'false',half_day_period:e.target.checked?(leaveForm.half_day_period||'first_half'):'',ends_on:e.target.checked?leaveForm.starts_on:leaveForm.ends_on})}/> Half-day leave</label>
+      {leaveForm.half_day==='true'&&<label>Half-day period<select required value={leaveForm.half_day_period??'first_half'} onChange={(e)=>setLeaveForm({...leaveForm,half_day_period:e.target.value})}><option value="first_half">First half</option><option value="second_half">Second half</option></select></label>}
+      <label>Verified supporting document<select required={Boolean(selectedLeaveType?.requires_supporting_document)} value={leaveForm.supporting_document_id??''} onChange={(e)=>setLeaveForm({...leaveForm,supporting_document_id:e.target.value})}><option value="">No document</option>{documents.map((doc)=><option key={String(doc.id)} value={String(doc.id)}>{String(doc.document_type)} · {String(doc.id)}</option>)}</select></label>
+      {documentQuery.isError&&<p role="alert">Verified documents could not be loaded.</p>}
+    </>}
+    {canRespond&&<label>Response to the Team Lead<textarea required minLength={5} value={response} onChange={(e)=>setResponse(e.target.value)}/></label>}
+    {timeline.length>0&&<div className="status"><strong>Request status history</strong>{timeline.map((event,index)=><p key={`${String(event.step_number)}-${index}`}>{formatEnumText(String(event.event_type??event.to_decision??'updated'))} · {String(event.occurred_at_utc??'')}{event.reason?` · ${String(event.reason)}`:''}</p>)}</div>}
+    {selected?.status==='approved'&&<p>This approved leave can only be cancelled through a Team Lead review and balance reversal.</p>}
+    {['pending','clarification_required','approved'].includes(selected?.status??'')&&<label>Cancellation reason<textarea value={reason} onChange={(e)=>setReason(e.target.value)}/></label>}
+    <div className="employee-actions">
+      {canEdit&&<button type="button" disabled={mutation.isPending||!leaveForm.leave_type_id||!leaveForm.reason?.trim()} onClick={()=>mutation.mutate('edit')}>Save and resubmit</button>}
+      {['pending','clarification_required'].includes(selected?.status??'')&&<button type="button" disabled={!reason.trim()||mutation.isPending} onClick={()=>{if(window.confirm('Cancel this pending leave request?')) mutation.mutate('cancel')}}>Cancel request</button>}
+      {selected?.status==='approved'&&<button type="button" disabled={!reason.trim()||mutation.isPending} onClick={()=>{if(window.confirm('Request cancellation of this approved leave? Your Team Lead must review it.')) mutation.mutate('cancel')}}>Request cancellation</button>}
+      {canRespond&&<button type="button" disabled={response.trim().length<5||mutation.isPending||!leaveForm.leave_type_id||!leaveForm.reason?.trim()} onClick={()=>mutation.mutate('clarification')}>Edit and resubmit</button>}
+    </div>
+  </>}{notice&&<p role={mutation.isError?'alert':'status'}>{notice}</p>}</section>;
 }
 
 function TcrEditor({ employeeId, onSaved }: { employeeId: number; onSaved: () => void }) {

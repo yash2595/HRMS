@@ -140,6 +140,191 @@ class WorkspaceDashboardTest extends TestCase
         }
     }
 
+    public function test_admin_dashboard_and_export_are_permission_gated_and_expose_no_employee_identifiers(): void
+    {
+        $designation = $this->designation();
+        foreach (['Employee', 'Team Leader', 'Manager', 'HR'] as $role) {
+            $user = $this->employee($designation, $role);
+            $this->authenticate($user, $role);
+            $this->getJson('/api/v1/admin-dashboard')->assertForbidden();
+            $this->get('/api/v1/admin-dashboard/export')->assertForbidden();
+        }
+
+        $admin = $this->employee($designation, 'Admin');
+        $this->authenticate($admin, 'Admin');
+        $response = $this->getJson('/api/v1/admin-dashboard')->assertOk();
+        $sensitiveKeys = [];
+        $inspect = function (mixed $value) use (&$inspect, &$sensitiveKeys): void {
+            if (! is_array($value)) {
+                return;
+            }
+            foreach ($value as $key => $child) {
+                if (in_array((string) $key, ['employee_id', 'user_id', 'salary_record_id', 'bank_account', 'bank_ifsc', 'gross_amount'], true)) {
+                    $sensitiveKeys[] = (string) $key;
+                }
+                $inspect($child);
+            }
+        };
+        $inspect($response->json('data'));
+        $this->assertSame([], $sensitiveKeys);
+
+        $export = $this->get('/api/v1/admin-dashboard/export')->assertOk()
+            ->assertHeader('content-type', 'text/csv; charset=UTF-8');
+        $csvHeader = str_getcsv(explode("\n", $export->getContent())[0]);
+        $this->assertSame([
+            'Project', 'Revenue (Earned)', 'Employee Cost', 'Fixed Cost', 'Vendor Cost',
+            'Other Expenses', 'Total Cost', 'Profit/Loss',
+        ], $csvHeader);
+    }
+
+    public function test_admin_project_finance_matches_section_nine_and_raw_sql_for_three_projects(): void
+    {
+        $designation = $this->designation();
+        $admin = $this->employee($designation, 'Admin');
+        $this->authenticate($admin, 'Admin');
+        $now = CarbonImmutable::now('UTC');
+        $to = $now->setTimezone('Asia/Kolkata')->toDateString();
+        $from = CarbonImmutable::parse($to, 'Asia/Kolkata')->subDay()->toDateString();
+        $yesterday = CarbonImmutable::parse($to, 'Asia/Kolkata')->subDay()->toDateString();
+        $expectedRevenue = [];
+        $expectedReceivables = [];
+
+        foreach ([
+            ['active', $yesterday, '121.10'],
+            ['completed', $to, '250.25'],
+            ['on_hold', $to, '99.99'],
+        ] as $index => [$status, $endsOn, $amount]) {
+            $projectId = (int) DB::table('projects')->insertGetId([
+                'project_code' => 'ORG-DASH-'.strtoupper(bin2hex(random_bytes(5))),
+                'name' => 'Dashboard finance fixture '.($index + 1),
+                'project_manager_employee_id' => $admin->employee->id,
+                'created_by_user_id' => $admin->id,
+                'ends_on' => $endsOn,
+                'currency' => 'INR',
+                'status' => $status,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+            DB::table('project_revenue_records')->insert([
+                'project_id' => $projectId,
+                'recorded_by_user_id' => $admin->id,
+                'revenue_type' => 'earned',
+                'amount' => $amount,
+                'currency' => 'INR',
+                'recognized_on' => $to,
+                'description' => 'Synthetic Admin dashboard finance fixture.',
+                'status' => 'approved',
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+            $expectedRevenue[$projectId] = $amount;
+
+            if ($index < 2) {
+                DB::table('project_members')->insert([
+                    'project_id' => $projectId,
+                    'employee_id' => $admin->employee->id,
+                    'status' => 'active',
+                    'effective_from_utc' => $now->subDay(),
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ]);
+            }
+
+            if ($index === 0) {
+                DB::table('project_invoices')->insert([
+                    'project_id' => $projectId,
+                    'created_by_user_id' => $admin->id,
+                    'invoice_number' => 'DASH-'.strtoupper(bin2hex(random_bytes(5))),
+                    'issued_on' => $to,
+                    'amount_before_tax' => '250.00',
+                    'tax_amount' => '0.00',
+                    'currency' => 'INR',
+                    'status' => 'issued',
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ]);
+                $expectedReceivables[$projectId] = '250.00';
+            }
+
+            if ($index === 0) {
+                foreach ([['in_progress', 20], ['pending_review', 40], ['cancelled', 100]] as [$taskStatus, $completion]) {
+                    DB::table('project_tasks')->insert([
+                        'project_id' => $projectId,
+                        'assigned_employee_id' => $admin->employee->id,
+                        'assigned_by_user_id' => $admin->id,
+                        'title' => 'Synthetic dashboard completion fixture',
+                        'status' => $taskStatus,
+                        'completion_percent' => $completion,
+                        'created_at' => $now,
+                        'updated_at' => $now,
+                    ]);
+                }
+            }
+        }
+
+        $response = $this->getJson('/api/v1/admin-dashboard?from='.$from.'&to='.$to.'&per_page=100')->assertOk();
+        foreach ([
+            'data.overview.headcount.availability', 'data.overview.offices.availability',
+            'data.overview.notice_period.availability', 'data.overview.attendance.availability',
+            'data.overview.tcr.availability', 'data.overview.leave.availability',
+            'data.overview.performance.availability', 'data.overview.approvals.availability',
+            'data.projects.availability', 'data.finance.availability', 'data.filter_options.availability',
+        ] as $widgetPath) {
+            $this->assertSame('available', $response->json($widgetPath), 'Dashboard widget unavailable: '.$widgetPath);
+        }
+        $financeRows = $response->json('data.finance.data.table.data');
+        $this->assertIsArray($financeRows);
+        $firstProjectId = (int) array_key_first($expectedRevenue);
+        $projectRows = $response->json('data.projects.data.data');
+        $firstProject = collect($projectRows)->first(fn (array $row): bool => (int) $row['project_id'] === $firstProjectId);
+        $this->assertIsArray($firstProject);
+        $this->assertSame(30, $firstProject['completion_percent']);
+        $projectRowsById = collect($projectRows)->keyBy('project_id');
+        $secondProjectId = (int) array_keys($expectedRevenue)[1];
+        $this->assertSame(1, $projectRowsById->get($firstProjectId)['allocated_employee_count']);
+        $this->assertSame(1, $projectRowsById->get($secondProjectId)['allocated_employee_count']);
+        $this->assertSame(1, $response->json('data.projects.data.employees_allocated_unique'));
+        $bucketCounts = $response->json('data.projects.data.status_buckets');
+        $this->assertSame(
+            (int) $bucketCounts['active'] + (int) $bucketCounts['completed'] + (int) $bucketCounts['delayed']
+                + (int) $bucketCounts['on_hold'] + array_sum($bucketCounts['other']),
+            (int) $response->json('data.projects.data.total_projects'),
+        );
+
+        $earnedTotal = '0.00';
+        foreach ($expectedRevenue as $projectId => $expectedAmount) {
+            $dashboardRow = collect($financeRows)->first(fn (array $row): bool => (int) $row['project']['id'] === $projectId);
+            $this->assertIsArray($dashboardRow);
+            $sectionNine = $this->getJson('/api/v1/projects/'.$projectId.'/finance?from='.$from.'&to='.$to)
+                ->assertOk()->json('data');
+            $rawSql = (string) DB::table('project_revenue_records')->where('project_id', $projectId)
+                ->where('status', 'approved')->whereBetween('recognized_on', [$from, $to])
+                ->selectRaw('COALESCE(SUM(amount), 0) AS total')->value('total');
+
+            $this->assertSame($expectedAmount, $rawSql);
+            $this->assertSame($rawSql, $sectionNine['earned_revenue']);
+            $this->assertSame($rawSql, $dashboardRow['earned_revenue']);
+            $this->assertSame($sectionNine['total_project_cost'], $dashboardRow['total_project_cost']);
+            $this->assertSame($sectionNine['profit'], $dashboardRow['profit']);
+            if (isset($expectedReceivables[$projectId])) {
+                $this->assertSame($expectedReceivables[$projectId], $sectionNine['outstanding_receivables']);
+                $this->assertSame($expectedReceivables[$projectId], $dashboardRow['outstanding_receivables']);
+            }
+            $earnedTotal = \App\Services\Projects\FinancialDecimal::add($earnedTotal, $rawSql);
+        }
+
+        $this->assertSame($earnedTotal, $response->json('data.finance.data.totals.earned_revenue'));
+        $this->assertGreaterThanOrEqual(1, (int) $response->json('data.projects.data.status_buckets.delayed'));
+        $this->assertGreaterThanOrEqual(1, (int) $response->json('data.projects.data.status_buckets.completed'));
+        $this->assertGreaterThanOrEqual(1, (int) $response->json('data.projects.data.status_buckets.on_hold'));
+
+        $export = $this->get('/api/v1/admin-dashboard/export?from='.$from.'&to='.$to.'&per_page=100')->assertOk();
+        $csvRows = array_map('str_getcsv', preg_split('/\r\n|\n|\r/', trim($export->getContent())) ?: []);
+        $companyTotals = collect($csvRows)->first(fn (array $row): bool => ($row[0] ?? null) === 'Company totals');
+        $this->assertIsArray($companyTotals);
+        $this->assertSame('INR '.$earnedTotal, $companyTotals[1]);
+    }
+
     public function test_tcr_dashboard_uses_workspace_permission_and_effective_reporting_scope(): void
     {
         $designation = $this->designation();

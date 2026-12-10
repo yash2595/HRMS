@@ -109,6 +109,9 @@ class SystemAccessSessionService
         }
         $this->recordLocation($employee, $accessSessionId, 'login', $location, $now,
             $location === null ? 'not_provided' : 'verified');
+        $schedule = app(\App\Services\Attendance\AttendanceScheduleContextResolver::class)->forInstant($employee, $now);
+        DB::afterCommit(fn () => app(\App\Services\Attendance\AttendanceReconciliationService::class)->refreshFromSource(
+            $user, (int) $employee->getKey(), (string) $schedule['work_date']));
     }
 
     public function recordLogout(User $user, Request $request): ?string
@@ -199,6 +202,9 @@ class SystemAccessSessionService
                 }
             }
             $this->recordLocation($employee, $accessSessionId, 'logout', $location, $now, $status);
+            $schedule = app(\App\Services\Attendance\AttendanceScheduleContextResolver::class)->forInstant($employee, $now);
+            DB::afterCommit(fn () => app(\App\Services\Attendance\AttendanceReconciliationService::class)->refreshFromSource(
+                $user, (int) $employee->getKey(), (string) $schedule['work_date']));
 
             return $this->sessionReference((int) $employee->getKey(), $accessSessionId);
         }
