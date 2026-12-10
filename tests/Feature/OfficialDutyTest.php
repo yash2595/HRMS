@@ -146,7 +146,7 @@ class OfficialDutyTest extends TestCase
             ->orderBy('event_number')->pluck('event_type')->all());
     }
 
-    public function test_field_duty_approval_does_not_bypass_office_geofence_at_login(): void
+    public function test_approved_field_duty_bypasses_login_office_geofence_for_its_valid_interval(): void
     {
         [$user, $employee] = $this->employee('Employee');
         [$manager, $managerEmployee] = $this->employee('Manager');
@@ -187,12 +187,12 @@ class OfficialDutyTest extends TestCase
         self::assertGreaterThanOrEqual(4, $summary['official_duty']['recognized_total_minutes']);
         self::assertNull($summary['evidence']);
 
-        $this->postJson('/login', ['email' => $user->email, 'password' => 'DutyTestPassword!123'])->assertStatus(428);
-        $this->postJson('/login', ['email' => $user->email, 'password' => 'DutyTestPassword!123',
-            'location' => ['latitude' => 19.076, 'longitude' => 72.8777, 'accuracy_meters' => 20.0,
-                'captured_at' => CarbonImmutable::now('UTC')->toIso8601String()],
-        ])->assertUnprocessable()->assertJsonPath('code', 'location_invalid');
-        self::assertGuest('web');
+        $this->postJson('/login', ['email' => $user->email, 'password' => 'DutyTestPassword!123'])->assertOk();
+        self::assertSame('LOCATION_NOT_REQUIRED_EXEMPT', json_decode((string) DB::table('audit_logs')
+            ->where('action', 'auth.login_location_decision')->where('reason', 'LOCATION_NOT_REQUIRED_EXEMPT')
+            ->orderByDesc('id')->value('after_state'), true)['reason_code']);
+        self::assertSame('not_provided', DB::table('attendance_location_records')->where('employee_id', $employee->id)
+            ->where('event_type', 'login')->value('verification_status'));
         self::assertNull(session('auth.field_duty_id'));
 
         $this->selectWorkspaceForTest($manager, 'Manager');

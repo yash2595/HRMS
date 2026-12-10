@@ -29,6 +29,7 @@ class DesktopDeviceService
         private readonly WfhEligibilityResolver $wfhEligibility,
         private readonly OfflineAuthorizationLease $leaseSigner,
         private readonly DesktopSessionHandoffService $sessionHandoffs,
+        private readonly BusinessDayWindow $businessDayWindow,
     ) {}
 
     /** @param array{client_device_uuid: string, device_name: string, platform: string, app_version?: string|null} $data
@@ -271,7 +272,7 @@ class DesktopDeviceService
         $this->revoke($actor, $device, $accessTokenId);
     }
 
-    /** @param array{activity_state: string, client_time_utc: string, system_access_session_id: int} $data
+    /** @param array{activity_state: string, client_time_utc: string, system_access_session_id?: int|null} $data
      * @return array<string, mixed>
      */
     public function heartbeat(User $actor, DesktopDevice $device, array $data, ?int $accessTokenId): array
@@ -289,6 +290,8 @@ class DesktopDeviceService
             );
 
             $now = CarbonImmutable::now('UTC');
+            $businessTimezone = (string) config('app.business_timezone', 'Asia/Kolkata');
+            $businessDayBounds = $this->businessDayWindow->for($now, $businessTimezone);
             $systemAccessSessionId = (int) ($data['system_access_session_id'] ?? 0);
             if ($systemAccessSessionId < 1 || ! $this->sessionHandoffs->isBoundSessionActive(
                 (int) $locked->getKey(),
@@ -304,12 +307,15 @@ class DesktopDeviceService
                 ])->save();
 
                 return [
+                    ...$businessDayBounds,
                     'device_id' => (int) $locked->getKey(),
                     'server_now_utc' => $now->format('Y-m-d\\TH:i:s.u\\Z'),
                     'connection_state' => 'online',
                     'browser_session_active' => false,
+                    'pending_handoff_code' => $this->sessionHandoffs->pendingHandoffForDevice($locked),
                     'work_state' => 'unknown',
                     'activity_state' => 'unknown',
+                    'idle_threshold_seconds' => (int) config('desktop.idle_threshold_seconds', 300),
                     'authorized_for_collection' => false,
                     'attendance_session_id' => null,
                     'location_sample_required' => false,
@@ -383,12 +389,14 @@ class DesktopDeviceService
                         $locked->save();
 
                         return [
+                            ...$businessDayBounds,
                             'device_id' => (int) $locked->getKey(),
                             'server_now_utc' => $now->format('Y-m-d\\TH:i:s.u\\Z'),
                             'connection_state' => 'online',
                             'browser_session_active' => true,
                             'work_state' => 'unknown',
                             'activity_state' => 'unknown',
+                            'idle_threshold_seconds' => (int) config('desktop.idle_threshold_seconds', 300),
                             'authorized_for_collection' => false,
                             'attendance_session_id' => null,
                             'location_sample_required' => $locationSampleRequired,
@@ -429,12 +437,14 @@ class DesktopDeviceService
             $locked->save();
 
             return [
+                ...$businessDayBounds,
                 'device_id' => (int) $locked->getKey(),
                 'server_now_utc' => $now->format('Y-m-d\TH:i:s.u\Z'),
                 'connection_state' => 'online',
                 'browser_session_active' => true,
                 'work_state' => $context['work_state'],
                 'activity_state' => $activityState,
+                'idle_threshold_seconds' => (int) config('desktop.idle_threshold_seconds', 300),
                 'authorized_for_collection' => $lease !== null,
                 'attendance_session_id' => $context['session']?->getKey(),
                 'location_sample_required' => $locationSampleRequired,

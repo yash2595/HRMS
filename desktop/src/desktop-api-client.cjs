@@ -17,25 +17,26 @@ class DesktopApiClient {
   }
 
   me(accessToken) {
-    return this.request('/api/v1/desktop/me', { method: 'GET', accessToken });
+    return this.request('/api/v1/desktop/me', { method: 'GET', accessToken, timeoutMs: 75000 });
   }
 
   consumeEnrollment(pairingCode, clientDeviceUuid) {
     return this.request('/api/v1/desktop/enrollments/consume', {
       method: 'POST',
       body: { pairing_code: pairingCode, client_device_uuid: clientDeviceUuid },
+      timeoutMs: 75000,
     });
   }
 
   consumeSessionHandoff(accessToken, handoffCode) {
     return this.request('/api/v1/desktop/session-handoffs/consume', {
-      method: 'POST', accessToken, body: { handoff_code: handoffCode },
+      method: 'POST', accessToken, body: { handoff_code: handoffCode }, timeoutMs: 75000,
     });
   }
 
   heartbeat(accessToken, activityState, clientTimeUtc, systemAccessSessionId, { locationSharingEnabled = false, locationSample = null } = {}) {
     return this.request('/api/v1/desktop/heartbeat', {
-      method: 'POST', accessToken, body: {
+      method: 'POST', accessToken, timeoutMs: 75000, body: {
         activity_state: activityState,
         client_time_utc: clientTimeUtc,
         system_access_session_id: systemAccessSessionId,
@@ -50,7 +51,7 @@ class DesktopApiClient {
   }
 
   rotate(accessToken) {
-    return this.request('/api/v1/desktop/device/credentials/rotate', { method: 'POST', accessToken });
+    return this.request('/api/v1/desktop/device/credentials/rotate', { method: 'POST', accessToken, timeoutMs: 75000 });
   }
 
   revoke(accessToken) {
@@ -61,7 +62,7 @@ class DesktopApiClient {
     const response = await this.fetch(`${this.origin}${path}`, {
       method,
       redirect: 'error',
-      signal: AbortSignal.timeout(Math.max(1000, Math.min(15000, Number(timeoutMs) || 15000))),
+      signal: AbortSignal.timeout(Math.max(1000, Math.min(75000, Number(timeoutMs) || 15000))),
       headers: {
         Accept: 'application/json',
         'Cache-Control': 'no-store',

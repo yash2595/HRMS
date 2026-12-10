@@ -39,6 +39,35 @@ describe('central API client', () => {
     await expect(currentUser()).rejects.toBeInstanceOf(ApiError);
   });
 
+  it('shows the expired-session notice only when the current-user endpoint confirms it', async () => {
+    vi.stubGlobal('document', { cookie: '' });
+    const windowMock = { dispatchEvent: vi.fn() };
+    vi.stubGlobal('window', windowMock);
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: false, status: 401, json: async () => ({ message: 'Not permitted.' }) })
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ data: {} }) });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(api('/api/v1/restricted')).rejects.toBeInstanceOf(ApiError);
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    expect(fetchMock.mock.calls[1][0]).toBe('/api/v1/me');
+    expect(windowMock.dispatchEvent).not.toHaveBeenCalled();
+  });
+
+  it('reports session expiry after the current-user endpoint confirms a 401', async () => {
+    vi.stubGlobal('document', { cookie: '' });
+    const windowMock = { dispatchEvent: vi.fn() };
+    vi.stubGlobal('window', windowMock);
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: false, status: 401, json: async () => ({ message: 'Unauthorized.' }) })
+      .mockResolvedValueOnce({ ok: false, status: 401, json: async () => ({ message: 'Unauthenticated.' }) });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(api('/api/v1/private')).rejects.toBeInstanceOf(ApiError);
+    await vi.waitFor(() => expect(windowMock.dispatchEvent).toHaveBeenCalledOnce());
+    expect(windowMock.dispatchEvent.mock.calls[0][0]).toMatchObject({ type: 'eev:session-expired' });
+  });
+
   it('shows a useful fallback when the server error message is blank', async () => {
     vi.stubGlobal('document', { cookie: '' });
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
@@ -162,6 +191,18 @@ describe('central API client', () => {
       headers: expect.objectContaining({ 'X-XSRF-TOKEN': 'csrf-value' }),
     }));
     expect(fetchMock.mock.calls[0][1].body).not.toContain('access_token');
+  });
+
+  it('exposes the server retry time when pairing is rate limited', async () => {
+    vi.stubGlobal('document', { cookie: 'XSRF-TOKEN=csrf-value' });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: false,
+      status: 429,
+      headers: { get: (name: string) => name === 'Retry-After' ? '42' : null },
+      json: async () => ({ message: 'Too Many Attempts.' }),
+    }));
+    await expect(createDesktopEnrollment('2f01ed5d-83b0-4d97-9ecf-60afcc6be6da'))
+      .rejects.toMatchObject({ status: 429, retryAfterSeconds: 42 });
   });
 
   it('preserves structured error codes and recovery data on ApiError responses', async () => {

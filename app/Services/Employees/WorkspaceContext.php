@@ -9,13 +9,17 @@ use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Http\Request;
 use Illuminate\Session\Store;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Spatie\Permission\Contracts\Permission as PermissionContract;
 use Spatie\Permission\Models\Role;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 
 class WorkspaceContext
 {
+    private const WORKSPACE_ROLE_PRECEDENCE = ['Admin', 'HR', 'Manager', 'Team Leader', 'Employee'];
+
     /** @var array<string, list<string>> */
     private const WORKSPACE_ACCESS = [
         'Admin' => ['Admin'],
@@ -104,6 +108,11 @@ class WorkspaceContext
             'name' => (string) $role->name,
             'permissions' => $permissionNames[(int) $role->getKey()] ?? [],
         ])->values()->all();
+    }
+
+    public function forgetAssignedRolesCache(int $userId): void
+    {
+        Cache::forget('workspace.user_roles.v2.'.$userId);
     }
 
     /** @param list<array{id: int, name: string, permissions: list<string>}>|null $workspaces */
@@ -274,8 +283,11 @@ class WorkspaceContext
 
         $workspace = DB::transaction(function () use ($session, $user, $roleId): array {
             $lockedUser = User::query()->whereKey($user->getKey())->lockForUpdate()->firstOrFail();
-            $eligibleNames = $this->eligibleWorkspaceNames($lockedUser->roles()
-                ->where('roles.guard_name', 'web')->get());
+            $assignedRoles = $lockedUser->roles()->where('roles.guard_name', 'web')->get();
+            if ($assignedRoles->contains('name', 'Team Leader') && ! $this->teamLeaderWorkspaceAllowed($lockedUser, true)) {
+                $assignedRoles = $assignedRoles->reject(static fn (Role $role): bool => $role->name === 'Team Leader');
+            }
+            $eligibleNames = $this->eligibleWorkspaceNames($assignedRoles);
             $role = $lockedUser->roles()
                 ->whereKey($roleId)
                 ->whereIn('roles.name', $eligibleNames)
@@ -366,8 +378,8 @@ class WorkspaceContext
     private function eligibleWorkspaceNames(Collection $roles): array
     {
         $assignedNames = $roles->pluck('name')->all();
-        $priority = config('auth.workspace.initial_role_priority', []);
-        $primaryRole = collect($priority)->first(fn (string $name): bool => in_array($name, $assignedNames, true));
+        $primaryRole = collect(self::WORKSPACE_ROLE_PRECEDENCE)
+            ->first(fn (string $name): bool => in_array($name, $assignedNames, true));
 
         if (! is_string($primaryRole) || ! isset(self::WORKSPACE_ACCESS[$primaryRole])) {
             return [];
@@ -381,10 +393,65 @@ class WorkspaceContext
     {
         $roles = $this->assignedRoles($user);
         $eligibleNames = $this->eligibleWorkspaceNames($roles);
+        $teamLeaderAllowed = ! $roles->contains('name', 'Team Leader')
+            || $this->teamLeaderWorkspaceAllowed($user);
 
-        return $roles->filter(fn (Role $role): bool => in_array($role->name, $eligibleNames, true))
+        return $roles->filter(fn (Role $role): bool => in_array($role->name, $eligibleNames, true)
+                && ($role->name !== 'Team Leader' || $teamLeaderAllowed))
             ->sortBy(fn (Role $role): int => array_search($role->name, $eligibleNames, true))
             ->values();
+    }
+
+    private function teamLeaderWorkspaceAllowed(User $user, bool $lock = false): bool
+    {
+        if ($user->roles()->where('roles.name', 'Manager')->where('roles.guard_name', 'web')->exists()) {
+            return true;
+        }
+
+        if (! Schema::hasTable('team_lead_assignments')) {
+            return true;
+        }
+
+        if ($user->trashed() || $user->account_status !== 'active') {
+            return false;
+        }
+
+        $employeeId = $user->employee()->value('id');
+        if ($employeeId === null) {
+            return false;
+        }
+
+        if (DB::table('employees')->join('designations', 'designations.id', '=', 'employees.designation_id')
+            ->where('employees.id', $employeeId)
+            ->whereIn('designations.name', ['Team Lead', 'Team Leader'])
+            ->exists()) {
+            return true;
+        }
+
+        $history = DB::table('team_lead_assignments')->where('employee_id', $employeeId)->exists();
+        if (! $history) {
+            return true;
+        }
+
+        $now = now('UTC')->format('Y-m-d H:i:s.u');
+        $query = DB::table('team_lead_assignments as assignments')
+            ->join('employees', 'employees.id', '=', 'assignments.employee_id')
+            ->join('teams', 'teams.id', '=', 'assignments.team_id')
+            ->where('employees.user_id', $user->getKey())
+            ->where('employees.status', 'active')
+            ->whereNull('employees.archived_at')
+            ->whereNull('employees.employment_ended_at')
+            ->where('teams.status', 'active')
+            ->whereNull('teams.deleted_at')
+            ->whereIn('assignments.status', ['active', 'scheduled'])
+            ->where('assignments.effective_from', '<=', $now)
+            ->where(fn ($builder) => $builder->whereNull('assignments.effective_to')->orWhere('assignments.effective_to', '>', $now));
+
+        if ($lock) {
+            return $query->select('assignments.id')->orderBy('assignments.id')->lockForUpdate()->first() !== null;
+        }
+
+        return $query->exists();
     }
 
     /** @return Collection<int, Role> */
@@ -422,10 +489,14 @@ class WorkspaceContext
         if ($lock) {
             $query->lockForUpdate();
 
-            return $query->first() !== null;
+            $role = $query->first();
+
+            return $role !== null && ($role->name !== 'Team Leader' || $this->teamLeaderWorkspaceAllowed($user, true));
         }
 
-        return $query->exists();
+        $role = $query->first();
+
+        return $role !== null && ($role->name !== 'Team Leader' || $this->teamLeaderWorkspaceAllowed($user));
     }
 
     /** @param list<int> $roleIds

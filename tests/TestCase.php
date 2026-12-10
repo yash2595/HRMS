@@ -26,6 +26,28 @@ abstract class TestCase extends BaseTestCase
 
     private static function assertSafeTestDatabaseConfiguration(): void
     {
+        if (getenv('DB_CONNECTION') === 'mysql') {
+            $runtimeRoot = realpath('C:\\Users\\hp\\.codex\\worktrees\\hrms-mysql-test');
+            $caPath = getenv('MYSQL_ATTR_SSL_CA');
+            $password = getenv('DB_PASSWORD');
+            $mysqlOptIn = getenv('HRMS_MYSQL_TESTS') === '1'
+                && getenv('APP_ENV') === 'testing'
+                && getenv('DB_HOST') === '127.0.0.1'
+                && getenv('DB_PORT') === '33307'
+                && getenv('DB_DATABASE') === 'hrms_codex_test'
+                && getenv('DB_USERNAME') === 'hrms_test'
+                && $password !== false && $password !== ''
+                && (getenv('DB_URL') === false || getenv('DB_URL') === '')
+                && is_string($runtimeRoot) && is_string($caPath)
+                && realpath($caPath) === realpath($runtimeRoot.DIRECTORY_SEPARATOR.'data'.DIRECTORY_SEPARATOR.'ca.pem');
+
+            if ($mysqlOptIn) {
+                return;
+            }
+
+            throw new RuntimeException('MySQL tests require the explicitly opted-in isolated loopback test database.');
+        }
+
         if (
             getenv('APP_ENV') !== 'testing'
             || getenv('DB_CONNECTION') !== 'sqlite'

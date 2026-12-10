@@ -338,6 +338,14 @@ class WorkspaceDashboardTest extends TestCase
             'relationship_type' => 'primary', 'status' => 'active', 'effective_from' => $now->subDay(),
             'created_at' => $now, 'updated_at' => $now,
         ]);
+
+        $hr = $this->employee($designation, 'HR');
+        $this->authenticate($hr, 'HR');
+        $baselineResponse = $this->getJson('/api/v1/dashboard?from='.$today.'&to='.$today)->assertOk()
+            ->assertJsonPath('data.sections.tcr.availability', 'available');
+        $baselineReportCount = $baselineResponse->json('data.sections.tcr.data.report_count');
+        $baselineSubmittedCount = $baselineResponse->json('data.sections.tcr.data.status_counts.submitted', 0);
+
         foreach ([$report, $outsider] as $employee) {
             DB::table('daily_tcr_reports')->insert([
                 'employee_id' => $employee->employee->id, 'work_date' => $today, 'work_timezone' => 'Asia/Kolkata',
@@ -352,12 +360,34 @@ class WorkspaceDashboardTest extends TestCase
             ->assertJsonPath('data.sections.tcr.data.report_count', 1)
             ->assertJsonPath('data.sections.tcr.data.status_counts.submitted', 1);
 
-        $hr = $this->employee($designation, 'HR');
         $this->authenticate($hr, 'HR');
         $this->getJson('/api/v1/dashboard?from='.$today.'&to='.$today)->assertOk()
             ->assertJsonPath('data.sections.tcr.availability', 'available')
-            ->assertJsonPath('data.sections.tcr.data.report_count', 2)
-            ->assertJsonPath('data.sections.tcr.data.status_counts.submitted', 2);
+            ->assertJsonPath('data.sections.tcr.data.report_count', $baselineReportCount + 2)
+            ->assertJsonPath('data.sections.tcr.data.status_counts.submitted', $baselineSubmittedCount + 2);
+    }
+
+    public function test_employee_dashboard_resolves_reporting_manager_from_user_record(): void
+    {
+        $designation = $this->designation();
+        $manager = $this->employee($designation, 'Manager');
+        $report = $this->employee($designation, 'Employee');
+        $now = CarbonImmutable::now('UTC');
+        DB::table('reporting_relationships')->insert([
+            'employee_id' => $report->employee->id,
+            'reports_to_employee_id' => $manager->employee->id,
+            'relationship_type' => 'primary',
+            'status' => 'active',
+            'effective_from' => $now->subDay(),
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]);
+
+        $this->authenticate($report, 'Employee');
+        $this->getJson('/api/v1/dashboard')
+            ->assertOk()
+            ->assertJsonPath('data.sections.profile.data.reporting_manager.name', $manager->name)
+            ->assertJsonPath('data.sections.profile.data.reporting_manager.official_email', $manager->email);
     }
 
     public function test_salary_incentive_exit_and_import_dashboard_counts_follow_role_scope(): void

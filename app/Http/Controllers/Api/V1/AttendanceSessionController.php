@@ -12,6 +12,12 @@ class AttendanceSessionController extends Controller
 {
     public function start(Request $request, AttendanceService $attendance): JsonResponse
     {
+        $actor = $this->actor($request);
+        if ($request->exists('desktop_connected') || $request->exists('desktop_device_id')
+            || $request->exists('system_access_session_id') || $request->exists('status')) {
+            app(\App\Services\Desktop\DesktopSessionHandoffService::class)
+                ->assertWorkStartAllowed($actor, $request, 'attendance_check_in:spoofed_client_fields');
+        }
         $data = $request->validate([
             'work_mode' => ['required', 'in:office,remote,field'],
             'activity_mode' => ['sometimes', 'in:SYSTEM_WORK,NON_SYSTEM_WORK'],
@@ -24,11 +30,17 @@ class AttendanceSessionController extends Controller
             'location.accuracy_meters' => ['required_with:location', 'numeric', 'gt:0'],
             'location.captured_at' => ['required_with:location', 'string', 'max:40'],
             'desktop_connected' => ['prohibited'],
+            'desktop_device_id' => ['prohibited'],
+            'system_access_session_id' => ['prohibited'],
             'status' => ['prohibited'],
             'employee_id' => ['prohibited'],
+            'check_in_at_utc' => ['prohibited'],
+            'check_in_source' => ['prohibited'],
+            'check_out_at_utc' => ['prohibited'],
+            'check_out_source' => ['prohibited'],
         ]);
         $data['activity_mode'] = $data['activity_mode'] ?? 'SYSTEM_WORK';
-        $session = $attendance->start($this->actor($request), $request, $data);
+        $session = $attendance->start($actor, $request, $data);
 
         return response()->json(['data' => $this->sessionPayload($session)], 201);
     }
@@ -51,7 +63,7 @@ class AttendanceSessionController extends Controller
     public function startBreak(Request $request, string $session, AttendanceService $attendance): JsonResponse
     {
         $data = $request->validate(['break_type' => ['sometimes', 'in:scheduled,unscheduled']]);
-        $break = $attendance->startBreak($this->actor($request), (int) $session, $data);
+        $break = $attendance->startBreak($this->actor($request), (int) $session, $data, $request);
 
         return response()->json(['data' => $this->breakPayload($break)], 201);
     }

@@ -3,12 +3,15 @@
 use App\Http\Controllers\Api\V1\AdmsController;
 use App\Http\Controllers\Api\V1\MfaController;
 use App\Http\Controllers\Api\V1\PasswordRecoveryController;
+use App\Http\Controllers\Auth\LoginRequirementsController;
 use App\Http\Controllers\Auth\AuthenticatedSessionController as SecureAuthenticatedSessionController;
 use Illuminate\Support\Facades\Route;
 use Laravel\Fortify\Http\Controllers\AuthenticatedSessionController;
 
 Route::post('/login', [AuthenticatedSessionController::class, 'store'])
     ->middleware(['guest:web', 'throttle:login'])->name('login.store');
+Route::post('/auth/login-requirements', LoginRequirementsController::class)
+    ->middleware('throttle:login-requirements')->name('login.requirements');
 Route::post('/logout', [SecureAuthenticatedSessionController::class, 'destroy'])
     ->middleware('auth:web')->name('logout');
 Route::post('/two-factor-challenge', [MfaController::class, 'challenge'])

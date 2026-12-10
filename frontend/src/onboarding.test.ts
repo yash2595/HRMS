@@ -4,7 +4,7 @@ import {
   calculateEmploymentDuration, certificateTypeOptionsForQualification, educationDraftFromOption, emptyEmployerDraft, formatFriendlyDocumentLabel,
   isSchoolMarksheetOnlyQualification, matchEducationOptionKey, onboardingAddressAndContactsComplete,
   onboardingDashboardAllowed, onboardingEducationComplete,
-  onboardingEmploymentComplete, onboardingMandatoryIdentityDocsStatus, onboardingPersonalComplete, onboardingPoliciesComplete, onboardingSectionBlocker,
+  onboardingDocumentsComplete, onboardingEmploymentComplete, onboardingMandatoryIdentityDocsStatus, onboardingPersonalComplete, onboardingPoliciesComplete, onboardingSectionBlocker,
   onboardingSectionUnlocked, onboardingVideoComplete, parseYoutubePlaybackMessage, policyContentPath, unwrapPage, unwrapPolicies, youtubePlayerUrl,
   type CandidateSnapshot, type Orientation, type PolicyItem,
 } from './onboarding';
@@ -23,7 +23,13 @@ function completeCandidateSnapshot(): CandidateSnapshot {
     classification: { employment_category: 'fresher' },
     employment: { records: [], experience: { is_complete: true, confirmation: { status: 'not_required' } } },
     education: { data: [{ qualification: 'Bachelor', course: 'Arts', institution: 'College', board_or_university: 'University', passing_year: 2022, qualification_status: 'completed', score_type: 'percentage', score_value: 80, score_max: 100, certificate_document_id: 2, marksheet_document_id: 3 }] },
-    documents: { data: [photo, certificate, marksheet] },
+    documents: { data: [
+      photo, certificate, marksheet,
+      { id: 4, document_type: 'masked_aadhaar', verification_status: 'pending' },
+      { id: 5, document_type: 'pan_card', verification_status: 'pending' },
+      { id: 6, document_type: 'domicile_certificate', verification_status: 'pending' },
+      { id: 7, document_type: 'driving_licence', verification_status: 'pending' },
+    ] },
     policies: [{ id: 1, policy_type: 'handbook', version: 'v1', sha256: 'a'.repeat(64), media_type: 'pdf', mandatory: true, accepted: true, read_completed: true, content_url: '/api/v1/onboarding/policies/1/content' }],
     orientation: { configured: true, content_version: 'v1', duration_seconds: 30, max_playback_rate: 1, position_seconds: 30, verified_position_seconds: 30, completed_at_utc: '2026-12-07T10:00:00Z', content_url: '/api/v1/onboarding/orientation/content' },
     emergencyContacts: { data: [{ contact_name: 'Contact', relationship: 'Parent', phone_number: '9876543210' }] },
@@ -151,6 +157,10 @@ describe('candidate onboarding contracts', () => {
     snapshot.orientation = finishedVideo;
     expect(onboardingSectionUnlocked(3, true, snapshot)).toBe(true);
     expect(onboardingSectionUnlocked(8, true, snapshot)).toBe(true);
+    expect(onboardingSectionUnlocked(8, true, {
+      ...snapshot,
+      documents: { data: snapshot.documents.data.filter((document) => document.document_type !== 'domicile_certificate') },
+    })).toBe(true);
     expect(onboardingSectionUnlocked(4, true, { ...snapshot, personal: { ...snapshot.personal, father_name: '' } })).toBe(false);
     expect(onboardingSectionUnlocked(5, true, { ...snapshot, emergencyContacts: { data: [] } })).toBe(false);
     expect(onboardingSectionUnlocked(6, true, { ...snapshot, education: { data: [] } })).toBe(false);
@@ -360,5 +370,16 @@ describe('candidate onboarding contracts', () => {
     ]);
     expect(withRejectedDomicile.allUploaded).toBe(false);
     expect(withRejectedDomicile.missing).toEqual(['Domicile Certificate']);
+    expect(onboardingDocumentsComplete([
+      { id: 10, document_type: 'masked_aadhaar', verification_status: 'pending' },
+      { id: 11, document_type: 'pan_card', verification_status: 'verified' },
+      { id: 12, document_type: 'domicile_certificate', verification_status: 'pending' },
+      { id: 13, document_type: 'driving_licence', verification_status: 'pending' },
+    ])).toBe(true);
+    expect(onboardingDocumentsComplete([
+      { id: 10, document_type: 'masked_aadhaar', verification_status: 'pending' },
+      { id: 11, document_type: 'pan_card', verification_status: 'verified' },
+      { id: 13, document_type: 'driving_licence', verification_status: 'pending' },
+    ])).toBe(false);
   });
 });

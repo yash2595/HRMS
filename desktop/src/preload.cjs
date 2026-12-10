@@ -2,6 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('workModeDesktop', Object.freeze({
   getStatus: () => ipcRenderer.invoke('desktop:get-status'),
+  openPortal: () => ipcRenderer.invoke('desktop:open-portal'),
   checkForUpdates: () => ipcRenderer.invoke('desktop:update-check'),
   downloadUpdate: () => ipcRenderer.invoke('desktop:update-download'),
   installUpdate: () => ipcRenderer.invoke('desktop:update-install'),

@@ -105,6 +105,10 @@ class EmployeeProvisioningService
                     'employment_type' => $data['employment_type'],
                 ]);
 
+                if ($roleName === 'Employee' && in_array($employee->designation()->value('name'), ['Team Lead', 'Team Leader'], true)) {
+                    $user->assignRole('Team Leader');
+                }
+
                 $employee->personalDetails()->create([
                     'mobile_number' => $data['mobile_number'],
                 ]);

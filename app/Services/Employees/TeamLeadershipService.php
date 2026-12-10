@@ -14,6 +14,7 @@ use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use LogicException;
+use Spatie\Permission\Models\Role;
 
 class TeamLeadershipService
 {
@@ -98,8 +99,10 @@ class TeamLeadershipService
             }
 
             $before = null;
+            $affectedEmployeeIds = [];
             if ($predecessors->isNotEmpty()) {
                 $previous = $predecessors->first();
+                $affectedEmployeeIds[] = (int) $previous->employee_id;
                 $before = $this->state($previous);
                 $previous->effective_to = $from;
                 $previous->termination_recorded_at = $now;
@@ -123,6 +126,11 @@ class TeamLeadershipService
                 $assignment->assigned_by_user_id = $actor->getKey();
                 $assignment->status = $from->greaterThan($now) ? 'scheduled' : 'active';
                 $assignment->save();
+
+                $affectedEmployeeIds[] = $employeeId;
+                foreach (array_unique($affectedEmployeeIds) as $affectedEmployeeId) {
+                    $this->syncTeamLeaderWorkspaceRole($affectedEmployeeId);
+                }
 
                 app(OrganizationAudit::class)->record(
                     $actor,
@@ -201,6 +209,7 @@ class TeamLeadershipService
                 }
             }
             $assignment->save();
+            $this->syncTeamLeaderWorkspaceRole((int) $assignment->employee_id);
 
             app(OrganizationAudit::class)->record(
                 $actor,
@@ -284,6 +293,8 @@ class TeamLeadershipService
                 );
             }
         }
+
+        $this->syncTeamLeaderWorkspaceRole($employeeId);
     }
 
     private function normalizeExpiredAssignments(int $teamId, CarbonImmutable $now): void
@@ -302,6 +313,58 @@ class TeamLeadershipService
             $assignment->termination_reason ??= 'completed';
             $assignment->save();
         }
+
+        foreach ($expired->pluck('employee_id')->unique() as $employeeId) {
+            $this->syncTeamLeaderWorkspaceRole((int) $employeeId);
+        }
+    }
+
+    private function syncTeamLeaderWorkspaceRole(int $employeeId): void
+    {
+        $employee = Employee::query()->whereKey($employeeId)->lockForUpdate()->first();
+        if ($employee === null) {
+            return;
+        }
+
+        $user = User::withTrashed()->whereKey($employee->user_id)->lockForUpdate()->first();
+        if ($user === null) {
+            return;
+        }
+
+        $role = Role::query()->where('name', 'Team Leader')->where('guard_name', 'web')->first();
+        if ($role === null) {
+            throw new LogicException('The Team Leader role must be seeded before managing team leadership assignments.');
+        }
+
+        $now = CarbonImmutable::now('UTC')->format('Y-m-d H:i:s.u');
+        $hasEligibleAssignment = $employee->status === 'active'
+            && $employee->archived_at === null
+            && $employee->employment_ended_at === null
+            && $user->account_status === 'active'
+            && ! $user->trashed()
+            && DB::table('team_lead_assignments as assignments')
+                ->join('teams', 'teams.id', '=', 'assignments.team_id')
+                ->where('assignments.employee_id', $employeeId)
+                ->whereIn('assignments.status', ['active', 'scheduled'])
+                ->where(fn ($query) => $query->whereNull('assignments.effective_to')->orWhere('assignments.effective_to', '>', $now))
+                ->where('teams.status', 'active')
+                ->whereNull('teams.deleted_at')
+                ->exists();
+
+        if ($hasEligibleAssignment) {
+            $user->assignRole($role);
+        } else {
+            $hasLeadershipHistory = DB::table('team_lead_assignments')->where('employee_id', $employeeId)->exists();
+            $hasLeaderDesignation = DB::table('designations')
+                ->where('id', $employee->designation_id)
+                ->whereIn('name', ['Team Lead', 'Team Leader'])
+                ->exists();
+            if ($hasLeadershipHistory && ! $hasLeaderDesignation && ! $user->hasRole('Manager', 'web')) {
+                $user->removeRole($role);
+            }
+        }
+
+        app(WorkspaceContext::class)->forgetAssignedRolesCache((int) $user->getKey());
     }
 
     private function assertMembershipCovers(

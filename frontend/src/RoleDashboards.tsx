@@ -85,6 +85,31 @@ function CardTitle({ icon, title }: { icon: PortalIconName; title: string }) {
   );
 }
 
+function DashboardMetricsNotice({
+  active,
+  role,
+  error,
+  onRetry,
+}: {
+  active: boolean;
+  role: Role;
+  error: unknown;
+  onRetry: () => void;
+}) {
+  if (!active) return null;
+
+  const message = error instanceof ApiError && error.status === 403
+    ? `Your account is not authorized for the ${role} workspace.`
+    : `${role} dashboard metrics are temporarily unavailable. Summary values may be incomplete until they load successfully.`;
+
+  return (
+    <div role="alert" className="c status error" style={{ marginBottom: 16 }}>
+      <p style={{ margin: '0 0 10px' }}>{message}</p>
+      <button type="button" className="gh" onClick={onRetry}>Retry metrics</button>
+    </div>
+  );
+}
+
 function useSectionHelpers(sectionMap: Record<string, unknown>) {
   const rawReady = (key: string): unknown => {
     const sec = sectionMap[key];
@@ -152,18 +177,9 @@ function WorkspaceRoleDashboard({ role, name, unread = 0 }: { role: Role; name: 
   if (dashboardQuery.isPending) {
     return <p role="status" className="status">Loading {role} workspace dashboard…</p>;
   }
-  if (dashboardQuery.isError) {
-    return (
-      <div role="alert" className="c status error">
-        <p style={{ margin: '0 0 10px' }}>
-          {dashboardQuery.error instanceof ApiError && dashboardQuery.error.status === 403
-            ? `Your account is not authorized for the ${role} workspace.`
-            : `${role} dashboard metrics are unavailable right now.`}
-        </p>
-        <button type="button" className="gh" onClick={() => void dashboardQuery.refetch()}>Retry</button>
-      </div>
-    );
-  }
+  const overview = asObj(sectionMap.workspace_overview);
+  const dashboardMetricsUnavailable = dashboardQuery.isError || overview.availability === 'unavailable';
+  const retryDashboardMetrics = () => { void dashboardQuery.refetch(); };
 
   const notificationsList = asArr(notificationsQuery.data?.data);
 
@@ -305,6 +321,7 @@ function WorkspaceRoleDashboard({ role, name, unread = 0 }: { role: Role; name: 
 
     return (
       <div className="admin-dash">
+        <DashboardMetricsNotice active={dashboardMetricsUnavailable} role={role} error={dashboardQuery.error} onRetry={retryDashboardMetrics} />
         <div className="gr">
           <div>
             <span className="lv"><i /> Admin Workspace</span>
@@ -485,6 +502,7 @@ function WorkspaceRoleDashboard({ role, name, unread = 0 }: { role: Role; name: 
 
     return (
       <div>
+        <DashboardMetricsNotice active={dashboardMetricsUnavailable} role={role} error={dashboardQuery.error} onRetry={retryDashboardMetrics} />
         <div className="gr">
           <div>
             <span className="lv">♛ Human Resources</span>
@@ -698,6 +716,7 @@ function WorkspaceRoleDashboard({ role, name, unread = 0 }: { role: Role; name: 
 
     return (
       <div>
+        <DashboardMetricsNotice active={dashboardMetricsUnavailable} role={role} error={dashboardQuery.error} onRetry={retryDashboardMetrics} />
         <div className="gr">
           <div>
             <h1>{greeting}, <span style={{ color: 'var(--a)' }}>{name}</span></h1>
@@ -917,6 +936,7 @@ function WorkspaceRoleDashboard({ role, name, unread = 0 }: { role: Role; name: 
 
   return (
     <div>
+      <DashboardMetricsNotice active={dashboardMetricsUnavailable} role={role} error={dashboardQuery.error} onRetry={retryDashboardMetrics} />
       <div className="gr">
         <div>
           <h1>{greeting}, <span style={{ color: 'var(--a)' }}>{name}</span></h1>

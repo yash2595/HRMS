@@ -4,6 +4,7 @@ namespace App\Services\Shifts;
 
 use App\Models\Employee;
 use App\Models\EmployeeShiftAssignment;
+use App\Models\Shift;
 use Carbon\CarbonImmutable;
 use DateTimeZone;
 use Illuminate\Support\Facades\DB;
@@ -29,7 +30,7 @@ class WorkScheduleResolver
         $employee = $employee->fresh(['designation']) ?? Employee::query()->with('designation')->findOrFail($employee->getKey());
 
         $assignments = EmployeeShiftAssignment::query()
-            ->with(['schedule.days.shift'])
+            ->with(['schedule.days.shift', 'schedule.days.additionalShifts'])
             ->where('employee_id', $employee->getKey())
             ->where('status', '!=', 'cancelled')
             ->where('effective_from', '<=', $workDate)
@@ -77,22 +78,28 @@ class WorkScheduleResolver
             throw new RuntimeException('A published weekly schedule is missing a weekday entry.');
         }
 
-        $shift = $day->shift;
-        if ($day->is_weekly_off !== ($shift === null)) {
+        $shifts = collect([$day->shift, ...$day->additionalShifts])->filter()->values();
+        if ($day->is_weekly_off !== $shifts->isEmpty()) {
             throw new RuntimeException('A weekly schedule day has inconsistent shift and weekly-off data.');
         }
 
-        $localStart = $shift === null
-            ? $localDate
-            : $this->localDateTime($localDate->toDateString(), $shift->start_time, $timezone);
-        if ($shift !== null) {
+        $shiftIntervals = $shifts->map(function (Shift $shift) use ($localDate, $timezone): array {
             $overnight = substr($shift->end_time, 0, 5) <= substr($shift->start_time, 0, 5);
+            $localStart = $this->localDateTime($localDate->toDateString(), $shift->start_time, $timezone);
             $endDate = $overnight ? $localDate->addDay()->toDateString() : $localDate->toDateString();
             $localEnd = $this->localDateTime($endDate, $shift->end_time, $timezone);
-        } else {
-            $overnight = false;
-            $localEnd = null;
-        }
+
+            return [
+                'shift' => $this->serializeShift($shift),
+                'overnight' => $overnight,
+                'start_at_utc' => $localStart->utc()->toIso8601String(),
+                'end_at_utc' => $localEnd->utc()->toIso8601String(),
+            ];
+        })->all();
+        $primaryInterval = $shiftIntervals[0] ?? null;
+        $localStart = $primaryInterval === null
+            ? $localDate
+            : CarbonImmutable::parse($primaryInterval['start_at_utc'])->setTimezone($timezone);
 
         if ($isCurrentOrFutureDate && $schedule->team_id !== null
             && ! $this->employeeBelongsToTeamAt($employee->getKey(), $schedule->team_id, $localStart->utc())) {
@@ -117,21 +124,28 @@ class WorkScheduleResolver
                 'effective_to' => $assignment->effective_to?->toDateString(),
             ],
             'is_weekly_off' => (bool) $day->is_weekly_off,
-            'overnight' => $overnight,
-            'shift' => $shift === null ? null : [
-                'id' => (int) $shift->getKey(),
-                'code' => $shift->code,
-                'version' => (int) $shift->version,
-                'name' => $shift->name,
-                'start_time' => substr($shift->start_time, 0, 5),
-                'end_time' => substr($shift->end_time, 0, 5),
-                'break_duration_minutes' => (int) $shift->break_duration_minutes,
-                'arrival_grace_minutes' => (int) $shift->arrival_grace_minutes,
-                'departure_grace_minutes' => (int) $shift->departure_grace_minutes,
-                'expected_working_minutes' => $shift->expectedWorkingMinutes(),
-            ],
+            'overnight' => (bool) ($primaryInterval['overnight'] ?? false),
+            'shift' => $primaryInterval['shift'] ?? null,
+            'shift_intervals' => $shiftIntervals,
             'start_at_utc' => $localStart->utc()->toIso8601String(),
-            'end_at_utc' => $localEnd?->utc()->toIso8601String(),
+            'end_at_utc' => $primaryInterval['end_at_utc'] ?? null,
+        ];
+    }
+
+    /** @return array<string, int|string> */
+    private function serializeShift(Shift $shift): array
+    {
+        return [
+            'id' => (int) $shift->getKey(),
+            'code' => $shift->code,
+            'version' => (int) $shift->version,
+            'name' => $shift->name,
+            'start_time' => substr($shift->start_time, 0, 5),
+            'end_time' => substr($shift->end_time, 0, 5),
+            'break_duration_minutes' => (int) $shift->break_duration_minutes,
+            'arrival_grace_minutes' => (int) $shift->arrival_grace_minutes,
+            'departure_grace_minutes' => (int) $shift->departure_grace_minutes,
+            'expected_working_minutes' => $shift->expectedWorkingMinutes(),
         ];
     }
 

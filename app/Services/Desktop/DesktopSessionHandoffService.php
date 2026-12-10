@@ -14,6 +14,7 @@ use Carbon\CarbonImmutable;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
@@ -68,7 +69,7 @@ class DesktopSessionHandoffService
         return max(30, (int) config('desktop.system_work_required_heartbeat_max_age_seconds', 90));
     }
 
-    /** @return array{connected: bool, state: string, code: ?string, message: string, last_heartbeat_at_utc: ?string, max_age_seconds: int} */
+    /** @return array{connected: bool, state: string, code: ?string, message: string, last_heartbeat_at_utc: ?string, max_age_seconds: int, device_id?: ?int} */
     public function desktopReadinessStatus(User $actor, Request $request): array
     {
         $maxAge = $this->heartbeatMaxAgeSeconds();
@@ -79,7 +80,7 @@ class DesktopSessionHandoffService
             return [
                 'connected' => false,
                 'state' => 'not_registered',
-                'code' => 'DESKTOP_NOT_CONNECTED',
+                'code' => 'DESKTOP_NOT_PAIRED',
                 'message' => 'Active employee profile is required before connecting EEV Workforce Desktop.',
                 'last_heartbeat_at_utc' => null,
                 'max_age_seconds' => $maxAge,
@@ -96,13 +97,20 @@ class DesktopSessionHandoffService
             ->get(['id', 'employee_id', 'last_heartbeat_at_utc']);
 
         if ($devices->isEmpty()) {
+            $previousDevice = DesktopDevice::query()->where('employee_id', $employee->getKey())
+                ->orderByDesc('id')->first(['id']);
+            $wasPreviouslyPaired = $previousDevice !== null;
+
             return [
                 'connected' => false,
-                'state' => 'not_registered',
-                'code' => 'DESKTOP_NOT_CONNECTED',
-                'message' => 'EEV Workforce Desktop is required to clock in. Install and pair the desktop companion, then open it and connect this browser session.',
+                'state' => $wasPreviouslyPaired ? 'not_connected' : 'not_registered',
+                'code' => $wasPreviouslyPaired ? 'DESKTOP_NOT_CONNECTED' : 'DESKTOP_NOT_PAIRED',
+                'message' => $wasPreviouslyPaired
+                    ? 'The paired desktop companion is inactive or revoked. Re-pair it and connect this browser session before clocking in.'
+                    : 'EEV Workforce Desktop is required to clock in. Install and pair the desktop companion, then open it and connect this browser session.',
                 'last_heartbeat_at_utc' => null,
                 'max_age_seconds' => $maxAge,
+                'device_id' => $previousDevice === null ? null : (int) $previousDevice->getKey(),
             ];
         }
 
@@ -120,6 +128,7 @@ class DesktopSessionHandoffService
                 'message' => 'EEV Workforce Desktop is required to clock in. Open the desktop companion and wait for a fresh heartbeat.',
                 'last_heartbeat_at_utc' => $latestHeartbeatIso,
                 'max_age_seconds' => $maxAge,
+                'device_id' => (int) $devices->first()->getKey(),
             ];
         }
 
@@ -132,11 +141,12 @@ class DesktopSessionHandoffService
         if (! $bound) {
             return [
                 'connected' => false,
-                'state' => 'expired_link',
-                'code' => 'DESKTOP_SESSION_EXPIRED',
+                'state' => 'not_connected',
+                'code' => 'DESKTOP_NOT_CONNECTED',
                 'message' => 'EEV Workforce Desktop is required to clock in. Reconnect the desktop companion to this browser session, then retry.',
                 'last_heartbeat_at_utc' => $latestHeartbeatIso,
                 'max_age_seconds' => $maxAge,
+                'device_id' => (int) $freshDevices->first()->getKey(),
             ];
         }
 
@@ -147,6 +157,7 @@ class DesktopSessionHandoffService
             'message' => 'EEV Workforce Desktop is connected with a recent heartbeat.',
             'last_heartbeat_at_utc' => $latestHeartbeatIso,
             'max_age_seconds' => $maxAge,
+            'device_id' => (int) $freshDevices->first()->getKey(),
         ];
     }
 
@@ -161,6 +172,155 @@ class DesktopSessionHandoffService
         return $this->assertDesktopReady($actor, $request, $context, 'attendance.desktop_required.blocked');
     }
 
+    /** @return array{device_id: ?int, exemption_id: ?int} */
+    public function assertWorkStartAllowed(User $actor, Request $request, string $context): array
+    {
+        $employee = Employee::query()->where('user_id', $actor->getKey())
+            ->where('status', 'active')->whereNull('archived_at')->whereNull('employment_ended_at')->first(['id']);
+        abort_unless($employee !== null, 403, 'An active employee profile is required to start work.');
+
+        $claimedDeviceId = $request->input('desktop_device_id');
+        if (is_numeric($claimedDeviceId)) {
+            $claimedDevice = DesktopDevice::query()->whereKey((int) $claimedDeviceId)->first(['id', 'employee_id']);
+            if ($claimedDevice !== null && (int) $claimedDevice->employee_id !== (int) $employee->getKey()) {
+                if (Schema::hasTable('audit_logs')) {
+                    $this->audit->record($actor, 'attendance.desktop_required.blocked', 'attendance_session', null, null, [
+                        'context' => $context,
+                        'error_code' => 'DESKTOP_USER_MISMATCH',
+                        'desktop_device_id' => (int) $claimedDevice->getKey(),
+                    ], $request->ip());
+                }
+                throw new HttpResponseException(response()->json([
+                    'message' => 'The claimed desktop is paired to a different employee.',
+                    'error_code' => 'DESKTOP_USER_MISMATCH',
+                    'desktop_state' => 'user_mismatch',
+                ], 409));
+            }
+        }
+
+        $now = CarbonImmutable::now('UTC');
+        $exemption = $this->activeDesktopClockInExemption((int) $employee->getKey(), $now);
+
+        if ($exemption !== null) {
+            if (Schema::hasTable('desktop_clock_in_exemption_audit')) {
+                DB::table('desktop_clock_in_exemption_audit')->insert([
+                    'exemption_id' => $exemption->id,
+                    'actor_user_id' => $actor->getKey(),
+                    'actor_role' => (string) ($actor->getRoleNames()->first() ?? ''),
+                    'action' => 'used',
+                    'old_value' => null,
+                    'new_value' => json_encode(['context' => $context], JSON_THROW_ON_ERROR),
+                    'reason' => 'approved HR desktop pairing exemption',
+                    'ip_address' => $request->ip(),
+                    'occurred_at_utc' => $now,
+                ]);
+            }
+
+            return ['device_id' => null, 'exemption_id' => (int) $exemption->id];
+        }
+
+        $device = $request->attributes->get('desktop.device');
+        $ready = $device instanceof DesktopDevice
+            ? $this->assertDesktopDeviceReadyForAttendance($actor, $device, $request, $context)
+            : $this->assertDesktopReadyForAttendance($actor, $request, $context);
+
+        return ['device_id' => (int) $ready['device_id'], 'exemption_id' => null];
+    }
+
+    public function activeDesktopClockInExemption(int $employeeId, ?CarbonImmutable $at = null): ?object
+    {
+        if (! Schema::hasTable('desktop_clock_in_exemptions')) {
+            return null;
+        }
+        $instant = ($at ?? CarbonImmutable::now('UTC'))->utc();
+
+        return DB::table('desktop_clock_in_exemptions')->where('employee_id', $employeeId)
+            ->where('status', 'approved')->whereNull('revoked_at_utc')
+            ->whereNotNull('approved_by_user_id')
+            ->where('valid_from_utc', '<=', $instant->format('Y-m-d H:i:s.u'))
+            ->where('valid_to_utc', '>', $instant->format('Y-m-d H:i:s.u'))
+            ->orderByDesc('id')->first();
+    }
+
+    /** @return array{device_id: ?int, heartbeat_at_utc: ?string} */
+    public function freshPairedDeviceForEmployee(int $employeeId, ?CarbonImmutable $at = null): ?array
+    {
+        if (! Schema::hasTable('desktop_devices')) {
+            return null;
+        }
+        $instant = ($at ?? CarbonImmutable::now('UTC'))->utc();
+        $device = DesktopDevice::query()->where('employee_id', $employeeId)->where('status', 'active')
+            ->whereNotNull('access_token_id')->whereNotNull('credential_expires_at_utc')
+            ->where('credential_expires_at_utc', '>', $instant->format('Y-m-d H:i:s.u'))
+            ->whereNotNull('last_heartbeat_at_utc')
+            ->where('last_heartbeat_at_utc', '>=', $instant->subSeconds($this->heartbeatMaxAgeSeconds())->format('Y-m-d H:i:s.u'))
+            ->where('last_heartbeat_at_utc', '<=', $instant->format('Y-m-d H:i:s.u'))
+            ->orderByDesc('last_heartbeat_at_utc')->first(['id', 'last_heartbeat_at_utc']);
+
+        return $device === null ? null : [
+            'device_id' => (int) $device->getKey(),
+            'heartbeat_at_utc' => $device->last_heartbeat_at_utc?->utc()->toIso8601String(),
+        ];
+    }
+
+    public function pairingRequiredForClockIn(User $actor): bool
+    {
+        return true;
+    }
+
+    /** @return array{connected: bool, state: string, code: ?string, message: string, last_heartbeat_at_utc: ?string, max_age_seconds: int, device_id: int} */
+    public function assertDesktopDeviceReadyForAttendance(User $actor, DesktopDevice $device, Request $request, string $context): array
+    {
+        $now = CarbonImmutable::now('UTC');
+        $employee = Employee::query()->where('user_id', $actor->getKey())
+            ->where('status', 'active')->whereNull('archived_at')->whereNull('employment_ended_at')->first(['id']);
+        $code = null;
+        $state = 'connected';
+        $message = 'EEV Workforce Desktop is connected with a recent heartbeat.';
+        if ($employee === null || (int) $device->employee_id !== (int) $employee->getKey()) {
+            $code = 'DESKTOP_USER_MISMATCH';
+            $state = 'user_mismatch';
+            $message = 'This desktop companion is not paired to the signed-in employee.';
+        } elseif ($device->status !== 'active' || $device->credential_expires_at_utc === null
+            || $device->credential_expires_at_utc->lessThanOrEqualTo($now)) {
+            $code = 'DESKTOP_NOT_CONNECTED';
+            $state = 'not_connected';
+            $message = 'The paired desktop companion is no longer active. Reconnect it before starting work.';
+        } elseif ($device->last_heartbeat_at_utc === null
+            || $device->last_heartbeat_at_utc->lessThan($now->subSeconds($this->heartbeatMaxAgeSeconds()))) {
+            $code = 'DESKTOP_HEARTBEAT_STALE';
+            $state = 'stale';
+            $message = 'The desktop companion heartbeat is stale. Open EEV Workforce Desktop and retry.';
+        }
+
+        if ($code !== null) {
+            if (Schema::hasTable('audit_logs')) {
+                $this->audit->record($actor, 'attendance.desktop_required.blocked', 'attendance_session', null, null, [
+                    'context' => $context,
+                    'error_code' => $code,
+                    'desktop_state' => $state,
+                    'desktop_device_id' => (int) $device->getKey(),
+                ], $request->ip());
+            }
+
+            throw new HttpResponseException(response()->json([
+                'message' => $message,
+                'error_code' => $code,
+                'desktop_state' => $state,
+            ], 409));
+        }
+
+        return [
+            'connected' => true,
+            'state' => 'connected',
+            'code' => null,
+            'message' => $message,
+            'last_heartbeat_at_utc' => $device->last_heartbeat_at_utc?->utc()->toIso8601String(),
+            'max_age_seconds' => $this->heartbeatMaxAgeSeconds(),
+            'device_id' => (int) $device->getKey(),
+        ];
+    }
+
     /** @return array{connected: bool, state: string, code: ?string, message: string, last_heartbeat_at_utc: ?string, max_age_seconds: int} */
     private function assertDesktopReady(User $actor, Request $request, string $context, string $auditAction): array
     {
@@ -171,8 +331,7 @@ class DesktopSessionHandoffService
                     'context' => $context,
                     'error_code' => $status['code'],
                     'desktop_state' => $status['state'],
-                    'ip_address' => $request->ip(),
-                ]);
+                ], $request->ip());
             }
 
             throw new HttpResponseException(response()->json([
@@ -188,6 +347,29 @@ class DesktopSessionHandoffService
     public function hasLiveDesktopBoundToBrowserSession(User $actor, Request $request): bool
     {
         return $this->desktopReadinessStatus($actor, $request)['connected'];
+    }
+
+    public function pendingHandoffForDevice(DesktopDevice $device): ?string
+    {
+        $cache = Cache::store('database');
+        $encryptedCode = $cache->get($this->pendingHandoffKey((int) $device->getKey()));
+        try {
+            $code = is_string($encryptedCode) ? Crypt::decryptString($encryptedCode) : null;
+        } catch (\Throwable) {
+            return null;
+        }
+        if (! is_string($code) || preg_match('/\A[a-f0-9]{64}\z/D', $code) !== 1) {
+            return null;
+        }
+        $hash = hash('sha256', $code);
+        $current = $cache->get($this->currentHandoffKey((int) $device->getKey()));
+        $handoff = $cache->get($this->handoffKey($hash));
+
+        return is_string($current) && hash_equals($current, $hash)
+            && is_array($handoff)
+            && (int) ($handoff['device_id'] ?? 0) === (int) $device->getKey()
+            && (int) ($handoff['employee_id'] ?? 0) === (int) $device->employee_id
+            ? $code : null;
     }
 
     /** @return array<string, mixed> */
@@ -344,6 +526,7 @@ class DesktopSessionHandoffService
                     'expires_at_utc' => $expiresAt->format('Y-m-d\TH:i:s.u\Z'),
                 ], $ttl);
                 $cache->put($this->currentHandoffKey((int) $device->getKey()), $handoffHash, $ttl);
+                $cache->put($this->pendingHandoffKey((int) $device->getKey()), Crypt::encryptString($handoffCode), $ttl);
                 $cache->put(
                     $this->activeSessionKey((int) $device->getKey()),
                     [
@@ -353,6 +536,7 @@ class DesktopSessionHandoffService
                         'workspace_role_id' => (int) $workspaceRoleId,
                         'mfa_confirmed_at_utc' => $mfaConfirmedAt,
                         'mfa_secret_digest' => $mfaSecretDigest,
+                        'confirmed' => false,
                     ],
                     $this->sessionBindingTtl($systemSession->logged_in_at_utc),
                 );
@@ -454,6 +638,11 @@ class DesktopSessionHandoffService
 
             $cache->forget($this->handoffKey($handoffHash));
             $cache->forget($this->currentHandoffKey((int) $device->getKey()));
+            $cache->forget($this->pendingHandoffKey((int) $device->getKey()));
+            $cache->put($this->activeSessionKey((int) $device->getKey()), [
+                ...$activeBinding,
+                'confirmed' => true,
+            ], $this->sessionBindingTtl($accessSession->logged_in_at_utc));
 
             return [
                 'device_id' => (int) $device->getKey(),
@@ -485,6 +674,7 @@ class DesktopSessionHandoffService
         $cache = Cache::store('database');
         $binding = $cache->get($this->activeSessionKey($deviceId));
         if (! is_array($binding)
+            || ($binding['confirmed'] ?? true) !== true
             || (int) ($binding['system_access_session_id'] ?? 0) !== $accessSessionId
             || (int) ($binding['employee_id'] ?? 0) !== $employeeId) {
             return false;
@@ -570,6 +760,10 @@ class DesktopSessionHandoffService
 
     public function clearBindingsForAccessSession(int $employeeId, int $accessSessionId): void
     {
+        if (! Schema::hasTable('desktop_devices')) {
+            return;
+        }
+
         DesktopDevice::query()->where('employee_id', $employeeId)->orderBy('id')->pluck('id')
             ->each(fn ($deviceId) => $this->clearDeviceBinding((int) $deviceId, $accessSessionId));
     }
@@ -605,6 +799,7 @@ class DesktopSessionHandoffService
                         $cache->forget($this->handoffKey($currentHash));
                     }
                     $cache->forget($currentKey);
+                    $cache->forget($this->pendingHandoffKey($deviceId));
                     $cache->forget($bindingKey);
                 });
             });
@@ -696,6 +891,11 @@ class DesktopSessionHandoffService
     private function currentHandoffKey(int $deviceId): string
     {
         return 'desktop:session-handoff:current:'.$deviceId;
+    }
+
+    private function pendingHandoffKey(int $deviceId): string
+    {
+        return 'desktop:session-handoff:pending:'.$deviceId;
     }
 
     private function activeSessionKey(int $deviceId): string

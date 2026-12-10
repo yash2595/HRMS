@@ -122,6 +122,45 @@ describe('location-aware sign-in flow', () => {
     expect(authenticate).toHaveBeenNthCalledWith(2, 'employee@example.test', 'password', officeLocation);
   });
 
+  it('rechecks a location challenge before asking for GPS and retries without it if the shift ended', async () => {
+    const authenticate = vi.fn<(...args: [string, string, LoginLocation?]) => Promise<AuthenticationResponse>>()
+      .mockRejectedValueOnce(new ApiError(428, 'Location required.', 'location_required', undefined, { requirements_token: 'r'.repeat(64) }))
+      .mockResolvedValueOnce({ message: 'Authenticated.' });
+    const locate = vi.fn().mockResolvedValue(officeLocation);
+    const checkRequirements = vi.fn().mockResolvedValue({
+      location_required: false, reason_code: 'LOCATION_NOT_REQUIRED_OFF_HOURS', window_state: 'off_hours',
+      message: 'Location is not required outside the assigned office shift.', server_now_utc: '2026-12-09T13:00:00Z',
+      max_accuracy_meters: null,
+    });
+
+    await expect(signInWithLocationFallback('employee@example.test', 'password', authenticate, locate, undefined, checkRequirements))
+      .resolves.toEqual({ message: 'Authenticated.' });
+    expect(checkRequirements).toHaveBeenCalledWith('r'.repeat(64));
+    expect(authenticate).toHaveBeenNthCalledWith(2, 'employee@example.test', 'password');
+    expect(locate).not.toHaveBeenCalled();
+  });
+
+  it('uses the server accuracy limit and retries after a low-accuracy response', async () => {
+    const authenticate = vi.fn<(...args: [string, string, LoginLocation?]) => Promise<AuthenticationResponse>>()
+      .mockRejectedValueOnce(new ApiError(428, 'Location required.', 'location_required', undefined, { requirements_token: 'a'.repeat(64) }))
+      .mockRejectedValueOnce(new ApiError(422, 'Location accuracy is too low.', 'location_low_accuracy'))
+      .mockRejectedValueOnce(new ApiError(428, 'Location required.', 'location_required', undefined, { requirements_token: 'b'.repeat(64) }))
+      .mockResolvedValueOnce({ message: 'Authenticated.' });
+    const locate = vi.fn().mockResolvedValue(officeLocation);
+    const checkRequirements = vi.fn().mockResolvedValue({
+      location_required: true, reason_code: 'LOCATION_REQUIRED', window_state: 'inside_shift',
+      message: 'Allow precise location.', server_now_utc: '2026-12-09T03:30:00Z', max_accuracy_meters: 100,
+    });
+
+    await expect(signInWithLocationFallback('employee@example.test', 'password', authenticate, locate, undefined, checkRequirements))
+      .resolves.toEqual({ message: 'Authenticated.' });
+    expect(checkRequirements).toHaveBeenNthCalledWith(1, 'a'.repeat(64));
+    expect(checkRequirements).toHaveBeenNthCalledWith(2, 'b'.repeat(64));
+    expect(locate).toHaveBeenCalledTimes(2);
+    expect(locate).toHaveBeenNthCalledWith(1, 100);
+    expect(locate).toHaveBeenNthCalledWith(2, 100);
+  });
+
   it('does not request location when credentials fail', async () => {
     const failure = new ApiError(422, 'The credentials are invalid.');
     const authenticate = vi.fn().mockRejectedValue(failure);

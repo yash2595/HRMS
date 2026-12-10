@@ -89,6 +89,7 @@ function zonedDateTimeToIso(local: string, timezone: string): string {
 }
 
 export function roleWorkspacePanels(role: Role, path: string): Panel[] {
+  if (path === '/location-exemptions') return [];
   if (path === '/approvals') return [{ title: 'Scoped approval queue', endpoint: '/api/v1/approvals?per_page=50' }, { title: 'Approval counts', endpoint: '/api/v1/approvals/counts' }];
   if (path === '/notifications') return [{ title: 'Notifications', endpoint: '/api/v1/notifications?per_page=50' }, { title: 'Counts', endpoint: '/api/v1/notifications/counts' }];
   if (path === '/team') return [
@@ -1678,7 +1679,7 @@ function ShiftScheduleManager() {
   const [schedule, setSchedule] = useState({ code: '', version: '1', name: '', timezone: 'Asia/Kolkata', department_id: '', team_id: '' });
   const [selectedScheduleId, setSelectedScheduleId] = useState('');
   const selectedSchedule = schedules.find((item) => String(item.id) === selectedScheduleId);
-  const [day, setDay] = useState({ day_of_week: '1', is_weekly_off: 'false', shift_id: '' });
+  const [day, setDay] = useState<{ day_of_week: string; is_weekly_off: string; shift_ids: string[] }>({ day_of_week: '1', is_weekly_off: 'false', shift_ids: [] });
   const [assignment, setAssignment] = useState({ employee_id: '', schedule_id: '', effective_from: '', effective_to: '' });
   const [notice, setNotice] = useState('');
   const refresh = () => {
@@ -1699,7 +1700,7 @@ function ShiftScheduleManager() {
     onError: (error) => setNotice(error instanceof ApiError ? error.message : 'Schedule draft was not created.'),
   });
   const setScheduleDay = useMutation({
-    mutationFn: () => api(shiftScheduleApi.setDay(selectedScheduleId, day.day_of_week), { method: 'PUT', body: JSON.stringify({ is_weekly_off: day.is_weekly_off === 'true', shift_id: day.is_weekly_off === 'true' ? null : Number(day.shift_id) }) }),
+    mutationFn: () => api(shiftScheduleApi.setDay(selectedScheduleId, day.day_of_week), { method: 'PUT', body: JSON.stringify({ is_weekly_off: day.is_weekly_off === 'true', shift_ids: day.is_weekly_off === 'true' ? [] : day.shift_ids.map(Number) }) }),
     onSuccess: () => { setNotice('Schedule day saved.'); refresh(); },
     onError: (error) => setNotice(error instanceof ApiError ? error.message : 'Schedule day was not saved.'),
   });
@@ -1740,14 +1741,14 @@ function ShiftScheduleManager() {
           <button type="submit" disabled={createSchedule.isPending}>{createSchedule.isPending ? 'Creating…' : 'Create schedule draft'}</button>
         </div>
       </form>
-      {schedulesQuery.isPending ? <p role="status">Loading work schedules…</p> : schedulesQuery.isError ? <div className="role-action-row"><p role="alert" className="status error">Work schedules unavailable.</p><button type="button" className="secondary-button" onClick={() => void schedulesQuery.refetch()}>Retry</button></div> : schedules.length === 0 ? <p className="status">No schedules returned.</p> : <div className="employee-table-wrap"><table><thead><tr><th>Schedule</th><th>Scope</th><th>Week plan</th><th>Status</th><th>Actions</th></tr></thead><tbody>{schedules.map((item) => { const teamMatch = item.team_id ? teams.find((t) => String(t.id) === String(item.team_id)) : null; const deptMatch = item.department_id ? departments.find((d) => String(d.id) === String(item.department_id)) : null; const scopeText = item.team_id ? String(teamMatch?.name ?? `Team ${item.team_id}`) : item.department_id ? String(deptMatch?.name ?? `Department ${item.department_id}`) : 'Global'; return <tr key={String(item.id)}><td>{String(item.name ?? item.code ?? item.id)} · v{String(item.version ?? '—')} · {String(item.timezone ?? '—')}</td><td>{scopeText}</td><td>{Array.isArray(item.days) ? item.days.map((entry) => { const weekday = entry && typeof entry === 'object' ? entry as Row : {}; const work = weekday.shift && typeof weekday.shift === 'object' ? weekday.shift as Row : {}; return `${String(weekday.weekday_name ?? weekday.day_of_week)}: ${weekday.is_weekly_off ? 'Off' : String(work.name ?? 'Shift missing')}`; }).join(' · ') || 'Not configured' : 'Not configured'}</td><td>{formatEnumText(String(item.status ?? '—'))}</td><td><div className="employee-actions">{item.status === 'draft' && <><button type="button" onClick={() => setSelectedScheduleId(String(item.id))}>Edit weekdays</button><button type="button" onClick={() => publishSchedule.mutate(String(item.id))} disabled={publishSchedule.isPending}>Publish</button></>}</div></td></tr>; })}</tbody></table></div>}
+      {schedulesQuery.isPending ? <p role="status">Loading work schedules…</p> : schedulesQuery.isError ? <div className="role-action-row"><p role="alert" className="status error">Work schedules unavailable.</p><button type="button" className="secondary-button" onClick={() => void schedulesQuery.refetch()}>Retry</button></div> : schedules.length === 0 ? <p className="status">No schedules returned.</p> : <div className="employee-table-wrap"><table><thead><tr><th>Schedule</th><th>Scope</th><th>Week plan</th><th>Status</th><th>Actions</th></tr></thead><tbody>{schedules.map((item) => { const teamMatch = item.team_id ? teams.find((t) => String(t.id) === String(item.team_id)) : null; const deptMatch = item.department_id ? departments.find((d) => String(d.id) === String(item.department_id)) : null; const scopeText = item.team_id ? String(teamMatch?.name ?? `Team ${item.team_id}`) : item.department_id ? String(deptMatch?.name ?? `Department ${item.department_id}`) : 'Global'; return <tr key={String(item.id)}><td>{String(item.name ?? item.code ?? item.id)} · v{String(item.version ?? '—')} · {String(item.timezone ?? '—')}</td><td>{scopeText}</td><td>{Array.isArray(item.days) ? item.days.map((entry) => { const weekday = entry && typeof entry === 'object' ? entry as Row : {}; const primary = weekday.shift && typeof weekday.shift === 'object' ? weekday.shift as Row : null; const assigned = Array.isArray(weekday.shifts) ? weekday.shifts.filter((value): value is Row => Boolean(value && typeof value === 'object')) : primary ? [primary] : []; const shiftText = assigned.map((work) => `${String(work.name ?? 'Shift')} ${String(work.start_time ?? '')}–${String(work.end_time ?? '')}`).join(' + '); return `${String(weekday.weekday_name ?? weekday.day_of_week)}: ${weekday.is_weekly_off ? 'Off' : shiftText || 'Shift missing'}`; }).join(' · ') || 'Not configured' : 'Not configured'}</td><td>{formatEnumText(String(item.status ?? '—'))}</td><td><div className="employee-actions">{item.status === 'draft' && <><button type="button" onClick={() => setSelectedScheduleId(String(item.id))}>Edit weekdays</button><button type="button" onClick={() => publishSchedule.mutate(String(item.id))} disabled={publishSchedule.isPending}>Publish</button></>}</div></td></tr>; })}</tbody></table></div>}
       {(departmentsQuery.isError || teamsQuery.isError) && <div className="role-action-row"><p role="alert" className="status error">{departmentsQuery.isError ? 'Department list unavailable; use global scope if permitted.' : 'Team list unavailable; use department-wide scope if permitted.'}</p><button type="button" className="secondary-button" onClick={() => { if (departmentsQuery.isError) void departmentsQuery.refetch(); if (teamsQuery.isError) void teamsQuery.refetch(); }}>Retry</button></div>}
       {selectedScheduleId && selectedSchedule?.status === 'draft' && <form className="employee-action-form" onSubmit={(event) => { event.preventDefault(); setScheduleDay.mutate(); }}>
         <h3>Set weekly day for schedule {selectedScheduleId}</h3>
         <div className="employee-action-form"><label>Weekday<select value={day.day_of_week} onChange={(event) => setDay({ ...day, day_of_week: event.target.value })}>{['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'].map((name, index) => <option key={name} value={String(index)}>{name}</option>)}</select></label>
-          <label>Weekly off?<select value={day.is_weekly_off} onChange={(event) => setDay({ ...day, is_weekly_off: event.target.value, shift_id: '' })}><option value="false">Working day</option><option value="true">Weekly off</option></select></label>
-          {day.is_weekly_off === 'false' && <label>Published shift<select value={day.shift_id} onChange={(event) => setDay({ ...day, shift_id: event.target.value })} required><option value="">Select shift</option>{shifts.filter((item) => item.status === 'published').map((item) => <option key={String(item.id)} value={String(item.id)}>{String(item.code ?? item.name ?? item.id)} · v{String(item.version)}</option>)}</select></label>}
-          <button type="submit" disabled={setScheduleDay.isPending || (day.is_weekly_off === 'false' && !day.shift_id)}>{setScheduleDay.isPending ? 'Saving…' : 'Save weekday'}</button>
+          <label>Weekly off?<select value={day.is_weekly_off} onChange={(event) => setDay({ ...day, is_weekly_off: event.target.value, shift_ids: [] })}><option value="false">Working day</option><option value="true">Weekly off</option></select></label>
+          {day.is_weekly_off === 'false' && <label>Published shifts <span>(select all sessions)</span><select multiple size={Math.min(6, Math.max(3, shifts.filter((item) => item.status === 'published').length))} value={day.shift_ids} onChange={(event) => setDay({ ...day, shift_ids: Array.from(event.currentTarget.selectedOptions, (option) => option.value) })} required aria-label="Published shifts for this weekday">{shifts.filter((item) => item.status === 'published').map((item) => <option key={String(item.id)} value={String(item.id)}>{String(item.code ?? item.name ?? item.id)} · {String(item.start_time ?? '')}–{String(item.end_time ?? '')} · v{String(item.version)}</option>)}</select><small>Use Ctrl or Command to select more than one shift. Overlapping shifts cannot be saved.</small></label>}
+          <button type="submit" disabled={setScheduleDay.isPending || (day.is_weekly_off === 'false' && day.shift_ids.length === 0)}>{setScheduleDay.isPending ? 'Saving…' : 'Save weekday'}</button>
         </div>
       </form>}
       {selectedScheduleId && selectedSchedule && selectedSchedule.status !== 'draft' && <p className="status">Published schedules are immutable. Create a new version to change this weekly plan.</p>}
@@ -1764,6 +1765,79 @@ function ShiftScheduleManager() {
     </section>
     {notice && <p role={createShift.isError || publishShift.isError || archiveShift.isError || createSchedule.isError || setScheduleDay.isError || publishSchedule.isError || assignEmployee.isError ? 'alert' : 'status'} className={createShift.isError || publishShift.isError || archiveShift.isError || createSchedule.isError || setScheduleDay.isError || publishSchedule.isError || assignEmployee.isError ? 'status error' : 'status'}>{notice}</p>}
   </div>;
+}
+
+function LocationExemptionsPanel() {
+  const client = useQueryClient();
+  const [employeeId, setEmployeeId] = useState('');
+  const [requestReason, setRequestReason] = useState('');
+  const [validFrom, setValidFrom] = useState('');
+  const [validTo, setValidTo] = useState('');
+  const [reasons, setReasons] = useState<Record<string, string>>({});
+  const [notice, setNotice] = useState('');
+  const queryKey = ['role-location-exemptions'];
+  const query = useQuery({ queryKey, queryFn: () => api<PagePayload>('/api/v1/admin/login-geofence-exemptions?per_page=100') });
+  const payload = query.data?.data;
+  const records = Array.isArray(payload) ? payload.filter((item): item is Row => Boolean(item) && typeof item === 'object')
+    : payload && typeof payload === 'object' && Array.isArray((payload as Record<string, unknown>).data)
+      ? ((payload as Record<string, unknown>).data as unknown[]).filter((item): item is Row => Boolean(item) && typeof item === 'object') : [];
+  const refresh = () => void client.invalidateQueries({ queryKey });
+  const request = useMutation({
+    mutationFn: () => api('/api/v1/login-geofence-exemptions', { method: 'POST', body: JSON.stringify({
+      ...(employeeId.trim() ? { employee_id: Number(employeeId) } : {}), reason: requestReason.trim(),
+      valid_from_utc: new Date(validFrom).toISOString(), valid_to_utc: new Date(validTo).toISOString(),
+    }) }),
+    onSuccess: () => { setNotice('Request submitted and recorded as pending.'); setRequestReason(''); setEmployeeId(''); refresh(); },
+    onError: (error) => setNotice(error instanceof ApiError ? error.message : 'Request could not be submitted.'),
+  });
+  const action = useMutation({
+    mutationFn: async ({ id, action: decision }: { id: string; action: 'approve' | 'reject' | 'revoke' }) => {
+      const reason = (reasons[id] ?? '').trim();
+      if (decision !== 'approve' && reason.length < 10) throw new Error('Enter a reason of at least 10 characters.');
+      return api(`/api/v1/admin/login-geofence-exemptions/${encodeURIComponent(id)}/${decision}`, {
+        method: 'POST', body: JSON.stringify({ reason }),
+      });
+    },
+    onSuccess: (_data, variables) => { setNotice(`Exemption ${({ approve: 'approved', reject: 'rejected', revoke: 'revoked' } as const)[variables.action]} successfully.`); refresh(); },
+    onError: (error) => setNotice(error instanceof ApiError ? error.message : error instanceof Error ? error.message : 'Action failed.'),
+  });
+
+  return <section className="glass-card employee-data-card">
+    <h2>Location exemption requests</h2>
+    <p className="status">Review each request, its validity window, and its reason. Only an approved, unexpired request can affect sign-in location checks.</p>
+    <form className="employee-action-form" onSubmit={(event) => { event.preventDefault(); setNotice(''); request.mutate(); }}>
+      <h3>Request an exemption</h3>
+      <label>Employee ID (optional for your own request)<input type="number" min="1" value={employeeId} onChange={(event) => setEmployeeId(event.target.value)} /></label>
+      <label>Reason<textarea required minLength={10} maxLength={2000} value={requestReason} onChange={(event) => setRequestReason(event.target.value)} /></label>
+      <label>Valid from<input type="datetime-local" required value={validFrom} onChange={(event) => setValidFrom(event.target.value)} /></label>
+      <label>Valid through<input type="datetime-local" required min={validFrom || undefined} value={validTo} onChange={(event) => setValidTo(event.target.value)} /></label>
+      <button className="primary-button" type="submit" disabled={request.isPending || requestReason.trim().length < 10 || !validFrom || !validTo}>{request.isPending ? 'Submitting…' : 'Create pending request'}</button>
+    </form>
+    {notice && <p role={action.isError || request.isError ? 'alert' : 'status'} className={action.isError || request.isError ? 'status error' : 'status'}>{notice}</p>}
+    {query.isPending && <p role="status">Loading exemption requests…</p>}
+    {query.isError && <div role="alert" className="inline-error">Review queue unavailable.<button type="button" onClick={() => void query.refetch()}>Retry</button></div>}
+    {!query.isPending && !query.isError && records.length === 0 && <p className="status">No exemption requests found.</p>}
+    <div className="role-panel-grid">{records.map((record) => {
+      const id = String(record.id ?? '');
+      const status = String(record.status ?? '');
+      return <article className="glass-card" key={id}>
+        <h3>{String(record.employee_name ?? 'Employee')} · {formatEnumText(status)}</h3>
+        <p><strong>Reason:</strong> {String(record.reason ?? '—')}</p>
+        <p><strong>Valid:</strong> {formatTimestamp(String(record.valid_from_utc ?? ''))} – {formatTimestamp(String(record.valid_to_utc ?? ''))}</p>
+        {typeof record.decision_reason === 'string' && record.decision_reason !== '' && <p><strong>Decision reason:</strong> {record.decision_reason}</p>}
+        {['pending', 'approved'].includes(status) && <>
+          <label>Action reason{status === 'pending' ? ' (required for rejection)' : ' (required for revocation)'}<textarea value={reasons[id] ?? ''} onChange={(event) => setReasons((current) => ({ ...current, [id]: event.target.value }))} /></label>
+          <div className="role-action-row">
+            {status === 'pending' && <>
+              <button type="button" className="primary-button" disabled={action.isPending} onClick={() => action.mutate({ id, action: 'approve' })}>Approve</button>
+              <button type="button" className="secondary-button" disabled={action.isPending || (reasons[id] ?? '').trim().length < 10} onClick={() => action.mutate({ id, action: 'reject' })}>Reject</button>
+            </>}
+            {status === 'approved' && <button type="button" className="secondary-button" disabled={action.isPending || (reasons[id] ?? '').trim().length < 10} onClick={() => action.mutate({ id, action: 'revoke' })}>Revoke</button>}
+          </div>
+        </>}
+      </article>;
+    })}</div>
+  </section>;
 }
 
 export function RoleWorkspacePage({ role, item }: { role: Role; item: Item }) {
@@ -1788,6 +1862,7 @@ export function RoleWorkspacePage({ role, item }: { role: Role; item: Item }) {
     {(role === 'HR' || role === 'Admin') && item.path === '/attendance' && <AdminAttendancePanel />}
     {(role === 'HR' || role === 'Admin') && item.path === '/attendance' && <AttendanceExportPanel />}
     {(role === 'HR' || role === 'Admin') && item.path === '/attendance-reconciliation' && <AttendanceReconciliationDashboard />}
+    {(role === 'HR' || role === 'Admin') && item.path === '/location-exemptions' && <LocationExemptionsPanel />}
     {role === 'Admin' && item.path === '/automations' && <AutomationControlCentre />}
     {role === 'Admin' && item.path === '/settings' && <><AdminSystemSettings /><AdminNotificationRules /></>}
     {role === 'Admin' && item.path === '/offices' && <OfficeGeofenceManager />}
@@ -1809,7 +1884,7 @@ export function RoleWorkspacePage({ role, item }: { role: Role; item: Item }) {
     {role === 'Admin' && item.path === '/employees' && <EmployeeLifecycle />}
     {item.path === '/notifications' && <RoleNotificationActions notifications={queries[0]?.data} />}
     {item.path === '/approvals' || item.path === '/tcr' || item.path === '/leave' || item.path === '/wfh' || item.path === '/overtime' || item.path === '/on-duty' ? <ApprovalQueue /> : null}
-    {panels.length === 0 && item.path !== '/import' && item.path !== '/exit' && item.path !== '/policies' && !((role === 'Manager' || role === 'Admin') && item.path === '/finance') && !((role === 'HR' || role === 'Admin') && item.path === '/assets') && <section className="glass-card"><h2>{item.label}</h2><p className="status">This module is not available for the current workspace.</p></section>}
+    {panels.length === 0 && item.path !== '/import' && item.path !== '/exit' && item.path !== '/policies' && item.path !== '/location-exemptions' && !((role === 'Manager' || role === 'Admin') && item.path === '/finance') && !((role === 'HR' || role === 'Admin') && item.path === '/assets') && <section className="glass-card"><h2>{item.label}</h2><p className="status">This module is not available for the current workspace.</p></section>}
     <div className="role-panel-grid">{visiblePanels.map((panel, index) => <DataPanel key={panel.endpoint} panel={panel} role={role} data={queries[index]?.data} pending={queries[index]?.isPending ?? false} error={queries[index]?.isError ?? false} errorStatus={queries[index]?.error instanceof ApiError ? queries[index].error.status : undefined} retry={() => void queries[index]?.refetch()} />)}</div>
   </div>;
 }

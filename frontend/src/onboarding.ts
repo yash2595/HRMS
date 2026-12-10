@@ -700,8 +700,8 @@ export function onboardingMandatoryIdentityDocsStatus(documents: DocumentItem[])
   };
 }
 
-export function onboardingDocumentsComplete(_personal: Record<string, unknown>, _documents: DocumentItem[]): boolean {
-  return true;
+export function onboardingDocumentsComplete(documents: DocumentItem[]): boolean {
+  return onboardingMandatoryIdentityDocsStatus(documents).allUploaded;
 }
 
 export function youtubePlayerUrl(
@@ -783,7 +783,6 @@ export function onboardingSectionUnlocked(
   if (index === 6) return true;
   if (!onboardingEmploymentComplete(snapshot.classification, snapshot.employment, snapshot.documents.data)) return false;
   if (index === 7) return true;
-  if (!onboardingDocumentsComplete(snapshot.personal, snapshot.documents.data)) return false;
   return index === 8;
 }
 
@@ -803,7 +802,6 @@ export function onboardingSectionBlocker(index: number, passwordConfirmed: boole
   if (index === 6) return null;
   if (!onboardingEmploymentComplete(snapshot.classification, snapshot.employment, snapshot.documents.data)) return 'Save your employment category and complete any required work history.';
   if (index === 7) return null;
-  if (!onboardingDocumentsComplete(snapshot.personal, snapshot.documents.data)) return 'Complete and upload any required documents before review.';
   return null;
 }
 

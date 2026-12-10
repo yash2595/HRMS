@@ -2,9 +2,12 @@
 
 namespace App\Services\Employees;
 
+use App\Models\Employee;
 use App\Models\User;
 use Carbon\CarbonImmutable;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 class AuthenticationSecurityAudit
 {
@@ -18,5 +21,40 @@ class AuthenticationSecurityAudit
             'reason' => $reason,
             'occurred_at_utc' => CarbonImmutable::now('UTC'),
         ]);
+    }
+
+    /** @param array<string, mixed> $decision */
+    public function recordLoginLocationDecision(User $user, ?Employee $employee, Request $request, array $decision): void
+    {
+        $after = [
+            'server_now_utc' => $decision['server_now_utc'] ?? CarbonImmutable::now('UTC')->toIso8601String(),
+            'window_state' => $decision['window_state'] ?? 'unknown',
+            'reason_code' => $decision['reason_code'] ?? 'unknown',
+            'allowed' => (bool) ($decision['allowed'] ?? false),
+            'location_required' => (bool) ($decision['location_required'] ?? false),
+            'distance_meters' => isset($decision['distance_meters']) ? round((float) $decision['distance_meters'], 1) : null,
+            'accuracy_meters' => isset($decision['accuracy_meters']) ? round((float) $decision['accuracy_meters'], 1) : null,
+            'device' => mb_substr((string) $request->userAgent(), 0, 255),
+        ];
+
+        $row = [
+            'actor_user_id' => $user->getKey(),
+            'action' => 'auth.login_location_decision',
+            'entity_type' => 'employee',
+            'entity_id' => $employee?->getKey(),
+            'reason' => (string) ($decision['reason_code'] ?? 'unknown'),
+            'before_state' => null,
+            'after_state' => json_encode($after, JSON_THROW_ON_ERROR),
+            'occurred_at_utc' => CarbonImmutable::parse($after['server_now_utc'])->utc(),
+        ];
+
+        if (Schema::hasColumn('audit_logs', 'actor_role')) {
+            $row['actor_role'] = (string) ($user->getRoleNames()->first() ?? '');
+        }
+        if (Schema::hasColumn('audit_logs', 'ip_address')) {
+            $row['ip_address'] = $request->ip();
+        }
+
+        DB::table('audit_logs')->insert($row);
     }
 }

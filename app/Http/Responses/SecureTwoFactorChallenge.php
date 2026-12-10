@@ -5,7 +5,6 @@ namespace App\Http\Responses;
 use App\Models\User;
 use App\Services\Employees\AuthenticationSecurityAudit;
 use App\Services\Employees\InitialOrganizationSetupService;
-use App\Services\Employees\LoginLocationPolicy;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Str;
@@ -18,20 +17,14 @@ class SecureTwoFactorChallenge extends RedirectIfTwoFactorAuthenticatable
     {
         $mode = $request->session()->pull('auth.login_mode_pending');
         $locationCapturedAt = $request->session()->pull('auth.login_location_captured_at');
-        $policyLocationStatus = $request->session()->pull('auth.login_policy_location_status');
         $setupUserId = (int) $request->session()->pull('auth.initial_organization_setup_pending', 0);
         $initialSetup = $user instanceof User && $setupUserId === (int) $user->getKey()
             && app(InitialOrganizationSetupService::class)->mayStart($user);
         $request->session()->forget('auth.field_duty_pending');
         $ttl = (int) config('auth.mfa.challenge_ttl_seconds', 300);
 
-        $temporaryGeofenceBypass = $user instanceof User && $mode === 'temporary_geofence_exempt'
-            && ! $initialSetup && $user->employee !== null
-            && app(LoginLocationPolicy::class)->temporaryGeofenceBypassActive();
-        if (! $user instanceof User || ! in_array($mode, ['location', 'wfh_exempt', 'admin_exempt', 'temporary_geofence_exempt', 'policy_no_location'], true)
-            || ($mode === 'admin_exempt' && ! $user->hasRole('Admin', 'web'))
-            || ($mode === 'policy_no_location' && ($user->employee === null || ! is_string($policyLocationStatus)))
-            || ($mode === 'temporary_geofence_exempt' && ! $temporaryGeofenceBypass) || $ttl < 30 || $ttl > 600) {
+        if (! $user instanceof User || ! in_array($mode, ['location', 'wfh_exempt', 'off_hours', 'shift_not_configured', 'role_exempt', 'on_duty_exempt', 'leave_exempt', 'hr_exempt'], true)
+            || $ttl < 30 || $ttl > 600) {
             $request->session()->invalidate();
             $request->session()->regenerateToken();
 
@@ -65,7 +58,6 @@ class SecureTwoFactorChallenge extends RedirectIfTwoFactorAuthenticatable
             'mode' => $mode,
             'initial_organization_setup' => $initialSetup,
             'location_captured_at' => $locationCapturedAt,
-            'policy_location_status' => $policyLocationStatus,
             'remember' => $remember,
             'expires_at' => $expiresAt->format('Y-m-d H:i:s.u'),
         ]);

@@ -62,7 +62,7 @@ class DesktopDeviceController
             $device,
             $request->validated(),
             $request->user()->currentAccessToken()?->getKey(),
-        )]);
+        )])->header('Cache-Control', 'no-store, private');
     }
 
     public function rotate(Request $request, DesktopDeviceService $devices): JsonResponse

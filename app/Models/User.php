@@ -26,6 +26,20 @@ class User extends Authenticatable
     /** @use HasFactory<UserFactory> */
     use HasApiTokens, HasFactory, HasRoles, Notifiable, SoftDeletes, TwoFactorAuthenticatable {
         hasPermissionTo as protected hasPermissionToAcrossAssignedRoles;
+        assignRole as protected assignExplicitRoles;
+    }
+
+    public function assignRole(...$roles)
+    {
+        $this->assignExplicitRoles(...$roles);
+        if ($this->hasRole('Manager', 'web')) {
+            $this->assignExplicitRoles('Team Leader', 'Employee');
+        }
+        if ($this->exists) {
+            app(WorkspaceContext::class)->forgetAssignedRolesCache((int) $this->getKey());
+        }
+
+        return $this;
     }
 
     public function hasPermissionTo($permission, ?string $guardName = null): bool

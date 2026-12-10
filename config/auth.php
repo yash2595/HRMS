@@ -5,7 +5,7 @@ use App\Models\User;
 return [
 
     'workspace' => [
-        'initial_role_priority' => ['Admin', 'HR', 'Manager', 'Team Leader', 'Employee'],
+        'initial_role_priority' => ['Admin', 'HR', 'Manager', 'Employee', 'Team Leader'],
     ],
 
     'location' => [
@@ -13,7 +13,14 @@ return [
         'max_age_seconds' => (int) env('LOGIN_LOCATION_MAX_AGE_SECONDS', 120),
         'future_skew_seconds' => (int) env('LOGIN_LOCATION_FUTURE_SKEW_SECONDS', 10),
         'max_office_radius_meters' => (int) env('OFFICE_GEOFENCE_MAX_RADIUS_METERS', 5000),
-        'login_geofence_bypass_until' => env('LOGIN_GEOFENCE_BYPASS_UNTIL'),
+        'timezone' => env('LOGIN_LOCATION_TIMEZONE', 'Asia/Kolkata'),
+        'non_office_bound_roles' => array_values(array_filter(array_map('trim', explode(',', (string) env('LOGIN_GEOFENCE_NON_OFFICE_ROLES', ''))))),
+        'allow_accuracy_overlap' => (bool) env('LOGIN_LOCATION_ALLOW_ACCURACY_OVERLAP', false),
+        'hr_exemption_min_reason_length' => (int) env('LOGIN_GEOFENCE_EXEMPTION_MIN_REASON_LENGTH', 10),
+        'login_geofence_exemptions_enabled' => (bool) env('LOGIN_GEOFENCE_EXEMPTIONS_ENABLED', true),
+        'login_exemption_sources' => array_values(array_filter(array_map('trim', explode(',', (string) env('LOGIN_GEOFENCE_EXEMPTION_SOURCES', 'wfh,official_duty,hr'))))),
+        'attendance_exemption_sources' => array_values(array_filter(array_map('trim', explode(',', (string) env('ATTENDANCE_LOCATION_EXEMPTION_SOURCES', 'wfh,official_duty'))))),
+        'hr_exemption_max_days' => (int) env('LOGIN_GEOFENCE_EXEMPTION_MAX_DAYS', 90),
         'attendance_test_geofence_bypass_until' => env('ATTENDANCE_GEOFENCE_TEST_BYPASS_UNTIL'),
     ],
 

@@ -224,7 +224,7 @@ class EmployeeProfileRoutesTest extends TestCase
         $this->patchJson($uri, ['mobile_number' => '+910000000001'])->assertOk()
             ->assertJsonPath('data.mobile_number', '+910000000001');
         $this->patchJson($uri, ['father_name' => 'Protected'])->assertUnprocessable()->assertJsonValidationErrors('father_name');
-        $this->assertDatabaseCount('employee_personal_details', 1);
+        $this->assertSame(1, DB::table('employee_personal_details')->where('employee_id', $employee->id)->count());
         $this->assertDatabaseHas('employee_personal_details', ['employee_id' => $employee->id, 'father_name' => null]);
     }
 
@@ -245,7 +245,7 @@ class EmployeeProfileRoutesTest extends TestCase
         $this->deleteJson($uri.'/'.$id)->assertForbidden();
         DB::table('employee_addresses')->where('id', $id)->update(['verification_status' => 'unverified']);
         $this->deleteJson($uri.'/'.$id)->assertNoContent();
-        $this->assertDatabaseCount('employee_addresses', 1);
+        $this->assertSame(1, DB::table('employee_addresses')->where('employee_id', $employee->id)->count());
         $this->assertDatabaseHas('employee_addresses', ['id' => $id, 'city' => 'Mumbai', 'effective_to' => now()->toDateString()]);
         $this->patchJson($uri.'/'.$id, ['city' => 'Changed'])->assertForbidden();
     }
@@ -268,7 +268,7 @@ class EmployeeProfileRoutesTest extends TestCase
         $this->assertDatabaseHas('employee_emergency_contacts', ['id' => $second, 'is_primary' => false]);
         $this->deleteJson($uri.'/'.$first)->assertNoContent();
         $this->patchJson($uri.'/'.$first, ['contact_name' => 'Changed'])->assertForbidden();
-        $this->assertDatabaseCount('employee_emergency_contacts', 2);
+        $this->assertSame(2, DB::table('employee_emergency_contacts')->where('employee_id', $employee->id)->count());
         $this->assertSame(now()->toDateString(), $employee->emergencyContacts()->findOrFail($first)->effective_to->toDateString());
     }
 
@@ -294,7 +294,7 @@ class EmployeeProfileRoutesTest extends TestCase
         $this->deleteJson($uri.'/'.$id)->assertForbidden();
         DB::table('educational_records')->where('id', $id)->update(['certificate_document_id' => null]);
         $this->deleteJson($uri.'/'.$id)->assertNoContent();
-        $this->assertDatabaseCount('educational_records', 0);
+        $this->assertDatabaseMissing('educational_records', ['id' => $id]);
     }
 
     public function test_shared_eligibility_rejects_bearer_tokens_for_profile_routes(): void
@@ -423,11 +423,12 @@ class EmployeeProfileRoutesTest extends TestCase
     private function login(User $user): static
     {
         $this->prepareCsrf();
-        $this->postJson('/login', [
+        $loginResponse = $this->postJson('/login', [
             'email' => $user->email, 'password' => 'FixturePassword!123',
             'location' => ['latitude' => 19.076, 'longitude' => 72.8777, 'accuracy_meters' => 20,
                 'captured_at' => now('UTC')->addSeconds(++$this->locationSequence)->toIso8601String()],
         ])->assertOk();
+        $this->withCookie(config('session.cookie'), $this->sessionIdFromResponse($loginResponse));
         $this->withHeader('X-CSRF-TOKEN', $this->app['session']->driver()->token());
 
         return $this;

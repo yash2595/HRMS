@@ -1,16 +1,19 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { app, BrowserWindow, ipcMain, Menu, nativeImage, powerMonitor, safeStorage, session, Tray } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, nativeImage, powerMonitor, safeStorage, session, shell, Tray } = require('electron');
 const { autoUpdater } = require('electron-updater');
 const { ActivityEngine } = require('./activity-engine.cjs');
 const { ActivityStore } = require('./activity-store.cjs');
+const { businessDayBounds } = require('./business-day.cjs');
 const { DEFAULT_IDLE_THRESHOLD_SECONDS, classifyInactivity } = require('./activity-classifier.cjs');
 const { CredentialStore } = require('./credential-store.cjs');
 const { DesktopApiClient } = require('./desktop-api-client.cjs');
 const { DEVICE_UUID, loadOrCreateDeviceUuid, saveDeviceUuid } = require('./device-identity.cjs');
 const { parseDeepLink, registerProtocolHandling } = require('./deep-link.cjs');
+const { resolvePortalUrl } = require('./portal-url.cjs');
 const { DesktopPairingLifecycle } = require('./pairing-lifecycle.cjs');
+const { consumePendingHandoff } = require('./pending-handoff.cjs');
 const { nextBackoffCap, jitteredBackoff } = require('./retry-backoff.cjs');
 const { DesktopSessionLifecycle, startupAuthorizationIntent } = require('./session-lifecycle.cjs');
 const { shouldContinueForNewSession } = require('./session-shutdown.cjs');
@@ -27,6 +30,7 @@ const OFFLINE_WINDOW_MS = 5 * 60 * 1000;
 const configuredHeartbeatSeconds = Number(process.env.EEV_DESKTOP_HEARTBEAT_SECONDS || 15);
 const heartbeatIntervalMs = Math.max(10, Math.min(60,
   Number.isFinite(configuredHeartbeatSeconds) && configuredHeartbeatSeconds > 0 ? configuredHeartbeatSeconds : 15)) * 1000;
+const WAITING_FOR_WORK_HEARTBEAT_MS = 5000;
 const INITIAL_HEARTBEAT_RETRY_MS = 5000;
 const MAX_HEARTBEAT_RETRY_MS = 120000;
 const INITIAL_SYNC_RETRY_MS = 30000;
@@ -54,7 +58,10 @@ let heartbeatRetryCapMs = INITIAL_HEARTBEAT_RETRY_MS;
 let collectionPaused = false;
 let networkState = 'offline';
 let lastMessage = '';
-const idleThresholdSeconds = DEFAULT_IDLE_THRESHOLD_SECONDS;
+let idleThresholdSeconds = DEFAULT_IDLE_THRESHOLD_SECONDS;
+let idleThresholdConfirmed = false;
+let businessTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+let currentBusinessDayBounds = businessDayBounds(new Date(), businessTimeZone);
 let sampleIntervalSeconds = 2;
 let configuredApiBaseUrl = '';
 let lastIdleSeconds = 0;
@@ -115,6 +122,10 @@ function resolveApiBaseUrl() {
   return baseUrl;
 }
 
+function resolveEmployeePortalUrl() {
+  return resolvePortalUrl(resolveApiBaseUrl(), { packaged: app.isPackaged });
+}
+
 function api() {
   if (!apiClient) {
     let baseUrl = resolveApiBaseUrl();
@@ -128,12 +139,17 @@ function api() {
   return apiClient;
 }
 
-function utcDayStartIso() {
-  const now = new Date();
-  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 0, 0, 0, 0)).toISOString();
+function refreshBusinessDayBounds(now = new Date()) {
+  const currentStartMs = Date.parse(currentBusinessDayBounds.startUtc);
+  const currentEndMs = Date.parse(currentBusinessDayBounds.endUtc);
+  if (!Number.isFinite(currentStartMs) || !Number.isFinite(currentEndMs)
+    || currentEndMs <= currentStartMs || now.getTime() >= currentEndMs) {
+    currentBusinessDayBounds = businessDayBounds(now, businessTimeZone);
+  }
 }
 
 function snapshot() {
+  refreshBusinessDayBounds();
   const status = engine?.status() ?? { tracking: false, eligible: false, suspended: false, screenLocked: false, state: null };
   let resolvedUrl = '';
   try { resolvedUrl = resolveApiBaseUrl() || ''; } catch { resolvedUrl = ''; }
@@ -147,17 +163,24 @@ function snapshot() {
     networkState,
     collectionPaused,
     idleThresholdSeconds,
+    idleThresholdConfirmed,
     sampleIntervalSeconds,
     currentIdleSeconds: lastIdleSeconds,
+    inputState: classifyInactivity(lastIdleSeconds, idleThresholdSeconds, {
+      screenLocked: status.screenLocked,
+      suspended: status.suspended,
+    }),
     serverWorkState: lastServerWorkState,
     locationSampleRequired,
     locationSharingEnabled,
     locationCaptureStatus,
     apiBaseUrl: resolvedUrl,
+    portalUrl: resolveEmployeePortalUrl(),
     isPackaged: app.isPackaged,
-    stats: store?.todaySummary(utcDayStartIso()) ?? {
+    stats: store?.todaySummary(currentBusinessDayBounds.startUtc, currentBusinessDayBounds.endUtc) ?? {
       activeSeconds: 0,
       idleSeconds: 0,
+      unverifiedSeconds: 0,
       pendingCount: 0,
       syncedCount: 0,
       rejectedCount: 0,
@@ -176,6 +199,15 @@ function publish() {
 
 function saveCredentials() {
   if (credentials) credentialStore.save(credentials);
+}
+
+function saveSettings() {
+  if (!settingsPath) return;
+  fs.writeFileSync(settingsPath, JSON.stringify({
+    sampleIntervalSeconds,
+    businessTimeZone,
+    ...(configuredApiBaseUrl ? { apiBaseUrl: configuredApiBaseUrl } : {}),
+  }), { mode: 0o600 });
 }
 
 function validLease(lease, deviceId) {
@@ -450,8 +482,7 @@ async function handleDeepLink(url) {
   if (!intent || !sessionLifecycle) return;
   showWindow();
   if (intent.type === 'pair') {
-    await pairFromDeepLink(intent);
-    return;
+    return pairFromDeepLink(intent);
   }
   try {
     const result = await sessionLifecycle.handle(url);
@@ -462,7 +493,7 @@ async function handleDeepLink(url) {
       try {
         await heartbeatNow();
         heartbeatRetryCapMs = INITIAL_HEARTBEAT_RETRY_MS;
-        scheduleHeartbeat(heartbeatIntervalMs);
+        scheduleHeartbeat(nextHeartbeatDelay());
       } catch {
         heartbeatRetryCapMs = nextBackoffCap(heartbeatRetryCapMs, INITIAL_HEARTBEAT_RETRY_MS, MAX_HEARTBEAT_RETRY_MS);
         scheduleHeartbeat(jitteredBackoff(heartbeatRetryCapMs, INITIAL_HEARTBEAT_RETRY_MS, MAX_HEARTBEAT_RETRY_MS));
@@ -487,10 +518,12 @@ async function pairFromDeepLink(intent) {
     deviceUuid = intent.clientDeviceUuid;
     networkState = 'online';
     lastMessage = 'Desktop paired securely. Sign in to the HRMS to link a work session.';
+    scheduleHeartbeat(0);
   } else if (result.status === 'already_paired') lastMessage = 'This desktop is already paired. Revoke it before pairing another account.';
   else if (result.status === 'encryption_unavailable') lastMessage = 'Operating-system credential encryption is unavailable. Pairing was not completed.';
   else lastMessage = 'Secure pairing failed or expired. Return to the HRMS and start a fresh pairing.';
   publish();
+  return result;
 }
 
 function normalizeServerState(state) {
@@ -519,6 +552,7 @@ async function flushPending({ maxBatches = MAX_BATCHES_PER_SYNC, timeoutMs = 150
             connection_state: row.connectivity_state,
             started_at_utc: utcMicros(row.started_at_utc),
             ended_at_utc: utcMicros(row.ended_at_utc),
+            ...(row.end_reason ? { end_reason: row.end_reason } : {}),
           })),
         }, timeoutMs);
       } catch (error) {
@@ -557,7 +591,7 @@ async function rotateIfRequired() {
 }
 
 async function heartbeatNow() {
-  if (heartbeatInFlight || !credentials?.accessToken || !Number.isInteger(credentials.systemAccessSessionId)) return;
+  if (heartbeatInFlight || !credentials?.accessToken) return;
   heartbeatInFlight = true;
   try {
     const activityState = engine.activeInterval?.state ?? 'unknown';
@@ -577,6 +611,39 @@ async function heartbeatNow() {
       credentials.systemAccessSessionId,
       { locationSharingEnabled, locationSample },
     );
+    if (await consumePendingHandoff(response, Number.isInteger(credentials?.systemAccessSessionId), sessionLifecycle)) {
+        networkState = 'online';
+        lastMessage = 'Desktop connected to the signed-in portal. Clock in and select System Work to start activity tracking.';
+        publish();
+        scheduleHeartbeat(0);
+        return;
+    }
+    if (typeof response?.business_timezone === 'string') {
+      try {
+        const calculatedBounds = businessDayBounds(new Date(), response.business_timezone);
+        const startMs = Date.parse(response.business_day_start_utc);
+        const endMs = Date.parse(response.business_day_end_utc);
+        if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs
+          || endMs - startMs < 20 * 60 * 60 * 1000 || endMs - startMs > 28 * 60 * 60 * 1000) {
+          throw new Error('Invalid business-day bounds.');
+        }
+        const timezoneChanged = businessTimeZone !== response.business_timezone;
+        businessTimeZone = response.business_timezone;
+        currentBusinessDayBounds = { startUtc: new Date(startMs).toISOString(), endUtc: new Date(endMs).toISOString() };
+        if (timezoneChanged) saveSettings();
+        if (Date.now() >= Date.parse(currentBusinessDayBounds.endUtc)) currentBusinessDayBounds = calculatedBounds;
+      } catch {
+        // Keep the last trusted business-day boundary if a server config is malformed.
+      }
+    }
+    const serverIdleThreshold = Number(response?.idle_threshold_seconds);
+    if (Number.isInteger(serverIdleThreshold) && serverIdleThreshold > 0) {
+      idleThresholdConfirmed = true;
+      if (serverIdleThreshold !== idleThresholdSeconds) {
+        idleThresholdSeconds = serverIdleThreshold;
+        resetSampler();
+      }
+    }
     networkState = response?.connection_state === 'online' ? 'online' : 'unknown';
     lastServerWorkState = response?.work_state ?? 'unknown';
     locationSampleRequired = response?.location_sample_required === true;
@@ -590,7 +657,7 @@ async function heartbeatNow() {
       locationCaptureStatus = response?.location_status ?? (locationSample ? 'checking' : 'waiting_for_location');
       if (!locationSample) latestLocationSample = null;
     }
-    if (response?.browser_session_active === false) {
+    if (response?.browser_session_active === false && Number.isInteger(credentials.systemAccessSessionId)) {
       clearBoundSession();
       lastMessage = 'The browser session ended or expired. Collection stopped; local records are preserved.';
       publish();
@@ -617,7 +684,10 @@ async function heartbeatNow() {
     void pendingSync.then(() => publish());
   } catch (error) {
     networkState = 'offline';
-    lastMessage = 'HRMS connection unavailable. Any collection stops when the signed offline authorization expires.';
+    const failure = Number.isInteger(error?.status)
+      ? `HTTP ${error.status}`
+      : error?.name === 'TimeoutError' ? 'request timed out' : 'network request failed';
+    lastMessage = `HRMS heartbeat failed (${failure}). Any collection stops when the signed offline authorization expires.`;
     if (error?.status === 401 || error?.status === 403) {
       clearLocalAuthorization();
       void requestQuit('desktop_authorization_revoked', { clearSession: true });
@@ -629,15 +699,21 @@ async function heartbeatNow() {
   }
 }
 
+function nextHeartbeatDelay() {
+  return Number.isInteger(credentials?.systemAccessSessionId) && !engine?.eligibility
+    ? WAITING_FOR_WORK_HEARTBEAT_MS
+    : heartbeatIntervalMs;
+}
+
 function scheduleHeartbeat(delayMs = 0) {
   if (heartbeatTimer) clearTimeout(heartbeatTimer);
   heartbeatTimer = setTimeout(async () => {
     try {
       await heartbeatNow();
       heartbeatRetryCapMs = INITIAL_HEARTBEAT_RETRY_MS;
-      if (credentials?.systemAccessSessionId) scheduleHeartbeat(heartbeatIntervalMs);
+      if (credentials?.accessToken) scheduleHeartbeat(nextHeartbeatDelay());
     } catch {
-      if (credentials?.systemAccessSessionId) {
+      if (credentials?.accessToken) {
         const delay = jitteredBackoff(heartbeatRetryCapMs, INITIAL_HEARTBEAT_RETRY_MS, MAX_HEARTBEAT_RETRY_MS);
         heartbeatRetryCapMs = nextBackoffCap(heartbeatRetryCapMs, INITIAL_HEARTBEAT_RETRY_MS, MAX_HEARTBEAT_RETRY_MS);
         scheduleHeartbeat(delay);
@@ -672,6 +748,13 @@ function scheduleSync(delayMs = INITIAL_SYNC_RETRY_MS) {
 function registerIpc() {
   ipcMain.handle('desktop:get-status', (event) => {
     if (!isTrustedRenderer(event)) throw new Error('Untrusted renderer.');
+    return snapshot();
+  });
+  ipcMain.handle('desktop:open-portal', async (event) => {
+    if (!isTrustedRenderer(event)) throw new Error('Untrusted renderer.');
+    const portalUrl = resolveEmployeePortalUrl();
+    if (!portalUrl) throw new Error('A secure EEV portal URL is not configured.');
+    await shell.openExternal(portalUrl);
     return snapshot();
   });
   ipcMain.handle('desktop:update-check', async (event) => {
@@ -793,23 +876,30 @@ function registerIpc() {
     const trimmed = typeof rawLink === 'string' ? rawLink.trim() : '';
     const intent = parseDeepLink(trimmed);
     if (!intent) throw new Error('Enter a valid eevworkforce:// pairing or session link from the web portal.');
-    await handleDeepLink(trimmed);
+    const result = await handleDeepLink(trimmed);
+    if (intent.type === 'pair' && result?.status === 'already_paired') {
+      throw new Error('This EEV app is already paired to an account. Revoke the existing device in EEV before pairing a different employee.');
+    }
+    if (intent.type === 'pair' && result?.status !== 'paired') {
+      throw new Error('Pairing was not completed. Check the link expiry and your connection, then create a new link in the portal.');
+    }
     return snapshot();
   });
   ipcMain.handle('desktop:sync-now', async (event) => {
     if (!isTrustedRenderer(event)) throw new Error('Untrusted renderer.');
     if (!credentials?.accessToken) throw new Error('Pair this desktop with the web portal before syncing.');
-    if (Number.isInteger(credentials.systemAccessSessionId)) {
-      await heartbeatNow();
-    } else {
-      await flushPending();
-      lastMessage = 'Device credential verified. Sign in on the web portal or link a session to start activity tracking.';
+    await heartbeatNow();
+    if (!Number.isInteger(credentials.systemAccessSessionId)) {
+      lastMessage = 'Device is online. Open the web portal to link this browser session; activity collection is still paused.';
     }
     publish();
     return snapshot();
   });
   ipcMain.handle('desktop:set-settings', (event, settings) => {
     if (!isTrustedRenderer(event)) throw new Error('Untrusted renderer.');
+    if (settings && (Object.hasOwn(settings, 'idleThresholdSeconds') || Object.hasOwn(settings, 'idle_threshold_seconds'))) {
+      throw new Error('The idle threshold is controlled by HRMS and cannot be changed on this device.');
+    }
     const sampleInterval = Number(settings?.sampleIntervalSeconds);
     if (!Number.isInteger(sampleInterval) || sampleInterval < 2 || sampleInterval > 60) {
       throw new Error('Choose a sampling interval from 2 to 60 seconds.');
@@ -823,11 +913,7 @@ function registerIpc() {
       }
     }
     sampleIntervalSeconds = sampleInterval;
-    fs.writeFileSync(settingsPath, JSON.stringify({
-      idleThresholdSeconds,
-      sampleIntervalSeconds,
-      ...(configuredApiBaseUrl ? { apiBaseUrl: configuredApiBaseUrl } : {}),
-    }), { mode: 0o600 });
+    saveSettings();
     resetSampler();
     return snapshot();
   });
@@ -853,7 +939,16 @@ if (protocolRegistration.primary) {
       const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
       if (Number.isInteger(settings.sampleIntervalSeconds) && settings.sampleIntervalSeconds >= 2 && settings.sampleIntervalSeconds <= 60) sampleIntervalSeconds = settings.sampleIntervalSeconds;
       if (typeof settings.apiBaseUrl === 'string' && settings.apiBaseUrl.trim()) configuredApiBaseUrl = settings.apiBaseUrl.trim();
+      if (typeof settings.businessTimeZone === 'string') {
+        try {
+          currentBusinessDayBounds = businessDayBounds(new Date(), settings.businessTimeZone);
+          businessTimeZone = settings.businessTimeZone;
+        } catch {}
+      }
     } catch {}
+    // Drop the idle threshold saved by older review builds. Only the server's
+    // heartbeat policy may set idleThresholdSeconds in this process.
+    saveSettings();
     engine = new ActivityEngine({
       store,
       connectivityState: () => networkState === 'online' ? 'connected' : networkState,
@@ -910,6 +1005,8 @@ if (protocolRegistration.primary) {
       clearBoundSession();
       lastMessage = 'The desktop is not tracking a work session. Open the HRMS and start a new session to continue.';
       publish();
+    } else if (initialLinks.length === 0 && credentials?.accessToken) {
+      void restoreSessionAuthorization();
     }
   });
 
@@ -942,4 +1039,33 @@ function configureSignedUpdates() {
     updateState = { status: 'unavailable', version: null, percent: null };
     publish();
   });
+}
+
+async function restoreSessionAuthorization() {
+  try {
+    await heartbeatNow();
+    heartbeatRetryCapMs = INITIAL_HEARTBEAT_RETRY_MS;
+    if (credentials?.accessToken) scheduleHeartbeat(nextHeartbeatDelay());
+  } catch (error) {
+    if (error?.status === 401 || error?.status === 403 || !credentials?.accessToken) return;
+
+    if (!Number.isInteger(credentials.systemAccessSessionId)) {
+      const delay = jitteredBackoff(heartbeatRetryCapMs, INITIAL_HEARTBEAT_RETRY_MS, MAX_HEARTBEAT_RETRY_MS);
+      heartbeatRetryCapMs = nextBackoffCap(heartbeatRetryCapMs, INITIAL_HEARTBEAT_RETRY_MS, MAX_HEARTBEAT_RETRY_MS);
+      scheduleHeartbeat(delay);
+      publish();
+      return;
+    }
+
+    if (applyStoredLease()) {
+      lastMessage = 'The HRMS is unavailable. The prior server-signed work authorization remains valid for a limited time.';
+    } else {
+      engine?.setEligibility({ authorized: false, connected: false, workMode: 'unknown' });
+      lastMessage = 'The HRMS is unavailable. Activity collection is paused until authorization can be checked.';
+    }
+    const delay = jitteredBackoff(heartbeatRetryCapMs, INITIAL_HEARTBEAT_RETRY_MS, MAX_HEARTBEAT_RETRY_MS);
+    heartbeatRetryCapMs = nextBackoffCap(heartbeatRetryCapMs, INITIAL_HEARTBEAT_RETRY_MS, MAX_HEARTBEAT_RETRY_MS);
+    scheduleHeartbeat(delay);
+    publish();
+  }
 }

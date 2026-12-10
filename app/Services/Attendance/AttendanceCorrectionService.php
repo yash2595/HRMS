@@ -10,11 +10,13 @@ use App\Models\User;
 use App\Services\Employees\EmployeeScopedAuthorization;
 use App\Services\Employees\NotificationPublisher;
 use App\Services\Employees\OrganizationAudit;
+use App\Services\Desktop\DesktopSessionHandoffService;
 use App\Support\Attendance\AttendanceSessionWindow;
 use Carbon\CarbonImmutable;
 use DateTimeImmutable;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
@@ -176,8 +178,28 @@ class AttendanceCorrectionService
                 'boundary' => $correction->boundary,
                 'at_utc' => $session?->{$boundaryColumn},
                 'source' => $session?->{$sourceColumn},
+                'desktop_device_id' => $session?->desktop_device_id,
+                'desktop_pairing_enforced' => Schema::hasColumn('attendance_sessions', 'desktop_pairing_enforced')
+                    ? (bool) $session?->desktop_pairing_enforced
+                    : null,
             ];
             if ($decision === 'approved') {
+                if ($correction->boundary === 'check_in' && in_array($correction->action, ['add', 'change'], true)
+                    && $session !== null && $session->check_out_at_utc === null) {
+                    $desktopHandoffs = app(DesktopSessionHandoffService::class);
+                    $pairedDevice = $desktopHandoffs->freshPairedDeviceForEmployee((int) $employee->getKey());
+                    $exemption = $desktopHandoffs->activeDesktopClockInExemption((int) $employee->getKey());
+                    if ($pairedDevice === null && $exemption === null) {
+                        throw new \Illuminate\Http\Exceptions\HttpResponseException(response()->json([
+                            'message' => 'An open check-in requires the employee’s active paired desktop or an approved HR desktop exemption.',
+                            'error_code' => 'DESKTOP_NOT_PAIRED',
+                        ], 409));
+                    }
+                    $session->desktop_device_id = $pairedDevice['device_id'] ?? null;
+                    if (Schema::hasColumn('attendance_sessions', 'desktop_pairing_enforced')) {
+                        $session->desktop_pairing_enforced = $pairedDevice !== null;
+                    }
+                }
                 $session = $this->applyCorrection($session, $correction);
                 $day->status = 'review_required';
                 $day->save();
@@ -195,6 +217,10 @@ class AttendanceCorrectionService
                 'at_utc' => $session?->{$boundaryColumn},
                 'source' => $session?->{$sourceColumn},
                 'attendance_session_id' => $session?->getKey(),
+                'desktop_device_id' => $session?->desktop_device_id,
+                'desktop_pairing_enforced' => Schema::hasColumn('attendance_sessions', 'desktop_pairing_enforced')
+                    ? (bool) $session?->desktop_pairing_enforced
+                    : null,
             ]);
             if ($decision === 'approved') {
                 DB::afterCommit(fn () => app(AttendanceReconciliationService::class)->refreshFromSource(

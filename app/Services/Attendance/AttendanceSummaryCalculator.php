@@ -41,7 +41,7 @@ class AttendanceSummaryCalculator
         }
 
         $sessionOverlap = $this->hasOverlap($intervals);
-        $sessionSeconds = $this->unionSeconds($intervals);
+        $sessionMicroseconds = $this->unionMicroseconds($intervals);
 
         $breakIntervals = [];
         foreach ($breaks as $break) {
@@ -53,7 +53,7 @@ class AttendanceSummaryCalculator
         }
 
         $breakOverlap = $this->hasOverlap($breakIntervals);
-        $recordedBreakSeconds = $this->intersectionUnionSeconds($breakIntervals, $intervals);
+        $recordedBreakMicroseconds = $this->intersectionUnionMicroseconds($breakIntervals, $intervals);
         $scheduledBreak = (int) ($schedule['shift']['break_duration_minutes'] ?? 0);
         $expected = $schedule['shift']['expected_working_minutes'] ?? null;
         $scheduledStart = isset($schedule['start_at_utc']) ? $this->utc($schedule['start_at_utc']) : null;
@@ -67,13 +67,15 @@ class AttendanceSummaryCalculator
             'missing_boundary_count' => $missingBoundaries,
             'expected_working_minutes' => is_numeric($expected) ? (int) $expected : null,
             'scheduled_break_minutes' => $schedule === null ? null : $scheduledBreak,
-            'recorded_break_minutes' => intdiv($recordedBreakSeconds, 60),
-            'actual_working_minutes' => intdiv(max(0, $sessionSeconds - $recordedBreakSeconds), 60),
+            'recorded_break_minutes' => intdiv($recordedBreakMicroseconds, 60_000_000),
+            'actual_working_minutes' => intdiv(max(0, $sessionMicroseconds - $recordedBreakMicroseconds), 60_000_000),
             'late_minutes' => $scheduledStart !== null && $firstCheckIn !== null
-                ? max(0, (int) ceil(($firstCheckIn->getTimestamp() - ($scheduledStart->getTimestamp() + ($arrivalGrace * 60))) / 60))
+                ? max(0, (int) ceil(($this->timestampMicroseconds($firstCheckIn) - $this->timestampMicroseconds($scheduledStart)
+                    - ($arrivalGrace * 60 * 1_000_000)) / 60_000_000))
                 : null,
             'early_departure_minutes' => $scheduledEnd !== null && $lastCheckOut !== null
-                ? max(0, (int) ceil((($scheduledEnd->getTimestamp() - ($departureGrace * 60)) - $lastCheckOut->getTimestamp()) / 60))
+                ? max(0, (int) ceil(($this->timestampMicroseconds($scheduledEnd) - $this->timestampMicroseconds($lastCheckOut)
+                    - ($departureGrace * 60 * 1_000_000)) / 60_000_000))
                 : null,
             'is_weekly_off' => (bool) ($schedule['is_weekly_off'] ?? false),
             'conflicting_intervals' => $sessionOverlap || $breakOverlap,
@@ -96,14 +98,14 @@ class AttendanceSummaryCalculator
     }
 
     /** @param list<array{0: DateTimeImmutable, 1: DateTimeImmutable}> $intervals */
-    private function unionSeconds(array $intervals): int
+    private function unionMicroseconds(array $intervals): int
     {
         if ($intervals === []) {
             return 0;
         }
 
         usort($intervals, static fn (array $left, array $right): int => $left[0] <=> $right[0]);
-        $seconds = 0;
+        $microseconds = 0;
         [$start, $end] = array_shift($intervals);
         foreach ($intervals as [$nextStart, $nextEnd]) {
             if ($nextStart <= $end) {
@@ -113,18 +115,18 @@ class AttendanceSummaryCalculator
 
                 continue;
             }
-            $seconds += max(0, $end->getTimestamp() - $start->getTimestamp());
+            $microseconds += max(0, $this->timestampMicroseconds($end) - $this->timestampMicroseconds($start));
             [$start, $end] = [$nextStart, $nextEnd];
         }
-        $seconds += max(0, $end->getTimestamp() - $start->getTimestamp());
+        $microseconds += max(0, $this->timestampMicroseconds($end) - $this->timestampMicroseconds($start));
 
-        return $seconds;
+        return $microseconds;
     }
 
     /** @param list<array{0: DateTimeImmutable, 1: DateTimeImmutable}> $breaks
      * @param  list<array{0: DateTimeImmutable, 1: DateTimeImmutable}>  $sessions
      */
-    private function intersectionUnionSeconds(array $breaks, array $sessions): int
+    private function intersectionUnionMicroseconds(array $breaks, array $sessions): int
     {
         $intersections = [];
         foreach ($breaks as [$breakStart, $breakEnd]) {
@@ -137,7 +139,7 @@ class AttendanceSummaryCalculator
             }
         }
 
-        return $this->unionSeconds($intersections);
+        return $this->unionMicroseconds($intersections);
     }
 
     private function utc(DateTimeInterface|string|null $value): ?DateTimeImmutable
@@ -151,5 +153,10 @@ class AttendanceSummaryCalculator
         }
 
         return CarbonImmutable::parse($value, 'UTC')->utc()->toDateTimeImmutable();
+    }
+
+    private function timestampMicroseconds(DateTimeImmutable $value): int
+    {
+        return ($value->getTimestamp() * 1_000_000) + (int) $value->format('u');
     }
 }

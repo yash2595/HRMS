@@ -25,7 +25,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
-use Laravel\Sanctum\Sanctum;
+use Laravel\Sanctum\TransientToken;
 use PDO;
 use Spatie\Permission\Models\Role;
 use Spatie\Permission\PermissionRegistrar;
@@ -196,6 +196,7 @@ class ProjectManagementTest extends TestCase
         sleep(1); // The existing assignment timestamps have one-second precision.
         $this->postJson($url.'/reassign', [
             'employee_id' => $second['employee']->id, 'team_id' => $org['team']->id,
+            'reason' => 'Correcting the task assignment after review.',
         ])->assertOk();
         $this->assertSame(2, DB::table('project_task_assignments')->where('project_task_id', $task['id'])->count());
         $this->getJson($url.'/assignments')->assertOk()->assertJsonPath('meta.total', 2);
@@ -205,6 +206,7 @@ class ProjectManagementTest extends TestCase
                 'pending_reviews', 'deliverables', 'recent_reassignments']]);
         $this->postJson($url.'/reassign', [
             'employee_id' => $second['employee']->id, 'team_id' => $org['team']->id,
+            'reason' => 'Repeat assignment should still conflict.',
         ])->assertStatus(409);
         $this->authenticate($first['user'], 'Employee');
         $this->getJson($url)->assertNotFound();
@@ -1201,7 +1203,7 @@ class ProjectManagementTest extends TestCase
         $this->authenticate($worker['user'], 'Employee');
         $accessSessionId = $this->createTaskTimerAccessSession((int) $worker['employee']->id, true);
         $attendance = $this->createTaskTimerAttendance((int) $worker['employee']->id, (int) $worker['employee']->office_id);
-        $outsiderAccessSessionId = $this->createTaskTimerAccessSession((int) $outsider['employee']->id);
+        $workerBrowserSessionId = app('session')->driver()->getId();
         $outsiderAttendance = $this->createTaskTimerAttendance((int) $outsider['employee']->id, (int) $outsider['employee']->office_id);
         $client = ['source' => 'browser', 'system_access_session_id' => $accessSessionId, 'desktop_device_id' => null];
         $firstEvent = (string) Str::uuid();
@@ -1244,8 +1246,54 @@ class ProjectManagementTest extends TestCase
                     ->where('employee_id', $worker['employee']->id)->whereNull('ended_at_utc')->count());
             }
 
+            $sessionVerifier = new class extends \App\Services\Employees\SystemAccessSessionService
+            {
+                public ?string $observedSessionId = null;
+                public ?string $observedSessionCookie = null;
+                public ?int $matchedSessionId = null;
+
+                public function activeSessionIdForEmployee(int $employeeId, \Illuminate\Http\Request $request): ?int
+                {
+                    $this->observedSessionId = $request->session()->getId();
+                    $this->observedSessionCookie = $request->cookie(config('session.cookie'));
+                    $this->matchedSessionId = parent::activeSessionIdForEmployee($employeeId, $request);
+
+                    return $this->matchedSessionId;
+                }
+            };
+            $this->app->instance(\App\Services\Employees\SystemAccessSessionService::class, $sessionVerifier);
+            $pauseEvent = (string) Str::uuid();
+            $this->withCookie(config('session.cookie'), $workerBrowserSessionId)->withCredentials();
+            $pauseResponse = $this->postJson('/api/v1/attendance/me/task-time/pause-on-tab-close', ['event_id' => $pauseEvent], ['Origin' => 'http://localhost']);
+            $this->assertSame(200, $pauseResponse->status(), $pauseResponse->getContent()
+                .' request-session='.$sessionVerifier->observedSessionId
+                .' request-cookie='.$sessionVerifier->observedSessionCookie
+                .' expected-session='.$workerBrowserSessionId
+                .' matched-access-session='.$sessionVerifier->matchedSessionId);
+            $this->assertSame($workerBrowserSessionId, $sessionVerifier->observedSessionId);
+            $paused = $pauseResponse->json('data');
+            $this->assertSame('paused', $paused['end_reason']);
+            $pauseReplay = $tracking->pauseCurrent($worker['user'], $pauseEvent, $client);
+            $this->assertSame($paused['id'], $pauseReplay?->id);
+            $this->assertNull($tracking->current($worker['user']));
+            $resumed = $tracking->resume($worker['user'], (int) $project['id'], (int) $task['id'], (string) Str::uuid(), $client);
+            $stopEvent = (string) Str::uuid();
+            usleep(100000);
+            $stopped = $tracking->stop($worker['user'], (int) $project['id'], (int) $task['id'], $stopEvent, $client);
+            $stopReplay = $tracking->stop($worker['user'], (int) $project['id'], (int) $task['id'], $stopEvent, $client);
+            $this->assertSame($stopped->id, $stopReplay->id);
+            $this->assertSame('paused', DB::table('employee_task_time_intervals')->where('id', $first->id)->value('end_reason'));
+            $this->assertSame('stopped', DB::table('employee_task_time_intervals')->where('id', $resumed->id)->value('end_reason'));
+            $this->assertNotNull(DB::table('employee_task_time_intervals')->where('id', $resumed->id)->value('ended_at_utc'));
+            $this->assertNull($tracking->current($worker['user']));
+            $this->postJson('/api/v1/projects/'.$project['id'].'/tasks/'.$task['id'].'/task-time/start',
+                ['event_id' => (string) Str::uuid(), 'employee_id' => $worker['employee']->id], ['Origin' => 'http://localhost'])
+                ->assertUnprocessable()->assertJsonValidationErrors('employee_id');
+
             $this->authenticate($outsider['user'], 'Employee');
-            $this->getJson('/api/v1/attendance/me/task-time/current')->assertOk()->assertJsonPath('data', null);
+            $outsiderAccessSessionId = $this->createTaskTimerAccessSession((int) $outsider['employee']->id, true);
+            $currentTimer = $this->getJson('/api/v1/attendance/me/task-time/current', ['Origin' => 'http://localhost']);
+            $this->assertSame(401, $currentTimer->status(), $currentTimer->getContent());
             try {
                 app(EmployeeTaskTimeTrackingService::class)->start(
                     $outsider['user'], (int) $project['id'], (int) $task['id'], (string) Str::uuid(),
@@ -1282,28 +1330,6 @@ class ProjectManagementTest extends TestCase
                 'created_at' => $invalidStart->format('Y-m-d H:i:s.u'),
                 'updated_at' => $invalidStart->format('Y-m-d H:i:s.u'),
             ]), QueryException::class);
-
-            $this->authenticate($worker['user'], 'Employee');
-            $pauseEvent = (string) Str::uuid();
-            $paused = $this->postJson('/api/v1/attendance/me/task-time/pause-on-tab-close', ['event_id' => $pauseEvent])
-                ->assertOk()->json('data');
-            $this->assertSame('paused', $paused['end_reason']);
-            $pauseReplay = $tracking->pauseCurrent($worker['user'], $pauseEvent, $client);
-            $this->assertSame($paused['id'], $pauseReplay?->id);
-            $this->assertNull($tracking->current($worker['user']));
-            $resumed = $tracking->resume($worker['user'], (int) $project['id'], (int) $task['id'], (string) Str::uuid(), $client);
-            $stopEvent = (string) Str::uuid();
-            usleep(100000);
-            $stopped = $tracking->stop($worker['user'], (int) $project['id'], (int) $task['id'], $stopEvent, $client);
-            $stopReplay = $tracking->stop($worker['user'], (int) $project['id'], (int) $task['id'], $stopEvent, $client);
-            $this->assertSame($stopped->id, $stopReplay->id);
-            $this->assertSame('paused', DB::table('employee_task_time_intervals')->where('id', $first->id)->value('end_reason'));
-            $this->assertSame('stopped', DB::table('employee_task_time_intervals')->where('id', $resumed->id)->value('end_reason'));
-            $this->assertNotNull(DB::table('employee_task_time_intervals')->where('id', $resumed->id)->value('ended_at_utc'));
-            $this->assertNull($tracking->current($worker['user']));
-            $this->postJson('/api/v1/projects/'.$project['id'].'/tasks/'.$task['id'].'/task-time/start',
-                ['event_id' => (string) Str::uuid(), 'employee_id' => $worker['employee']->id])
-                ->assertUnprocessable()->assertJsonValidationErrors('employee_id');
         } finally {
             DB::setDefaultConnection('project_test');
             foreach (['project_test_contender', 'project_test'] as $connection) {
@@ -1390,8 +1416,13 @@ class ProjectManagementTest extends TestCase
     private function createTaskTimerAccessSession(int $employeeId, bool $currentSession = false): int
     {
         $session = app('session')->driver();
+        $session->setId(Str::random(40));
         $session->start();
         $fingerprint = $currentSession ? hash('sha256', $session->getId()) : hash('sha256', Str::random(48));
+        if ($currentSession) {
+            $session->save();
+            $this->withCookie(config('session.cookie'), $session->getId())->withCredentials();
+        }
         $now = CarbonImmutable::now('UTC');
 
         return DB::table('system_access_sessions')->insertGetId([
@@ -1447,8 +1478,13 @@ class ProjectManagementTest extends TestCase
     private function authenticate(User $user, string $role): void
     {
         Auth::forgetGuards();
-        $this->selectWorkspaceForTest($user, $role);
-        Sanctum::actingAs($user, [], 'web');
+        app('session')->driver()->forget([
+            'auth.wfh_exempt', 'auth.field_duty_id', 'auth.field_duty_pending',
+            'auth.initial_organization_setup_user_id', 'auth.mfa_verified',
+        ]);
+        $authenticatedUser = $user->fresh()->withAccessToken(new TransientToken);
+        $this->selectWorkspaceForTest($authenticatedUser, $role);
+        $this->actingAs($authenticatedUser, 'web');
     }
 
     private function code(string $prefix): string

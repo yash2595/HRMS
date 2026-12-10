@@ -33,6 +33,7 @@ class AdminAttendanceVisibilityTest extends TestCase
             $table->string('account_status')->default('active');
             $table->boolean('must_change_password')->default(false);
             $table->rememberToken();
+            $table->softDeletes();
             $table->timestamps();
         });
         Schema::create('roles', function (Blueprint $table): void {
