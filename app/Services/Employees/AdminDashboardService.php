@@ -6,7 +6,6 @@ use App\Models\Project;
 use App\Models\User;
 use App\Services\Projects\ProjectAccess;
 use App\Services\Projects\ProjectFinanceService;
-use App\Services\Projects\ProjectWorkService;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
@@ -152,16 +151,15 @@ class AdminDashboardService
     /** @param callable(): Builder $employeeQuery @return array<string, mixed> */
     private function attendanceSummary(callable $employeeQuery, string $from, string $to): array
     {
+        $systemStatus = "COALESCE(reconciliations.system_status, reconciliations.result_status, 'unreconciled')";
         $rows = DB::table('attendance_days as days')
             ->leftJoin('attendance_reconciliations as reconciliations', function ($join): void {
                 $join->on('reconciliations.attendance_day_id', '=', 'days.id')->on('reconciliations.employee_id', '=', 'days.employee_id');
             })
             ->whereIn('days.employee_id', $employeeQuery()->select('employees.id'))
             ->whereBetween('days.work_date', [$from, $to])
-            ->selectRaw("COALESCE(reconciliations.system_status, reconciliations.result_status, 'unreconciled') AS status")
-            ->selectRaw('COUNT(DISTINCT days.id) AS total')
-            ->groupByRaw("COALESCE(reconciliations.system_status, reconciliations.result_status, 'unreconciled')")
-            ->get()
+            ->selectRaw($systemStatus.' AS status')
+            ->selectRaw('COUNT(DISTINCT days.id) AS total')->groupByRaw($systemStatus)->get()
             ->mapWithKeys(fn ($row) => [(string) $row->status => (int) $row->total])->all();
         $finalRows = DB::table('attendance_days as days')
             ->leftJoin('attendance_reconciliations as reconciliations', function ($join): void {
@@ -322,6 +320,7 @@ class AdminDashboardService
                 ->where('project_members.effective_from_utc', '<=', $periodEndUtc)
                 ->where(fn (Builder $period) => $period->whereNull('project_members.effective_to_utc')->orWhere('project_members.effective_to_utc', '>', $periodStartUtc)));
         }
+        $projectIds = (clone $query)->reorder()->select('projects.id');
         $projects = $query->orderBy('projects.project_code')->get();
         $ids = $projects->pluck('id')->map(static fn ($id): int => (int) $id)->all();
 
@@ -346,19 +345,29 @@ class AdminDashboardService
         }
         $bucketTotal = $bucketCounts['active'] + $bucketCounts['completed'] + $bucketCounts['delayed'] + $bucketCounts['on_hold'] + array_sum($bucketCounts['other']);
 
-        $taskPercents = $ids === [] ? collect() : DB::table('project_tasks')->whereIn('project_id', $ids)->whereNotIn('status', config('admin_dashboard.excluded_task_statuses', ['cancelled']))
-            ->select('project_id', 'completion_percent')->orderBy('id')->get()->groupBy('project_id');
-        $allocations = $ids === [] ? [] : DB::table('project_members')->whereIn('project_id', $ids)
+        $taskCompletionByProject = $ids === [] ? [] : DB::table('project_tasks')
+            ->whereIn('project_id', $projectIds)
+            ->whereNotIn('status', config('admin_dashboard.excluded_task_statuses', ['cancelled']))
+            ->select('project_id')
+            ->selectRaw('AVG(CASE WHEN completion_percent IS NULL OR completion_percent < 0 THEN 0 WHEN completion_percent > 100 THEN 100 ELSE completion_percent END) AS average_completion_percent')
+            ->groupBy('project_id')
+            ->pluck('average_completion_percent', 'project_id')->all();
+        $allocationCounts = $ids === [] ? collect() : DB::table('project_members')->whereIn('project_id', $projectIds)
             ->whereIn('status', config('admin_dashboard.active_membership_statuses', ['active', 'scheduled']))
             ->where('effective_from_utc', '<=', $periodEndUtc)
             ->where(fn (Builder $period) => $period->whereNull('effective_to_utc')->orWhere('effective_to_utc', '>', $periodStartUtc))
             ->select('project_id')->selectRaw('COUNT(DISTINCT employee_id) AS employee_count')
-            ->groupBy('project_id')->get()->mapWithKeys(fn ($row) => [(int) $row->project_id => (int) $row->employee_count])->all();
-        $uniqueAllocated = $ids === [] ? 0 : (int) DB::table('project_members')->whereIn('project_id', $ids)
-            ->whereIn('status', config('admin_dashboard.active_membership_statuses', ['active', 'scheduled']))
-            ->where('effective_from_utc', '<=', $periodEndUtc)
-            ->where(fn (Builder $period) => $period->whereNull('effective_to_utc')->orWhere('effective_to_utc', '>', $periodStartUtc))
-            ->distinct()->count('employee_id');
+            ->groupByRaw('project_id WITH ROLLUP')->get();
+        $allocations = [];
+        $uniqueAllocated = 0;
+        foreach ($allocationCounts as $allocationCount) {
+            if ($allocationCount->project_id === null) {
+                $uniqueAllocated = (int) $allocationCount->employee_count;
+
+                continue;
+            }
+            $allocations[(int) $allocationCount->project_id] = (int) $allocationCount->employee_count;
+        }
         $managerCounts = $projects->filter(fn ($project) => $project->project_manager_employee_id !== null)
             ->groupBy('project_manager_employee_id')->map(fn ($items): int => $items->count());
         $managerIds = $managerCounts->keys()->map(static fn ($id): int => (int) $id)->all();
@@ -369,14 +378,12 @@ class AdminDashboardService
             'project_count' => $count,
         ])->values()->all();
 
-        $rows = $projects->map(function ($project) use ($taskPercents, $allocations): array {
-            $percents = ($taskPercents->get($project->id) ?? collect())->pluck('completion_percent')->map(static fn ($v): int => (int) $v)->all();
-
+        $rows = $projects->map(function ($project) use ($taskCompletionByProject, $allocations): array {
             return [
                 'project_id' => (int) $project->id, 'project_code' => (string) $project->project_code,
                 'project_name' => (string) $project->name, 'client_or_partner' => (string) ($project->client_or_partner ?? ''),
                 'status' => (string) $project->status,
-                'completion_percent' => ProjectWorkService::computeCompletionPercent($percents),
+                'completion_percent' => max(0, min(100, (int) round((float) ($taskCompletionByProject[$project->id] ?? 0)))),
                 'allocated_employee_count' => $allocations[(int) $project->id] ?? 0,
                 'starts_on' => $project->starts_on, 'ends_on' => $project->ends_on,
             ];

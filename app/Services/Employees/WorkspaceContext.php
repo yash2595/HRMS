@@ -9,7 +9,6 @@ use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Http\Request;
 use Illuminate\Session\Store;
 use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Spatie\Permission\Contracts\Permission as PermissionContract;
 use Spatie\Permission\Models\Role;
@@ -391,29 +390,20 @@ class WorkspaceContext
     /** @return Collection<int, Role> */
     private function assignedRoles(User $user): Collection
     {
-        if (! app()->environment('testing')) {
-            /** @var list<array{id: int, name: string, guard_name: string}> $rows */
-            $rows = Cache::remember(
-                'workspace.user_roles.v2.'.$user->getKey(),
-                app()->isProduction() ? 60 : 20,
-                static fn (): array => $user->roles()
-                    ->where('roles.guard_name', 'web')
-                    ->get(['roles.id', 'roles.name', 'roles.guard_name'])
-                    ->map(static fn (Role $role): array => [
-                        'id' => (int) $role->getKey(),
-                        'name' => (string) $role->name,
-                        'guard_name' => (string) $role->guard_name,
-                    ])
-                    ->values()
-                    ->all(),
-            );
-
-            return Role::hydrate($rows);
+        $request = app('request');
+        $cacheKey = 'workspace.assigned_roles.'.$user->getKey();
+        $cached = $request->attributes->get($cacheKey);
+        if ($cached instanceof Collection) {
+            return $cached;
         }
 
-        return $user->roles()
+        $roles = $user->roles()
             ->where('roles.guard_name', 'web')
-            ->get();
+            ->get(['roles.id', 'roles.name', 'roles.guard_name']);
+
+        $request->attributes->set($cacheKey, $roles);
+
+        return $roles;
     }
 
     private function isAssignedRole(User $user, int $roleId, bool $lock = false): bool
@@ -443,33 +433,29 @@ class WorkspaceContext
      */
     private function permissionsByRole(array $roleIds): array
     {
+        $roleIds = array_values(array_unique(array_map('intval', $roleIds)));
         if ($roleIds === []) {
             return [];
         }
 
-        if (! app()->environment('testing')) {
-            $result = [];
-            $missing = [];
-            $cacheKeys = [];
-            foreach ($roleIds as $roleId) {
-                $id = (int) $roleId;
-                $cacheKeys[$id] = 'workspace.role_perms.'.$id;
+        $request = app('request');
+        $permissionNamesByRole = $request->attributes->get('workspace.permission_names_by_role', []);
+        if (! is_array($permissionNamesByRole)) {
+            $permissionNamesByRole = [];
+        }
+
+        $result = [];
+        $missing = [];
+        foreach ($roleIds as $roleId) {
+            if (array_key_exists($roleId, $permissionNamesByRole)) {
+                $result[$roleId] = $permissionNamesByRole[$roleId];
+            } else {
+                $missing[] = $roleId;
             }
-            $hits = Cache::many(array_values($cacheKeys));
-            foreach ($cacheKeys as $id => $cacheKey) {
-                $cached = $hits[$cacheKey] ?? null;
-                if (is_array($cached)) {
-                    $result[$id] = $cached;
-                } else {
-                    $missing[] = $id;
-                }
-            }
-            if ($missing === []) {
-                return $result;
-            }
-            $roleIds = $missing;
-        } else {
-            $result = [];
+        }
+
+        if ($missing === []) {
+            return $result;
         }
 
         $tables = config('permission.table_names');
@@ -479,7 +465,7 @@ class WorkspaceContext
 
         $fetched = DB::table($tables['role_has_permissions'].' as role_permissions')
             ->join($tables['permissions'].' as permissions', 'permissions.id', '=', 'role_permissions.'.$permissionPivot)
-            ->whereIn('role_permissions.'.$rolePivot, $roleIds)
+            ->whereIn('role_permissions.'.$rolePivot, $missing)
             ->where('permissions.guard_name', 'web')
             ->get([
                 'role_permissions.'.$rolePivot.' as role_id',
@@ -489,14 +475,12 @@ class WorkspaceContext
             ->map(static fn ($rows): array => $rows->pluck('name')->sort(SORT_STRING)->values()->all())
             ->all();
 
-        foreach ($roleIds as $roleId) {
-            $id = (int) $roleId;
-            $perms = $fetched[$id] ?? [];
-            $result[$id] = $perms;
-            if (! app()->environment('testing')) {
-                Cache::put('workspace.role_perms.'.$id, $perms, app()->isProduction() ? 120 : 20);
-            }
+        foreach ($missing as $id) {
+            $result[$id] = $fetched[$id] ?? [];
+            $permissionNamesByRole[$id] = $result[$id];
         }
+
+        $request->attributes->set('workspace.permission_names_by_role', $permissionNamesByRole);
 
         return $result;
     }

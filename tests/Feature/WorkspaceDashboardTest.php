@@ -93,8 +93,7 @@ class WorkspaceDashboardTest extends TestCase
             $this->authenticate($user, $role);
             $response = $this->getJson('/api/v1/dashboard')->assertOk()
                 ->assertJsonPath('data.workspace', $role)
-                ->assertJsonPath('data.sections.tcr.availability', in_array($role, ['Employee', 'Team Leader', 'Manager'], true)
-                    ? 'available' : 'unavailable')
+                ->assertJsonPath('data.sections.tcr.availability', 'available')
                 ->assertJsonPath('data.sections.salary.availability', in_array($role, ['Employee', 'HR', 'Admin'], true)
                     ? 'available' : 'unavailable')
                 ->assertJsonPath('data.sections.incentives.availability', $role === 'Employee' ? 'unavailable' : 'available')
@@ -169,8 +168,13 @@ class WorkspaceDashboardTest extends TestCase
         $inspect($response->json('data'));
         $this->assertSame([], $sensitiveKeys);
 
-        $this->get('/api/v1/admin-dashboard/export')->assertOk()
+        $export = $this->get('/api/v1/admin-dashboard/export')->assertOk()
             ->assertHeader('content-type', 'text/csv; charset=UTF-8');
+        $csvHeader = str_getcsv(explode("\n", $export->getContent())[0]);
+        $this->assertSame([
+            'Project', 'Revenue (Earned)', 'Employee Cost', 'Fixed Cost', 'Vendor Cost',
+            'Other Expenses', 'Total Cost', 'Profit/Loss',
+        ], $csvHeader);
     }
 
     public function test_admin_project_finance_matches_section_nine_and_raw_sql_for_three_projects(): void
@@ -183,6 +187,7 @@ class WorkspaceDashboardTest extends TestCase
         $from = CarbonImmutable::parse($to, 'Asia/Kolkata')->subDay()->toDateString();
         $yesterday = CarbonImmutable::parse($to, 'Asia/Kolkata')->subDay()->toDateString();
         $expectedRevenue = [];
+        $expectedReceivables = [];
 
         foreach ([
             ['active', $yesterday, '121.10'],
@@ -213,6 +218,48 @@ class WorkspaceDashboardTest extends TestCase
                 'updated_at' => $now,
             ]);
             $expectedRevenue[$projectId] = $amount;
+
+            if ($index < 2) {
+                DB::table('project_members')->insert([
+                    'project_id' => $projectId,
+                    'employee_id' => $admin->employee->id,
+                    'status' => 'active',
+                    'effective_from_utc' => $now->subDay(),
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ]);
+            }
+
+            if ($index === 0) {
+                DB::table('project_invoices')->insert([
+                    'project_id' => $projectId,
+                    'created_by_user_id' => $admin->id,
+                    'invoice_number' => 'DASH-'.strtoupper(bin2hex(random_bytes(5))),
+                    'issued_on' => $to,
+                    'amount_before_tax' => '250.00',
+                    'tax_amount' => '0.00',
+                    'currency' => 'INR',
+                    'status' => 'issued',
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ]);
+                $expectedReceivables[$projectId] = '250.00';
+            }
+
+            if ($index === 0) {
+                foreach ([['in_progress', 20], ['pending_review', 40], ['cancelled', 100]] as [$taskStatus, $completion]) {
+                    DB::table('project_tasks')->insert([
+                        'project_id' => $projectId,
+                        'assigned_employee_id' => $admin->employee->id,
+                        'assigned_by_user_id' => $admin->id,
+                        'title' => 'Synthetic dashboard completion fixture',
+                        'status' => $taskStatus,
+                        'completion_percent' => $completion,
+                        'created_at' => $now,
+                        'updated_at' => $now,
+                    ]);
+                }
+            }
         }
 
         $response = $this->getJson('/api/v1/admin-dashboard?from='.$from.'&to='.$to.'&per_page=100')->assertOk();
@@ -225,13 +272,23 @@ class WorkspaceDashboardTest extends TestCase
         ] as $widgetPath) {
             $this->assertSame('available', $response->json($widgetPath), 'Dashboard widget unavailable: '.$widgetPath);
         }
-        $financeRows = $response->json('data.finance.table.data');
+        $financeRows = $response->json('data.finance.data.table.data');
         $this->assertIsArray($financeRows);
-        $bucketCounts = $response->json('data.projects.status_buckets');
+        $firstProjectId = (int) array_key_first($expectedRevenue);
+        $projectRows = $response->json('data.projects.data.data');
+        $firstProject = collect($projectRows)->first(fn (array $row): bool => (int) $row['project_id'] === $firstProjectId);
+        $this->assertIsArray($firstProject);
+        $this->assertSame(30, $firstProject['completion_percent']);
+        $projectRowsById = collect($projectRows)->keyBy('project_id');
+        $secondProjectId = (int) array_keys($expectedRevenue)[1];
+        $this->assertSame(1, $projectRowsById->get($firstProjectId)['allocated_employee_count']);
+        $this->assertSame(1, $projectRowsById->get($secondProjectId)['allocated_employee_count']);
+        $this->assertSame(1, $response->json('data.projects.data.employees_allocated_unique'));
+        $bucketCounts = $response->json('data.projects.data.status_buckets');
         $this->assertSame(
             (int) $bucketCounts['active'] + (int) $bucketCounts['completed'] + (int) $bucketCounts['delayed']
                 + (int) $bucketCounts['on_hold'] + array_sum($bucketCounts['other']),
-            (int) $response->json('data.projects.total_projects'),
+            (int) $response->json('data.projects.data.total_projects'),
         );
 
         $earnedTotal = '0.00';
@@ -249,13 +306,17 @@ class WorkspaceDashboardTest extends TestCase
             $this->assertSame($rawSql, $dashboardRow['earned_revenue']);
             $this->assertSame($sectionNine['total_project_cost'], $dashboardRow['total_project_cost']);
             $this->assertSame($sectionNine['profit'], $dashboardRow['profit']);
+            if (isset($expectedReceivables[$projectId])) {
+                $this->assertSame($expectedReceivables[$projectId], $sectionNine['outstanding_receivables']);
+                $this->assertSame($expectedReceivables[$projectId], $dashboardRow['outstanding_receivables']);
+            }
             $earnedTotal = \App\Services\Projects\FinancialDecimal::add($earnedTotal, $rawSql);
         }
 
-        $this->assertSame($earnedTotal, $response->json('data.finance.totals.earned_revenue'));
-        $this->assertGreaterThanOrEqual(1, (int) $response->json('data.projects.status_buckets.delayed'));
-        $this->assertGreaterThanOrEqual(1, (int) $response->json('data.projects.status_buckets.completed'));
-        $this->assertGreaterThanOrEqual(1, (int) $response->json('data.projects.status_buckets.on_hold'));
+        $this->assertSame($earnedTotal, $response->json('data.finance.data.totals.earned_revenue'));
+        $this->assertGreaterThanOrEqual(1, (int) $response->json('data.projects.data.status_buckets.delayed'));
+        $this->assertGreaterThanOrEqual(1, (int) $response->json('data.projects.data.status_buckets.completed'));
+        $this->assertGreaterThanOrEqual(1, (int) $response->json('data.projects.data.status_buckets.on_hold'));
 
         $export = $this->get('/api/v1/admin-dashboard/export?from='.$from.'&to='.$to.'&per_page=100')->assertOk();
         $csvRows = array_map('str_getcsv', preg_split('/\r\n|\n|\r/', trim($export->getContent())) ?: []);
@@ -294,8 +355,9 @@ class WorkspaceDashboardTest extends TestCase
         $hr = $this->employee($designation, 'HR');
         $this->authenticate($hr, 'HR');
         $this->getJson('/api/v1/dashboard?from='.$today.'&to='.$today)->assertOk()
-            ->assertJsonPath('data.sections.tcr.availability', 'unavailable')
-            ->assertJsonPath('data.sections.tcr.reason', 'permission_required');
+            ->assertJsonPath('data.sections.tcr.availability', 'available')
+            ->assertJsonPath('data.sections.tcr.data.report_count', 2)
+            ->assertJsonPath('data.sections.tcr.data.status_counts.submitted', 2);
     }
 
     public function test_salary_incentive_exit_and_import_dashboard_counts_follow_role_scope(): void

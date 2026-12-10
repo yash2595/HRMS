@@ -432,6 +432,7 @@ class AuthenticationApiTest extends TestCase
 
     public function test_workspace_switching_uses_only_assigned_roles_and_active_role_permissions(): void
     {
+        $this->useIsolatedMySqlSessionStore();
         $this->seed(DatabaseSeeder::class);
         [$user, $password] = $this->createActiveEmployee();
         $employeeRole = Role::findByName('Employee', 'web');
@@ -445,8 +446,11 @@ class AuthenticationApiTest extends TestCase
             ->pluck('role_id')
             ->all();
 
-        $this->postJson('/login', ['email' => $user->email, 'password' => $password])->assertOk();
         $this->withHeaders(['Origin' => 'http://localhost:5173', 'Referer' => 'http://localhost:5173/']);
+        $this->withCredentials();
+        $loginResponse = $this->postJson('/login', ['email' => $user->email, 'password' => $password])->assertOk();
+        $this->withCookie(config('session.cookie'), $this->sessionIdFromCookie($this->sessionCookie($loginResponse)));
+        $this->assertAuthenticatedAs($user, 'web');
 
         $this->getJson('/api/v1/me/workspaces')
             ->assertOk()
@@ -536,8 +540,9 @@ class AuthenticationApiTest extends TestCase
         $managerRole = Role::findByName('Manager', 'web');
         $user->assignRole($teamLeaderRole, $employeeRole);
 
-        $this->postJson('/login', ['email' => $user->email, 'password' => $password])->assertOk();
         $this->withHeaders(['Origin' => 'http://localhost:5173', 'Referer' => 'http://localhost:5173/']);
+        $loginResponse = $this->postJson('/login', ['email' => $user->email, 'password' => $password])->assertOk();
+        $this->withCookie(config('session.cookie'), $this->sessionIdFromCookie($this->sessionCookie($loginResponse)));
         $this->getJson('/api/v1/me/workspaces')->assertOk()->assertJsonCount(2, 'data.workspaces')
             ->assertJsonPath('data.active_workspace.name', 'Team Leader');
         $this->putJson('/api/v1/me/workspace', ['workspace_id' => $employeeRole->id])
@@ -557,8 +562,9 @@ class AuthenticationApiTest extends TestCase
             'employee_id' => $user->employee->id, 'status' => 'draft', 'submission_version' => 1,
         ]);
 
-        $this->postJson('/login', ['email' => $user->email, 'password' => $password])->assertOk();
         $this->withHeaders(['Origin' => 'http://localhost:5173', 'Referer' => 'http://localhost:5173/']);
+        $loginResponse = $this->postJson('/login', ['email' => $user->email, 'password' => $password])->assertOk();
+        $this->withCookie(config('session.cookie'), $this->sessionIdFromCookie($this->sessionCookie($loginResponse)));
         $this->putJson('/api/v1/me/workspace', ['workspace_id' => $managerRole->id])->assertForbidden();
         $this->getJson('/api/v1/notifications/counts')->assertForbidden()->assertJsonPath('code', 'onboarding_required');
         $this->getJson('/api/v1/onboarding')->assertOk();
@@ -566,13 +572,16 @@ class AuthenticationApiTest extends TestCase
 
     public function test_revoked_active_workspace_is_not_silently_replaced(): void
     {
+        $this->useIsolatedMySqlSessionStore();
         $this->seed(DatabaseSeeder::class);
         [$user, $password] = $this->createActiveEmployee();
         $employeeRole = Role::findByName('Employee', 'web');
         $managerRole = Role::findByName('Manager', 'web');
         $user->assignRole($employeeRole, $managerRole);
-        $this->postJson('/login', ['email' => $user->email, 'password' => $password])->assertOk();
         $this->withHeaders(['Origin' => 'http://localhost:5173', 'Referer' => 'http://localhost:5173/']);
+        $this->withCredentials();
+        $loginResponse = $this->postJson('/login', ['email' => $user->email, 'password' => $password])->assertOk();
+        $this->withCookie(config('session.cookie'), $this->sessionIdFromCookie($this->sessionCookie($loginResponse)));
         $this->getJson('/api/v1/me/workspaces')->assertOk();
         $this->putJson('/api/v1/me/workspace', ['workspace_id' => $managerRole->id])->assertOk();
 
@@ -648,13 +657,16 @@ class AuthenticationApiTest extends TestCase
 
     public function test_workspace_permission_resolution_does_not_reuse_stale_spatie_cache(): void
     {
+        $this->useIsolatedMySqlSessionStore();
         $this->seed(DatabaseSeeder::class);
         [$user, $password] = $this->createActiveEmployee();
         $employeeRole = Role::findByName('Employee', 'web');
         $managerRole = Role::findByName('Manager', 'web');
         $user->assignRole($employeeRole, $managerRole);
-        $this->postJson('/login', ['email' => $user->email, 'password' => $password])->assertOk();
         $this->withHeaders(['Origin' => 'http://localhost:5173', 'Referer' => 'http://localhost:5173/']);
+        $this->withCredentials();
+        $loginResponse = $this->postJson('/login', ['email' => $user->email, 'password' => $password])->assertOk();
+        $this->withCookie(config('session.cookie'), $this->sessionIdFromCookie($this->sessionCookie($loginResponse)));
         $this->getJson('/api/v1/me/workspaces')->assertOk();
         $this->putJson('/api/v1/me/workspace', ['workspace_id' => $managerRole->id])->assertOk();
         $this->getJson('/api/v1/reporting/wfh-requests')->assertOk();
@@ -1678,6 +1690,11 @@ class AuthenticationApiTest extends TestCase
 
     private function createAttendanceAccessTables(): void
     {
+        Schema::create('desktop_devices', function (Blueprint $table): void {
+            $table->id();
+            $table->unsignedBigInteger('employee_id');
+        });
+
         Schema::create('system_access_sessions', function (Blueprint $table): void {
             $table->id();
             $table->foreignId('employee_id')->constrained()->restrictOnDelete();
@@ -1705,6 +1722,91 @@ class AuthenticationApiTest extends TestCase
             $table->foreign(['system_access_session_id', 'employee_id'], 'test_attendance_location_access_employee_fk')
                 ->references(['id', 'employee_id'])->on('system_access_sessions')->restrictOnDelete();
         });
+
+        Schema::create('attendance_policy_decisions', function (Blueprint $table): void {
+            $table->id();
+            $table->unsignedBigInteger('employee_id');
+            $table->unsignedBigInteger('attendance_session_id')->nullable();
+            $table->unsignedBigInteger('desktop_activity_interval_id')->nullable();
+            $table->string('decision_source', 32);
+            $table->boolean('allowed');
+            $table->string('window_type', 32);
+            $table->string('location_status', 48);
+            $table->boolean('countable');
+            $table->string('count_reason', 64)->nullable();
+            $table->string('approval_ref', 128)->nullable();
+            $table->string('required_action', 64)->nullable();
+            $table->json('flags')->nullable();
+            $table->string('policy_version', 64);
+            $table->string('overtime_status', 24)->nullable();
+            $table->unsignedInteger('overtime_auto_approved_minutes')->default(0);
+            $table->unsignedInteger('overtime_pending_minutes')->default(0);
+            $table->dateTime('evaluated_at_utc', 6);
+            $table->timestamp('created_at', 6)->useCurrent();
+            $table->index(['employee_id', 'evaluated_at_utc'], 'test_attendance_policy_employee_time_index');
+            $table->index(['attendance_session_id', 'evaluated_at_utc'], 'test_attendance_policy_session_time_index');
+            $table->index(['desktop_activity_interval_id', 'evaluated_at_utc'], 'test_attendance_policy_interval_time_index');
+        });
+
+        Schema::create('desktop_activity_intervals', function (Blueprint $table): void {
+            $table->id();
+            $table->unsignedBigInteger('employee_id');
+            $table->dateTime('started_at_utc', 6);
+            $table->dateTime('ended_at_utc', 6);
+        });
+
+        Schema::create('employee_shift_assignments', function (Blueprint $table): void {
+            $table->id();
+            $table->unsignedBigInteger('employee_id');
+            $table->unsignedBigInteger('weekly_work_schedule_id');
+            $table->unsignedBigInteger('assigned_by_user_id');
+            $table->date('effective_from');
+            $table->date('effective_to')->nullable();
+            $table->string('status', 24)->default('scheduled');
+        });
+
+        Schema::create('shifts', function (Blueprint $table): void {
+            $table->id();
+            $table->string('code', 32);
+            $table->unsignedInteger('version');
+            $table->string('name', 120);
+            $table->time('start_time');
+            $table->time('end_time');
+            $table->unsignedSmallInteger('break_duration_minutes')->default(0);
+            $table->unsignedSmallInteger('arrival_grace_minutes')->default(0);
+            $table->unsignedSmallInteger('departure_grace_minutes')->default(0);
+        });
+
+        Schema::create('weekly_work_schedules', function (Blueprint $table): void {
+            $table->id();
+            $table->string('code', 32);
+            $table->unsignedInteger('version');
+            $table->string('name', 120);
+            $table->string('timezone', 64);
+        });
+
+        Schema::create('weekly_work_schedule_days', function (Blueprint $table): void {
+            $table->id();
+            $table->unsignedBigInteger('weekly_work_schedule_id');
+            $table->unsignedTinyInteger('day_of_week');
+            $table->unsignedBigInteger('shift_id')->nullable();
+            $table->boolean('is_weekly_off')->default(false);
+        });
+
+        Schema::create('holidays', function (Blueprint $table): void {
+            $table->id();
+            $table->date('holiday_date');
+            $table->string('status', 24)->default('active');
+            $table->unsignedBigInteger('scope_office_id')->nullable();
+        });
+
+        Schema::create('attendance_days', function (Blueprint $table): void {
+            $table->id();
+            $table->unsignedBigInteger('employee_id');
+            $table->date('work_date');
+            $table->string('leave_status', 24)->nullable();
+        });
+
     }
 
     private function requestWithSession(string $sessionId): HttpRequest
@@ -1760,6 +1862,37 @@ class AuthenticationApiTest extends TestCase
             'office_id' => $office->id,
             'employee_number' => 'EEV-'.str_pad((string) ++$this->employeeSequence, 4, '0', STR_PAD_LEFT),
             'employment_started_at' => now('UTC')->toDateString(),
+        ]);
+        $shift = DB::table('shifts')->insertGetId([
+            'code' => 'AUTH-'.$suffix,
+            'version' => 1,
+            'name' => 'Authentication test shift',
+            'start_time' => '00:00:00',
+            'end_time' => '23:59:00',
+            'break_duration_minutes' => 0,
+            'arrival_grace_minutes' => 0,
+            'departure_grace_minutes' => 0,
+        ]);
+        $schedule = DB::table('weekly_work_schedules')->insertGetId([
+            'code' => 'AUTH-'.$suffix,
+            'version' => 1,
+            'name' => 'Authentication test schedule',
+            'timezone' => 'Asia/Kolkata',
+        ]);
+        foreach (range(0, 6) as $dayOfWeek) {
+            DB::table('weekly_work_schedule_days')->insert([
+                'weekly_work_schedule_id' => $schedule,
+                'day_of_week' => $dayOfWeek,
+                'shift_id' => $shift,
+                'is_weekly_off' => false,
+            ]);
+        }
+        DB::table('employee_shift_assignments')->insert([
+            'employee_id' => $employee->id,
+            'weekly_work_schedule_id' => $schedule,
+            'assigned_by_user_id' => $user->id,
+            'effective_from' => CarbonImmutable::now('Asia/Kolkata')->subDay()->toDateString(),
+            'status' => 'active',
         ]);
         $user->setRelation('employee', $employee);
 

@@ -400,7 +400,12 @@ export function EmployeeWorkspacePage({ item, user }: { item: PageItem; user: Cu
     {['/leave','/wfh','/overtime','/on-duty','/meetings'].includes(item.path) && <ExistingRequestActions kind={item.path} requests={requestList} onDone={() => void queries.refetch()} />}
     {paths.length === 0 && <section className="glass-card"><p>No records are available for this section.</p></section>}
     {kind && <section className="glass-card"><RequestForm kind={kind} onDone={() => { void queries.refetch(); void client.invalidateQueries({ queryKey: ['workspace-dashboard'] }); }} /></section>}
-    {item.path === '/tasks' && user.employee?.id && <TaskTimer employeeId={user.employee.id} onChanged={() => void queries.refetch()} />}
+    {item.path === '/tasks' && user.employee?.id && <TaskTimer
+      employeeId={user.employee.id}
+      userId={user.id}
+      workspaceId={user.active_workspace?.id ?? null}
+      onChanged={() => void queries.refetch()}
+    />}
     {(item.path === '/projects' || item.path === '/tasks') && <EmployeeProjectDashboardPanel onChanged={() => { void queries.refetch(); void client.invalidateQueries({ queryKey: ['workspace-dashboard'] }); }} />}
     {item.path === '/attendance' && <AttendanceCorrection onDone={() => void queries.refetch()} />}
     {item.path === '/attendance' && <AttendanceControls assignedOfficeId={user.employee?.office_id ?? null} assignedOfficeName={user.employee?.office ?? null} onChanged={() => void queries.refetch()} />}
@@ -644,16 +649,15 @@ function EmployeeProjectDashboardPanel({ onChanged }: { onChanged: () => void })
   );
 }
 
-function TaskTimer({ employeeId, onChanged }: { employeeId: number; onChanged: () => void }) {
+function TaskTimer({ employeeId, userId, workspaceId, onChanged }: { employeeId: number; userId: number; workspaceId: number | null; onChanged: () => void }) {
   const [project, setProject] = useState(''); const [task, setTask] = useState(''); const [notice, setNotice] = useState('');
   const projects = useQuery({ queryKey: ['employee-task-timer-projects'], queryFn: async () => { const page = await pagedRecords('/api/v1/projects'); return { options: projectOptionsFromResponse(page.rows), truncated: page.truncated }; } });
   const tasks = useQuery({ queryKey: ['employee-task-timer-tasks', project, employeeId], enabled: Boolean(project), queryFn: async () => { const page = await pagedRecords(`/api/v1/projects/${Number(project)}/tasks?assignee_employee_id=${employeeId}`); return { options: taskOptionsFromResponse(page.rows, employeeId), truncated: page.truncated }; } });
   const current = useQuery({ queryKey: ['employee-task-timer'], queryFn: () => api<{data?: Record<string, unknown> | null}>('/api/v1/attendance/me/task-time/current'), refetchInterval: 15_000 });
   const desktopPresence = useQuery({
-    queryKey: ['employee-task-timer-desktop-presence', employeeId],
+    queryKey: ['employee-dashboard-desktop-presence', userId, workspaceId],
     queryFn: () => api<{data?: {connection_state?: string; last_heartbeat_at_utc?: string | null}[]}>('/api/v1/desktop/presence?per_page=5'),
-    enabled: employeeId > 0,
-    refetchInterval: 30_000,
+    enabled: false,
     retry: false,
   });
   const [presenceNowMs, setPresenceNowMs] = useState(() => Date.now());
