@@ -432,7 +432,7 @@ function WorkspaceSelection({ user, onSelect, busy }: { user: CurrentUser; onSel
   </AuthPanel>;
 }
 
-function DesktopHandoffNotice({ handoff, onRefresh, onHandoffReady, refreshing, canPair, desktopHeartbeatFresh, readinessState }: { handoff: DesktopHandoff | null; onRefresh: (deviceId?: number) => void; onHandoffReady: (handoff: DesktopHandoff) => void; refreshing: boolean; canPair: boolean; desktopHeartbeatFresh: boolean; readinessState?: string }) {
+function DesktopHandoffNotice({ handoff, onRefresh, onHandoffReady, refreshing, canPair, desktopHeartbeatFresh, readinessState, handoffError }: { handoff: DesktopHandoff | null; onRefresh: (deviceId?: number) => void; onHandoffReady: (handoff: DesktopHandoff) => void; refreshing: boolean; canPair: boolean; desktopHeartbeatFresh: boolean; readinessState?: string; handoffError?: string }) {
   const [deviceId, setDeviceId] = useState('');
   const [enrollment, setEnrollment] = useState<{ clientDeviceUuid: string; expiresAt: number; launchUrl: string } | null>(null);
   const [pairingMessage, setPairingMessage] = useState('');
@@ -567,6 +567,7 @@ function DesktopHandoffNotice({ handoff, onRefresh, onHandoffReady, refreshing, 
     {enrollment && <div className="desktop-actions"><a className="desktop-launch" href={enrollment.launchUrl}>Pair this desktop</a><button type="button" onClick={() => void copyLink(enrollment.launchUrl, 'Pairing link')}>Copy pairing link</button><small>The one-time pairing link expires shortly. No code is saved in browser storage.</small></div>}
     {pairingMessage && <p role="status">{pairingMessage}</p>}
     {pairingError && <p className="inline-error" role="alert">{pairingError}</p>}
+    {handoffError && <p className="inline-error" role="alert">{handoffError}</p>}
     {(!desktopHeartbeatFresh || (handoff.status === 'not_paired' && !desktopPairedHere)) && desktopDownloadUrl && <a className="desktop-launch" href={desktopDownloadUrl} onClick={rememberDesktopInstallerRequested}>Download EEV Workforce desktop installer</a>}
     {handoff.status === 'not_paired' && !desktopDownloadUrl && <small>The desktop installer has not been published to this portal yet.</small>}
     {handoff.status === 'device_selection_required' && <div className="desktop-actions">
@@ -589,6 +590,7 @@ export function App() {
   const [logoutPending, setLogoutPending] = useState(false);
   const logoutLock = useRef(false);
   const [desktopHandoff, setDesktopHandoff] = useState<DesktopHandoff | null>(null);
+  const [desktopHandoffError, setDesktopHandoffError] = useState('');
   const [desktopShutdownUrl, setDesktopShutdownUrl] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
@@ -740,11 +742,15 @@ export function App() {
   const refreshDesktop = useMutation({
     mutationFn: (deviceId?: number) => issueDesktopHandoff(deviceId ?? getLastDesktopDeviceId()),
     onSuccess: (handoff, requestedDeviceId) => {
+      setDesktopHandoffError('');
       const resolvedDeviceId = requestedDeviceId ?? (activeDesktopDevices.length === 1 ? activeDesktopDevices[0].id : undefined);
       rememberLastDesktopDeviceId(resolvedDeviceId);
       setDesktopHandoff(handoff);
     },
-    onError: () => setDesktopHandoff({ status: 'unavailable' }),
+    onError: (error) => {
+      setDesktopHandoff({ status: 'unavailable' });
+      setDesktopHandoffError(error instanceof ApiError ? `Desktop reconnect failed (HTTP ${error.status}): ${error.message}` : 'Desktop reconnect failed. Check your network connection and try again.');
+    },
   });
   const refreshDesktopMutate = refreshDesktop.mutate;
   useEffect(() => {
@@ -1084,7 +1090,7 @@ export function App() {
       </header>
       {(switchError || logoutError) && <p className="inline-error" role="alert">{switchError || logoutError}</p>}
       <main className="content-panel">
-        <DesktopHandoffNotice handoff={desktopHandoff ?? restoredDesktopHandoff} refreshing={refreshDesktop.isPending || desktopDevicesQuery.isFetching} onRefresh={(id) => refreshDesktop.mutate(id)} onHandoffReady={setDesktopHandoff} canPair={workspace!.permissions.includes('desktop.devices.manage-own')} desktopHeartbeatFresh={desktopHeartbeatFresh} readinessState={readinessData?.state ?? (desktopReadinessQuery.isPending ? 'checking' : undefined)} />
+        <DesktopHandoffNotice handoff={desktopHandoff ?? restoredDesktopHandoff} refreshing={refreshDesktop.isPending || desktopDevicesQuery.isFetching} onRefresh={(id) => refreshDesktop.mutate(id)} onHandoffReady={setDesktopHandoff} canPair={workspace!.permissions.includes('desktop.devices.manage-own')} desktopHeartbeatFresh={desktopHeartbeatFresh} readinessState={readinessData?.state ?? (desktopReadinessQuery.isPending ? 'checking' : undefined)} handoffError={desktopHandoffError} />
         <Suspense fallback={<p role="status" className="status">Loading workspace page…</p>}>
           <Routes><Route path="/onboarding" element={role === 'HR' || role === 'Admin'
             ? <RoleWorkspacePage role={role} item={{ label: 'Onboarding review', path: '/onboarding' }} />

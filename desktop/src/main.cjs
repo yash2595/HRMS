@@ -635,7 +635,10 @@ async function heartbeatNow() {
     void pendingSync.then(() => publish());
   } catch (error) {
     networkState = 'offline';
-    lastMessage = 'HRMS connection unavailable. Any collection stops when the signed offline authorization expires.';
+    const failure = Number.isInteger(error?.status)
+      ? `HTTP ${error.status}`
+      : error?.name === 'TimeoutError' ? 'request timed out' : 'network request failed';
+    lastMessage = `HRMS heartbeat failed (${failure}). Any collection stops when the signed offline authorization expires.`;
     if (error?.status === 401 || error?.status === 403) {
       clearLocalAuthorization();
       void requestQuit('desktop_authorization_revoked', { clearSession: true });
