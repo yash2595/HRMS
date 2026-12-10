@@ -36,18 +36,18 @@
       <article class="kpi">
         <small>Active Time</small>
         <strong id="stat-active">0m 00s</strong>
-        <span class="sub">Input observed today</span>
+        <span id="stat-active-sub" class="sub">Input observed today</span>
       </article>
       <article class="kpi">
         <small>Idle Time</small>
         <strong id="stat-idle">0m 00s</strong>
-        <span class="sub">No input over threshold</span>
+        <span id="stat-idle-sub" class="sub">No input over threshold</span>
       </article>
       <article class="kpi">
         <small>Active Input Ratio</small>
         <strong id="stat-productivity">—</strong>
         <div class="bar"><i id="stat-productivity-bar"></i></div>
-        <span class="sub">Observed input time ÷ active + idle time</span>
+        <span id="stat-productivity-sub" class="sub">Observed input time ÷ active + idle time</span>
       </article>
       <article class="kpi">
         <small>Offline / Unverified</small>
@@ -79,9 +79,10 @@
     <section id="device-controls" class="settings" aria-label="Device controls" hidden>
       <div class="section-head">
         <div>
-          <h2>Connected desktop</h2>
+          <h2>Paired device</h2>
           <p class="hint">Device ID: <code id="paired-device-id"></code></p>
-          <p class="hint">This secure pairing is saved on this computer and reused after restarts. Sign in to the web portal to resume tracking; each new computer needs one initial pairing.</p>
+          <p class="hint">This secure pairing is saved on this computer and reused after restarts. To start input tracking, sign in to the EEV portal with this employee account, allow the one-time session link, then clock in and select System Work.</p>
+          <button id="open-portal" type="button" class="secondary">Open EEV portal to connect</button>
         </div>
         <div class="controls">
           <button id="sync-now" type="button">Sync now</button>

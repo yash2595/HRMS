@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { app, BrowserWindow, ipcMain, Menu, nativeImage, powerMonitor, safeStorage, Tray } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, nativeImage, powerMonitor, safeStorage, shell, Tray } = require('electron');
 const { autoUpdater } = require('electron-updater');
 const { ActivityEngine } = require('./activity-engine.cjs');
 const { ActivityStore } = require('./activity-store.cjs');
@@ -11,6 +11,7 @@ const { CredentialStore } = require('./credential-store.cjs');
 const { DesktopApiClient } = require('./desktop-api-client.cjs');
 const { DEVICE_UUID, loadOrCreateDeviceUuid, saveDeviceUuid } = require('./device-identity.cjs');
 const { parseDeepLink, registerProtocolHandling } = require('./deep-link.cjs');
+const { resolvePortalUrl } = require('./portal-url.cjs');
 const { DesktopPairingLifecycle } = require('./pairing-lifecycle.cjs');
 const { nextBackoffCap, jitteredBackoff } = require('./retry-backoff.cjs');
 const { DesktopSessionLifecycle } = require('./session-lifecycle.cjs');
@@ -114,6 +115,10 @@ function resolveApiBaseUrl() {
   return baseUrl;
 }
 
+function resolveEmployeePortalUrl() {
+  return resolvePortalUrl(resolveApiBaseUrl(), { packaged: app.isPackaged });
+}
+
 function api() {
   if (!apiClient) {
     let baseUrl = resolveApiBaseUrl();
@@ -155,6 +160,7 @@ function snapshot() {
     currentIdleSeconds: lastIdleSeconds,
     serverWorkState: lastServerWorkState,
     apiBaseUrl: resolvedUrl,
+    portalUrl: resolveEmployeePortalUrl(),
     isPackaged: app.isPackaged,
     stats: store?.todaySummary(currentBusinessDayBounds.startUtc, currentBusinessDayBounds.endUtc) ?? {
       activeSeconds: 0,
@@ -674,6 +680,13 @@ function scheduleSync(delayMs = INITIAL_SYNC_RETRY_MS) {
 function registerIpc() {
   ipcMain.handle('desktop:get-status', (event) => {
     if (!isTrustedRenderer(event)) throw new Error('Untrusted renderer.');
+    return snapshot();
+  });
+  ipcMain.handle('desktop:open-portal', async (event) => {
+    if (!isTrustedRenderer(event)) throw new Error('Untrusted renderer.');
+    const portalUrl = resolveEmployeePortalUrl();
+    if (!portalUrl) throw new Error('A secure EEV portal URL is not configured.');
+    await shell.openExternal(portalUrl);
     return snapshot();
   });
   ipcMain.handle('desktop:update-check', async (event) => {

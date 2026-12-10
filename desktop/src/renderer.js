@@ -24,17 +24,12 @@ function formatDuration(seconds) {
 
 function render(status) {
   currentStatus = status;
-  document.querySelector('#status-heading').textContent = status.tracking
-    ? (status.state === 'idle' ? 'Idle · No recent input' : 'Active · Keyboard/mouse input observed')
-    : status.paired ? status.sessionBound ? 'Browser session linked; collection paused' : 'Paired; awaiting browser sign-in' : 'Not paired';
-
+  const presentation = window.workModeDesktop.connectionPresentation(status);
+  document.querySelector('#status-heading').textContent = presentation.heading;
   const authorizedUntil = formatLocalTime(status.authorizedUntilUtc) ?? 'soon';
   document.querySelector('#status-detail').textContent = status.tracking
     ? `Server ${status.networkState}; authorization window expires ${authorizedUntil}.`
-    : status.suspended ? 'System is suspended; activity is not classified.'
-      : status.screenLocked ? 'Screen is locked; activity is not classified.'
-        : status.paired ? status.sessionBound ? 'Waiting for active System Work check-in or resume from break.' : 'Sign in through the EEV Web Portal to link your active work session.'
-          : 'Pair this device with your HRMS portal account below.';
+    : presentation.detail;
 
   document.querySelector('#status-message').textContent = status.lastMessage ?? '';
   document.querySelector('#device-uuid').textContent = status.deviceUuid ?? 'Unavailable';
@@ -52,6 +47,7 @@ function render(status) {
   document.querySelector('#encryption-warning').hidden = status.credentialEncryptionAvailable;
   pairingSection.hidden = status.paired;
   deviceControls.hidden = !status.paired;
+  document.querySelector('#open-portal').hidden = !status.paired || status.sessionBound || !status.portalUrl;
   document.querySelector('#pause-collection').textContent = status.collectionPaused ? 'Resume collection' : 'Pause collection';
 
   // Live idle timer + productivity metrics
@@ -63,15 +59,18 @@ function render(status) {
 
   const stats = status.stats ?? {};
   document.querySelector('#stat-active').textContent = formatDuration(stats.activeSeconds ?? 0);
+  document.querySelector('#stat-active-sub').textContent = presentation.activityHint;
   document.querySelector('#stat-idle').textContent = formatDuration(stats.idleSeconds ?? 0);
+  document.querySelector('#stat-idle-sub').textContent = status.sessionBound ? 'No input over the configured threshold' : 'Starts after session authorization';
   document.querySelector('#stat-unverified').textContent = formatDuration(stats.unverifiedSeconds ?? 0);
   const prod = stats.productivityPercent;
   document.querySelector('#stat-productivity').textContent = prod === null || prod === undefined ? '—' : `${prod}%`;
+  document.querySelector('#stat-productivity-sub').textContent = status.sessionBound
+    ? 'Observed input time ÷ active + idle time'
+    : 'Available after portal sign-in and System Work';
   document.querySelector('#stat-productivity-bar').style.width = prod === null || prod === undefined ? '0%' : `${prod}%`;
   document.querySelector('#stat-sync').textContent = `${stats.syncedCount ?? 0} synced · ${stats.pendingCount ?? 0} pending`;
-  document.querySelector('#stat-sync-sub').textContent = Number(stats.rejectedCount ?? 0) > 0
-    ? `${stats.rejectedCount} rejected; retained locally for review`
-    : status.networkState === 'online' ? 'Connected to server' : 'Offline / queued safely';
+  document.querySelector('#stat-sync-sub').textContent = presentation.syncHint;
 
   const update = status.update ?? { status: 'unavailable' };
   const updateStatus = document.querySelector('#update-status');
@@ -91,10 +90,7 @@ function render(status) {
   installUpdate.disabled = update.status !== 'downloaded' || status.sessionBound || status.tracking;
 
   const pill = document.querySelector('#state-pill');
-  pill.textContent = status.suspended ? 'System suspended'
-    : status.screenLocked ? 'Screen locked'
-      : status.tracking ? (status.state === 'idle' ? 'Idle (No input)' : 'Active (Input observed)')
-        : status.networkState === 'offline' ? 'Offline / paused' : 'Paused';
+  pill.textContent = presentation.pill;
   pill.className = status.tracking ? (status.state === 'idle' ? 'pill idle' : 'pill active') : 'pill';
 
   const tbody = document.querySelector('#intervals');
@@ -134,6 +130,7 @@ document.querySelector('#apply-link-btn').addEventListener('click', async () => 
     return next;
   });
 });
+document.querySelector('#open-portal').addEventListener('click', () => run(() => window.workModeDesktop.openPortal()));
 document.querySelector('#sync-now').addEventListener('click', () => run(() => window.workModeDesktop.syncNow()));
 document.querySelector('#pause-collection').addEventListener('click', () => run(() => window.workModeDesktop.setPaused(!currentStatus?.collectionPaused)));
 document.querySelector('#revoke-device').addEventListener('click', () => {
