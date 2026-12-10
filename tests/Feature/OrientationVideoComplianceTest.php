@@ -68,8 +68,6 @@ class OrientationVideoComplianceTest extends TestCase
             $table->id();
             $table->unsignedBigInteger('user_id')->nullable();
             $table->string('employee_number')->unique();
-            $table->string('full_name');
-            $table->string('official_email')->unique();
             $table->string('mobile_number')->nullable();
             $table->unsignedBigInteger('department_id')->nullable();
             $table->unsignedBigInteger('designation_id')->nullable();
@@ -191,20 +189,18 @@ class OrientationVideoComplianceTest extends TestCase
         Role::findByName('HR', 'web')->givePermissionTo(['employees.provision', 'employees.onboarding.review']);
 
         app(\Spatie\Permission\PermissionRegistrar::class)->forgetCachedPermissions();
-        $hr = User::factory()->create(['account_status' => 'active', 'must_change_password' => false, 'email_verified_at' => now()]);
+        $hr = User::factory()->create(['name' => 'HR Tester', 'account_status' => 'active', 'must_change_password' => false, 'email_verified_at' => now()]);
         $hr->assignRole('HR');
 
-        $manager = User::factory()->create(['account_status' => 'active', 'must_change_password' => false, 'email_verified_at' => now()]);
+        $manager = User::factory()->create(['name' => 'Manager Tester', 'account_status' => 'active', 'must_change_password' => false, 'email_verified_at' => now()]);
         $manager->assignRole('Manager');
 
-        $empUser = User::factory()->create(['account_status' => 'active', 'must_change_password' => false, 'email_verified_at' => now()]);
+        $empUser = User::factory()->create(['name' => 'Orientation Tester', 'account_status' => 'active', 'must_change_password' => false, 'email_verified_at' => now()]);
         $empUser->assignRole('Employee');
 
         $empId = DB::table('employees')->insertGetId([
             'user_id' => $empUser->id,
             'employee_number' => 'EEV-9001',
-            'full_name' => 'Orientation Tester',
-            'official_email' => $empUser->email,
             'mobile_number' => '9999900099',
             'joining_date' => now()->toDateString(),
             'employment_type' => 'full_time',
@@ -217,8 +213,6 @@ class OrientationVideoComplianceTest extends TestCase
         $hrEmpId = DB::table('employees')->insertGetId([
             'user_id' => $hr->id,
             'employee_number' => 'EEV-HR01',
-            'full_name' => 'HR Tester',
-            'official_email' => $hr->email,
             'mobile_number' => '9999900098',
             'joining_date' => now()->toDateString(),
             'employment_type' => 'full_time',
@@ -358,7 +352,7 @@ class OrientationVideoComplianceTest extends TestCase
 
     public function test_hr_override_and_compliance_report_row_26(): void
     {
-        [$hr, , , $employee] = $this->seedRolesAndEmployee();
+        [$hr, , $empUser, $employee] = $this->seedRolesAndEmployee();
 
         $this->selectWorkspaceForTest($hr, 'HR');
         Sanctum::actingAs($hr->fresh(), [], 'web');
@@ -369,7 +363,18 @@ class OrientationVideoComplianceTest extends TestCase
 
         $this->getJson('/api/v1/onboarding/orientation/compliance')
             ->assertOk()
+            ->assertJsonPath('data.employees.0.full_name', 'Orientation Tester')
+            ->assertJsonPath('data.employees.0.official_email', $empUser->email)
             ->assertJsonPath('data.employees.0.status', 'COMPLETED')
             ->assertJsonPath('data.employees.0.is_override', true);
+    }
+
+    public function test_compliance_report_rejects_unauthorized_employee(): void
+    {
+        [, , $empUser] = $this->seedRolesAndEmployee();
+
+        $this->selectWorkspaceForTest($empUser, 'Employee');
+        Sanctum::actingAs($empUser->fresh(), [], 'web');
+        $this->getJson('/api/v1/onboarding/orientation/compliance')->assertStatus(403);
     }
 }
