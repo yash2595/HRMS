@@ -104,6 +104,7 @@ export class ApiError extends Error {
     public code?: string,
     public errors?: ApiValidationErrors,
     public data?: Record<string, unknown>,
+    public retryAfterSeconds?: number,
   ) {
     super(typeof message === 'string' && message.trim() ? message.trim() : fallbackApiErrorMessage(status, errors));
   }
@@ -151,7 +152,9 @@ async function requestApi<T>(path: string, init: RequestInit): Promise<T> {
       ? payload.code : undefined;
     const errorData = payload && typeof payload === 'object' && 'data' in payload && payload.data && typeof payload.data === 'object' && !Array.isArray(payload.data)
       ? payload.data as Record<string, unknown> : undefined;
-    throw new ApiError(response.status, message, code, readValidationErrors(payload), errorData);
+    const retryAfter = response.headers?.get('Retry-After');
+    const retryAfterSeconds = retryAfter && /^\d+$/.test(retryAfter) ? Number(retryAfter) : undefined;
+    throw new ApiError(response.status, message, code, readValidationErrors(payload), errorData, retryAfterSeconds);
   }
   if (method !== 'GET') clearInFlightGetRequests();
   return payload as T;

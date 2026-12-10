@@ -193,6 +193,18 @@ describe('central API client', () => {
     expect(fetchMock.mock.calls[0][1].body).not.toContain('access_token');
   });
 
+  it('exposes the server retry time when pairing is rate limited', async () => {
+    vi.stubGlobal('document', { cookie: 'XSRF-TOKEN=csrf-value' });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: false,
+      status: 429,
+      headers: { get: (name: string) => name === 'Retry-After' ? '42' : null },
+      json: async () => ({ message: 'Too Many Attempts.' }),
+    }));
+    await expect(createDesktopEnrollment('2f01ed5d-83b0-4d97-9ecf-60afcc6be6da'))
+      .rejects.toMatchObject({ status: 429, retryAfterSeconds: 42 });
+  });
+
   it('preserves structured error codes and recovery data on ApiError responses', async () => {
     vi.stubGlobal('document', { cookie: 'XSRF-TOKEN=csrf-value' });
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({

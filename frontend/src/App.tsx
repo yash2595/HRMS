@@ -438,8 +438,14 @@ function DesktopHandoffNotice({ handoff, onRefresh, onHandoffReady, refreshing, 
   const [pairingMessage, setPairingMessage] = useState('');
   const [pairingError, setPairingError] = useState('');
   const [creatingEnrollment, setCreatingEnrollment] = useState(false);
+  const [pairingRetryAt, setPairingRetryAt] = useState(0);
   const [copiedUrl, setCopiedUrl] = useState('');
   const [handoffClock, setHandoffClock] = useState(Date.now);
+  useEffect(() => {
+    if (!pairingRetryAt) return;
+    const timer = window.setInterval(() => setHandoffClock(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [pairingRetryAt]);
   const [desktopPairedHere, setDesktopPairedHere] = useState(isDesktopPairedOnThisBrowser);
   const launchedUrlsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
@@ -457,12 +463,14 @@ function DesktopHandoffNotice({ handoff, onRefresh, onHandoffReady, refreshing, 
     rememberDesktopPairedOnThisBrowser();
     triggerDesktopLaunchUrl(url);
   }, [handoff, desktopHeartbeatFresh]);
-  const copyLink = async (value: string, label: string) => {
+  const copyLink = async (value: string, label: string): Promise<boolean> => {
     try {
       await navigator.clipboard.writeText(value);
       setCopiedUrl(`${label} copied — paste into the EEV Desktop Companion window if Windows does not open automatically.`);
+      return true;
     } catch {
       setCopiedUrl(`Copy this link into EEV Desktop Companion: ${value}`);
+      return false;
     }
   };
 
@@ -528,7 +536,7 @@ function DesktopHandoffNotice({ handoff, onRefresh, onHandoffReady, refreshing, 
   }
   return <section className="desktop-handoff" aria-label="Desktop companion status">
     <div><strong>Desktop companion</strong><p role="status">{message}</p></div>
-    {handoff.status === 'not_paired' && canPair && !enrollment && <button type="button" disabled={creatingEnrollment} onClick={async () => {
+    {handoff.status === 'not_paired' && canPair && !enrollment && <button type="button" disabled={creatingEnrollment || pairingRetryAt > handoffClock} onClick={async () => {
       setPairingError(''); setPairingMessage(''); setCreatingEnrollment(true);
       try {
         const clientDeviceUuid = window.crypto.randomUUID();
@@ -537,8 +545,15 @@ function DesktopHandoffNotice({ handoff, onRefresh, onHandoffReady, refreshing, 
         const expiresAt = Date.parse(result.expires_at_utc);
         if (!pairUrl || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) throw new Error('Invalid enrollment response.');
         setEnrollment({ clientDeviceUuid, expiresAt, launchUrl: pairUrl });
-        setPairingMessage('Choose Pair this desktop below. Your system may ask permission to open EEV Workforce.');
+        const copied = await copyLink(pairUrl, 'Pairing link');
+        setPairingMessage(copied ? 'Pairing link copied. Paste it into EEV Desktop Companion and choose Connect.' : 'Pairing link is ready. Choose Copy pairing link below, then paste it into EEV Desktop Companion.');
       } catch (failure) {
+        if (failure instanceof ApiError && failure.status === 429) {
+          const seconds = failure.retryAfterSeconds ?? 60;
+          setPairingRetryAt(Date.now() + seconds * 1000);
+          setPairingError(`Too many pairing requests. Try again in ${seconds} seconds. Your existing desktop pairing is unchanged.`);
+          return;
+        }
         if (failure instanceof ApiError && failure.status === 409) {
           try {
             const devices = await ownDesktopDevices();
@@ -563,8 +578,8 @@ function DesktopHandoffNotice({ handoff, onRefresh, onHandoffReady, refreshing, 
           : failure instanceof ApiError ? failure.message
             : 'A secure pairing request could not be created. Check your connection and try again.');
       } finally { setCreatingEnrollment(false); }
-    }}>{creatingEnrollment ? 'Preparing pairing…' : 'Pair this desktop'}</button>}
-    {enrollment && <div className="desktop-actions"><a className="desktop-launch" href={enrollment.launchUrl}>Pair this desktop</a><button type="button" onClick={() => void copyLink(enrollment.launchUrl, 'Pairing link')}>Copy pairing link</button><small>The one-time pairing link expires shortly. No code is saved in browser storage.</small></div>}
+    }}>{creatingEnrollment ? 'Preparing pairing…' : pairingRetryAt > handoffClock ? `Try again in ${Math.ceil((pairingRetryAt - handoffClock) / 1000)}s` : 'Pair this desktop'}</button>}
+    {enrollment && <div className="desktop-actions"><button type="button" onClick={() => void copyLink(enrollment.launchUrl, 'Pairing link')}>Copy pairing link again</button><small>The one-time pairing link expires shortly. No code is saved in browser storage.</small></div>}
     {pairingMessage && <p role="status">{pairingMessage}</p>}
     {pairingError && <p className="inline-error" role="alert">{pairingError}</p>}
     {handoffError && <p className="inline-error" role="alert">{handoffError}</p>}
