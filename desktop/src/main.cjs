@@ -57,6 +57,7 @@ let collectionPaused = false;
 let networkState = 'offline';
 let lastMessage = '';
 let idleThresholdSeconds = DEFAULT_IDLE_THRESHOLD_SECONDS;
+let idleThresholdConfirmed = false;
 let businessTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 let currentBusinessDayBounds = businessDayBounds(new Date(), businessTimeZone);
 let sampleIntervalSeconds = 2;
@@ -156,6 +157,7 @@ function snapshot() {
     networkState,
     collectionPaused,
     idleThresholdSeconds,
+    idleThresholdConfirmed,
     sampleIntervalSeconds,
     currentIdleSeconds: lastIdleSeconds,
     serverWorkState: lastServerWorkState,
@@ -189,7 +191,6 @@ function saveCredentials() {
 function saveSettings() {
   if (!settingsPath) return;
   fs.writeFileSync(settingsPath, JSON.stringify({
-    idleThresholdSeconds,
     sampleIntervalSeconds,
     businessTimeZone,
     ...(configuredApiBaseUrl ? { apiBaseUrl: configuredApiBaseUrl } : {}),
@@ -592,9 +593,12 @@ async function heartbeatNow() {
       }
     }
     const serverIdleThreshold = Number(response?.idle_threshold_seconds);
-    if (Number.isInteger(serverIdleThreshold) && serverIdleThreshold > 0 && serverIdleThreshold !== idleThresholdSeconds) {
-      idleThresholdSeconds = serverIdleThreshold;
-      resetSampler();
+    if (Number.isInteger(serverIdleThreshold) && serverIdleThreshold > 0) {
+      idleThresholdConfirmed = true;
+      if (serverIdleThreshold !== idleThresholdSeconds) {
+        idleThresholdSeconds = serverIdleThreshold;
+        resetSampler();
+      }
     }
     networkState = response?.connection_state === 'online' ? 'online' : 'unknown';
     lastServerWorkState = response?.work_state ?? 'unknown';
@@ -778,6 +782,9 @@ function registerIpc() {
   });
   ipcMain.handle('desktop:set-settings', (event, settings) => {
     if (!isTrustedRenderer(event)) throw new Error('Untrusted renderer.');
+    if (settings && (Object.hasOwn(settings, 'idleThresholdSeconds') || Object.hasOwn(settings, 'idle_threshold_seconds'))) {
+      throw new Error('The idle threshold is controlled by HRMS and cannot be changed on this device.');
+    }
     const sampleInterval = Number(settings?.sampleIntervalSeconds);
     if (!Number.isInteger(sampleInterval) || sampleInterval < 2 || sampleInterval > 60) {
       throw new Error('Choose a sampling interval from 2 to 60 seconds.');
@@ -824,6 +831,9 @@ if (protocolRegistration.primary) {
         } catch {}
       }
     } catch {}
+    // Drop the idle threshold saved by older review builds. Only the server's
+    // heartbeat policy may set idleThresholdSeconds in this process.
+    saveSettings();
     engine = new ActivityEngine({
       store,
       connectivityState: () => networkState === 'online' ? 'connected' : networkState,

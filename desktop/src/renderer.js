@@ -52,9 +52,14 @@ function render(status) {
 
   // Live idle timer + productivity metrics
   const idleSec = Number(status.currentIdleSeconds ?? 0);
+  const idleThreshold = Number(status.idleThresholdSeconds);
+  const idlePolicy = document.querySelector('#idle-threshold-value');
+  idlePolicy.textContent = status.idleThresholdConfirmed && Number.isInteger(idleThreshold) && idleThreshold > 0
+    ? `${formatDuration(idleThreshold)} (${idleThreshold}s)`
+    : 'Waiting for HRMS policy…';
   const idleEl = document.querySelector('#idle-counter');
   idleEl.textContent = idleSec < 2 ? 'Just now (0s)' : `${idleSec}s ago`;
-  idleEl.style.color = idleSec >= Number(status.idleThresholdSeconds ?? 300) ? '#ffd089' : '#5ee0a0';
+  idleEl.style.color = Number.isInteger(idleThreshold) && idleThreshold > 0 && idleSec >= idleThreshold ? '#ffd089' : '#5ee0a0';
   document.querySelector('#server-work-state').textContent = `Server Mode: ${String(status.serverWorkState ?? 'unknown').replaceAll('_', ' ')}`;
 
   const stats = status.stats ?? {};

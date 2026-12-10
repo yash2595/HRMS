@@ -22,6 +22,8 @@ class SyncDesktopActivityRequest extends FormRequest
     public function rules(): array
     {
         return [
+            'idle_threshold_seconds' => ['prohibited'],
+            'idleThresholdSeconds' => ['prohibited'],
             'attendance_session_id' => ['required', 'integer', 'min:1'],
             'offline_lease' => ['required', 'array'],
             'offline_lease.lease_id' => ['required', 'uuid'],
@@ -37,6 +39,8 @@ class SyncDesktopActivityRequest extends FormRequest
             'intervals' => ['required', 'array', 'min:1', 'max:50'],
             'intervals.*.client_event_uuid' => ['required', 'uuid', 'distinct:strict'],
             'intervals.*.activity_state' => ['required', 'in:system_active,system_idle'],
+            'intervals.*.idle_threshold_seconds' => ['prohibited'],
+            'intervals.*.idleThresholdSeconds' => ['prohibited'],
             'intervals.*.connection_state' => ['sometimes', 'in:connected,offline,unknown'],
             'intervals.*.end_reason' => ['sometimes', 'string', 'max:64', 'regex:/\A[a-z][a-z0-9_]{1,63}\z/D'],
             'intervals.*.started_at_utc' => ['required', 'string', 'regex:/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z\z/D'],

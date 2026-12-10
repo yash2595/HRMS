@@ -2912,6 +2912,12 @@ class AttendanceFoundationTest extends TestCase
 
             Auth::forgetGuards();
             config()->set('desktop.idle_threshold_seconds', 240);
+            $this->withToken($accessToken)->postJson('https://localhost/api/v1/desktop/heartbeat', [
+                'activity_state' => 'system_active',
+                'client_time_utc' => CarbonImmutable::now('UTC')->format('Y-m-d\\TH:i:s.u\\Z'),
+                'system_access_session_id' => $systemAccessSessionId,
+                'idle_threshold_seconds' => 60,
+            ])->assertUnprocessable();
             $heartbeat = $this->withToken($accessToken)->postJson('https://localhost/api/v1/desktop/heartbeat', [
                 'activity_state' => 'system_active',
                 'client_time_utc' => CarbonImmutable::now('UTC')->format('Y-m-d\\TH:i:s.u\\Z'),
@@ -2950,6 +2956,13 @@ class AttendanceFoundationTest extends TestCase
                 'offline_lease' => $lease,
                 'intervals' => array_reverse($intervals),
             ];
+            $clientThresholdOverride = $batch;
+            $clientThresholdOverride['idle_threshold_seconds'] = 60;
+            $this->withToken($accessToken)->postJson('https://localhost/api/v1/desktop/activity-batches', $clientThresholdOverride)->assertUnprocessable();
+            $clientThresholdOverride = $batch;
+            $clientThresholdOverride['intervals'][0]['idle_threshold_seconds'] = 60;
+            $this->withToken($accessToken)->postJson('https://localhost/api/v1/desktop/activity-batches', $clientThresholdOverride)->assertUnprocessable();
+            $this->assertSame(0, $this->testConnection->table('desktop_activity_intervals')->where('desktop_device_id', $deviceId)->count());
             CarbonImmutable::setTestNow($leaseStart->addSeconds(252));
             $leaseExpiresAt = CarbonImmutable::parse($lease['expires_at_utc'])->utc();
             $this->assertSame($deviceId, (int) $lease['device_id']);

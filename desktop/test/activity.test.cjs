@@ -65,6 +65,13 @@ test('idle threshold separates active, idle, locked, suspended and unknown telem
   assert.equal(classifyInactivity(Number.NaN, 300), 'unknown');
 });
 
+test('companion exposes idle threshold as a read-only HRMS policy', () => {
+  const html = fs.readFileSync(path.join(__dirname, '../src/index.html'), 'utf8');
+  assert.match(html, /id="idle-threshold-value"/);
+  assert.doesNotMatch(html, /id="idle-threshold"/);
+  assert.match(html, /HRMS sets the inactivity threshold/);
+});
+
 test('only authorized System Work intervals persist active and idle classifications', () => {
   const { engine, store, cleanup, setNow } = fixture();
   try {

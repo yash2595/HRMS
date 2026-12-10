@@ -95,13 +95,17 @@
     <section class="settings" aria-labelledby="settings-heading">
       <h2 id="settings-heading">Activity &amp; Connection Settings</h2>
       <div class="setting-grid">
+        <div class="setting-policy" role="status" aria-live="polite">
+          <span>Idle threshold · HRMS controlled</span>
+          <strong id="idle-threshold-value">Waiting for HRMS policy…</strong>
+        </div>
         <label>Sampling interval (seconds)<input id="sample-interval" type="number" min="2" max="60" step="1" value="2"></label>
         <label id="api-url-wrap" class="full-span">HRMS Server URL<input id="api-base-url" type="url" placeholder="http://127.0.0.1:8000"></label>
       </div>
       <div class="controls">
         <button id="save-settings" type="button" class="secondary">Save settings</button>
       </div>
-      <p class="hint">No keyboard or mouse input for 5 minutes changes the status to Idle. The desktop checks activity every 2 seconds by default; the server receives status updates about every 15 seconds.</p>
+      <p class="hint">HRMS sets the inactivity threshold. This computer only samples activity; changing the sample interval cannot change the server's idle policy.</p>
     </section>
 
     <section id="updates" class="settings" aria-labelledby="updates-heading">
