@@ -164,8 +164,9 @@ export function EmployeeWorkspaceDashboard({
     queryKey: ['desktop-readiness-status'],
     queryFn: () => api<{ data?: { connected?: boolean; state?: string; code?: string | null; message?: string } }>('/api/v1/desktop/status'),
     staleTime: 5_000,
-    refetchInterval: 10_000,
+    refetchInterval: (query) => query.state.data?.data?.connected === true ? 15_000 : 2_500,
     refetchIntervalInBackground: false,
+    refetchOnWindowFocus: true,
     retry: false,
   });
   const desktopReady = desktopReadinessQuery.data?.data?.connected === true;

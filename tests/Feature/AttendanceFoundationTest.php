@@ -3209,7 +3209,7 @@ class AttendanceFoundationTest extends TestCase
         }
     }
 
-    public function test_desktop_handoff_survives_browser_tab_close_and_expires_with_authentication_session(): void
+    public function test_desktop_handoff_survives_browser_tab_close_and_replaces_a_stale_desktop_session(): void
     {
         $context = $this->createContext();
         $context['user']->forceFill([
@@ -3263,7 +3263,7 @@ class AttendanceFoundationTest extends TestCase
         $pendingHeartbeat = $this->withToken($credential['access_token'])->postJson('https://localhost/api/v1/desktop/heartbeat', [
             'activity_state' => 'unknown',
             'client_time_utc' => CarbonImmutable::now('UTC')->format('Y-m-d\TH:i:s.u\Z'),
-            'system_access_session_id' => null,
+            'system_access_session_id' => $sessionId + 100000,
         ])->assertOk()->assertJsonPath('data.browser_session_active', false);
         $this->assertSame($query['handoff'], $pendingHeartbeat->json('data.pending_handoff_code'));
         $consume = $this->withToken($credential['access_token'])->postJson('https://localhost/api/v1/desktop/session-handoffs/consume', [
