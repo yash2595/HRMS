@@ -148,7 +148,7 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
     if (!onboardingAddressAndContactsComplete(snapshot.addresses, snapshot.emergencyContacts)) return 4;
     if (!onboardingEducationComplete(snapshot.education, snapshot.documents.data)) return 5;
     if (!onboardingEmploymentComplete(snapshot.classification, snapshot.employment, snapshot.documents.data)) return 6;
-    if (!onboardingDocumentsComplete(snapshot.personal, snapshot.documents.data)) return 7;
+    if (!onboardingDocumentsComplete(snapshot.documents.data)) return 7;
     return 8;
   });
   const [busy, setBusy] = useState(false); const [error, setError] = useState(''); const [notice, setNotice] = useState('');

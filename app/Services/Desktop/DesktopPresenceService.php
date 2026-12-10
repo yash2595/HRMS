@@ -11,7 +11,10 @@ use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 
 class DesktopPresenceService
 {
-    public function __construct(private readonly EmployeeScopedAuthorization $authorization) {}
+    public function __construct(
+        private readonly EmployeeScopedAuthorization $authorization,
+        private readonly DesktopPresenceMetricsCalculator $metrics,
+    ) {}
 
     public function forActor(User $actor, int $perPage = 50): LengthAwarePaginator
     {
@@ -47,22 +50,13 @@ class DesktopPresenceService
                 ->get([
                     'desktop_activity_intervals.employee_id',
                     'desktop_activity_intervals.activity_state',
+                    'desktop_activity_intervals.connectivity_state',
                     'desktop_activity_intervals.started_at_utc',
                     'desktop_activity_intervals.ended_at_utc',
                 ]);
 
-            foreach ($rows as $r) {
-                $eid = (int) $r->employee_id;
-                $todayStats[$eid] ??= ['active_seconds' => 0, 'idle_seconds' => 0, 'interval_count' => 0];
-                $todayStats[$eid]['interval_count'] += 1;
-                $sec = ($r->started_at_utc !== null && $r->ended_at_utc !== null)
-                    ? max(0, CarbonImmutable::parse($r->ended_at_utc)->getTimestamp() - CarbonImmutable::parse($r->started_at_utc)->getTimestamp())
-                    : 0;
-                if ($r->activity_state === 'system_active') {
-                    $todayStats[$eid]['active_seconds'] += $sec;
-                } elseif ($r->activity_state === 'system_idle') {
-                    $todayStats[$eid]['idle_seconds'] += $sec;
-                }
+            foreach ($rows->groupBy('employee_id') as $employeeId => $employeeRows) {
+                $todayStats[(int) $employeeId] = $this->metrics->aggregate($employeeRows);
             }
         }
 
@@ -79,7 +73,12 @@ class DesktopPresenceService
             }
 
             $eid = (int) $device->employee_id;
-            $stat = $todayStats[$eid] ?? ['active_seconds' => 0, 'idle_seconds' => 0, 'interval_count' => 0];
+            $stat = $todayStats[$eid] ?? [
+                'active_seconds' => 0,
+                'idle_seconds' => 0,
+                'unverified_seconds' => 0,
+                'interval_count' => 0,
+            ];
             $totalTracked = $stat['active_seconds'] + $stat['idle_seconds'];
             $productivity = $totalTracked > 0 ? (int) round(($stat['active_seconds'] / $totalTracked) * 100) : null;
             $emp = $device->employee;
@@ -96,6 +95,7 @@ class DesktopPresenceService
                 'last_heartbeat_at_utc' => $device->last_heartbeat_at_utc?->format('Y-m-d\TH:i:s.u\Z'),
                 'today_active_seconds' => $stat['active_seconds'],
                 'today_idle_seconds' => $stat['idle_seconds'],
+                'today_unverified_seconds' => $stat['unverified_seconds'],
                 'today_interval_count' => $stat['interval_count'],
                 'today_productivity_percent' => $productivity,
             ];

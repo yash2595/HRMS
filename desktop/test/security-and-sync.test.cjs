@@ -151,6 +151,87 @@ test('todaySummary aggregates active, idle, productivity, and sync counts accura
     assert.equal(summary.pendingCount, 2);
     assert.equal(summary.syncedCount, 0);
     assert.equal(summary.productivityPercent, 75);
+    assert.equal(summary.unverifiedSeconds, 0);
+  } finally {
+    store.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('todaySummary excludes offline and unknown intervals from active input metrics', () => {
+  const directory = temporaryDirectory('eev-summary-connectivity-');
+  const store = new ActivityStore(path.join(directory, 'activity.sqlite'));
+  try {
+    const lease = { lease_id: 'lease-connectivity', expires_at_utc: '2026-12-07T12:00:00.000Z' };
+    for (const [sessionRef, state, connectivityState, start, end] of [
+      ['s-connected-active', 'active', 'connected', '09:00:00', '09:00:30'],
+      ['s-connected-idle', 'idle', 'connected', '09:00:30', '09:01:00'],
+      ['s-offline-active', 'active', 'offline', '09:01:00', '09:02:00'],
+      ['s-unknown-idle', 'idle', 'unknown', '09:02:00', '09:03:00'],
+    ]) {
+      store.start({
+        sessionRef, state, connectivityState,
+        startedAt: `2026-12-07T${start}.000Z`,
+        authorization: { serverSessionId: '10', workModeIntervalId: '20', offlineLease: lease },
+      });
+      store.end(sessionRef, `2026-12-07T${end}.000Z`, 'test_end');
+    }
+
+    const summary = store.todaySummary('2026-12-07T00:00:00.000Z');
+    assert.equal(summary.activeSeconds, 30);
+    assert.equal(summary.idleSeconds, 30);
+    assert.equal(summary.unverifiedSeconds, 120);
+    assert.equal(summary.productivityPercent, 50);
+  } finally {
+    store.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('todaySummary aggregates fractional seconds before rounding each metric', () => {
+  const directory = temporaryDirectory('eev-summary-rounding-');
+  const store = new ActivityStore(path.join(directory, 'activity.sqlite'));
+  try {
+    const lease = { lease_id: 'lease-rounding', expires_at_utc: '2026-12-07T12:00:00.000Z' };
+    for (let index = 0; index < 3; index += 1) {
+      const start = new Date(Date.parse('2026-12-07T09:00:00.000Z') + index * 1500);
+      store.start({
+        sessionRef: `s-rounding-${index}`, state: 'active', connectivityState: 'connected',
+        startedAt: start.toISOString(),
+        authorization: { serverSessionId: '10', workModeIntervalId: '20', offlineLease: lease },
+      });
+      store.end(`s-rounding-${index}`, new Date(start.getTime() + 1500).toISOString(), 'test_end');
+    }
+
+    const summary = store.todaySummary('2026-12-07T00:00:00.000Z');
+    assert.equal(summary.activeSeconds, 4);
+    assert.equal(summary.idleSeconds, 0);
+    assert.equal(summary.productivityPercent, 100);
+  } finally {
+    store.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('pending server batches preserve the local interval end reason', () => {
+  const directory = temporaryDirectory('eev-end-reason-');
+  const store = new ActivityStore(path.join(directory, 'activity.sqlite'));
+  try {
+    const authorization = {
+      serverSessionId: '41',
+      workModeIntervalId: '42',
+      offlineLease: {
+        lease_id: 'lease-end-reason',
+        expires_at_utc: '2026-12-09T10:00:00.000Z',
+      },
+    };
+    store.start({
+      sessionRef: 'reason-session', state: 'active', connectivityState: 'connected',
+      startedAt: '2026-12-09T09:00:00.000Z', authorization,
+    });
+    store.end('reason-session', '2026-12-09T09:00:05.000Z', 'screen_locked');
+
+    assert.equal(store.pendingBatches(50)[0][0].end_reason, 'screen_locked');
   } finally {
     store.close();
     fs.rmSync(directory, { recursive: true, force: true });

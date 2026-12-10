@@ -137,8 +137,8 @@ class ProjectMembershipService
                 $hasLeave = DB::table('leave_applications')
                     ->where('employee_id', $employeeId)
                     ->where('status', 'approved')
-                    ->where('start_date', '<=', $rangeEnd)
-                    ->where('end_date', '>=', $rangeStart)
+                    ->where('starts_on', '<=', $rangeEnd)
+                    ->where('ends_on', '>=', $rangeStart)
                     ->exists();
                 if ($hasLeave) {
                     $row['leave_warning'] = 'Employee has approved leave overlapping this project period.';

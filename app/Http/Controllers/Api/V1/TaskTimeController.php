@@ -6,7 +6,6 @@ use App\Http\Controllers\Controller;
 use App\Models\DesktopDevice;
 use App\Models\EmployeeTaskTimeInterval;
 use App\Models\User;
-use App\Services\Attendance\WorkModeService;
 use App\Services\Desktop\DesktopSessionHandoffService;
 use App\Services\Employees\SystemAccessSessionService;
 use App\Services\Projects\EmployeeTaskTimeTrackingService;
@@ -29,11 +28,12 @@ class TaskTimeController extends Controller
         return response()->json(['data' => $timers->daily($this->actor($request), $date)]);
     }
 
-    public function start(Request $request, string $project, string $task, EmployeeTaskTimeTrackingService $timers, WorkModeService $workModes): JsonResponse
+    public function start(Request $request, string $project, string $task, EmployeeTaskTimeTrackingService $timers, DesktopSessionHandoffService $handoffs): JsonResponse
     {
-        $data = $this->validatedEvent($request);
         $actor = $this->actor($request);
-        $this->assertDesktopPresentForBrowserStart($request, $actor, $workModes);
+        $this->preflightSpoofedDesktopFields($request, $actor, $handoffs);
+        $data = $this->validatedEvent($request);
+        $this->assertDesktopPresentForBrowserStart($request, $actor, $handoffs);
         $interval = $timers->start(
             $actor, (int) $project, (int) $task, $data['event_id'], $this->context($request),
         );
@@ -41,11 +41,12 @@ class TaskTimeController extends Controller
         return response()->json(['data' => $this->serialize($interval)], 201);
     }
 
-    public function resume(Request $request, string $project, string $task, EmployeeTaskTimeTrackingService $timers, WorkModeService $workModes): JsonResponse
+    public function resume(Request $request, string $project, string $task, EmployeeTaskTimeTrackingService $timers, DesktopSessionHandoffService $handoffs): JsonResponse
     {
-        $data = $this->validatedEvent($request);
         $actor = $this->actor($request);
-        $this->assertDesktopPresentForBrowserStart($request, $actor, $workModes);
+        $this->preflightSpoofedDesktopFields($request, $actor, $handoffs);
+        $data = $this->validatedEvent($request);
+        $this->assertDesktopPresentForBrowserStart($request, $actor, $handoffs);
         $interval = $timers->resume(
             $actor, (int) $project, (int) $task, $data['event_id'], $this->context($request),
         );
@@ -81,11 +82,12 @@ class TaskTimeController extends Controller
         return response()->json(['data' => $this->serialize($interval)]);
     }
 
-    public function switch(Request $request, string $project, string $task, EmployeeTaskTimeTrackingService $timers, WorkModeService $workModes): JsonResponse
+    public function switch(Request $request, string $project, string $task, EmployeeTaskTimeTrackingService $timers, DesktopSessionHandoffService $handoffs): JsonResponse
     {
-        $data = $this->validatedEvent($request, true);
         $actor = $this->actor($request);
-        $this->assertDesktopPresentForBrowserStart($request, $actor, $workModes);
+        $this->preflightSpoofedDesktopFields($request, $actor, $handoffs);
+        $data = $this->validatedEvent($request, true);
+        $this->assertDesktopPresentForBrowserStart($request, $actor, $handoffs);
         $result = $timers->switch(
             $actor, (int) $project, (int) $task,
             (int) $data['next_project_id'], (int) $data['next_task_id'],
@@ -108,13 +110,19 @@ class TaskTimeController extends Controller
         return $actor;
     }
 
-    private function assertDesktopPresentForBrowserStart(Request $request, User $actor, WorkModeService $workModes): void
+    private function assertDesktopPresentForBrowserStart(Request $request, User $actor, DesktopSessionHandoffService $handoffs): void
     {
-        if ($request->attributes->get('desktop.device') instanceof DesktopDevice) {
-            return;
-        }
+        $handoffs->assertWorkStartAllowed($actor, $request, 'task_timer_start');
+    }
 
-        $workModes->assertSystemWorkCanStart($actor, $request);
+    private function preflightSpoofedDesktopFields(Request $request, User $actor, DesktopSessionHandoffService $handoffs): void
+    {
+        foreach (['desktop_connected', 'desktop_device_id', 'system_access_session_id', 'source', 'status'] as $field) {
+            if ($request->exists($field)) {
+                $handoffs->assertWorkStartAllowed($actor, $request, 'task_timer_start:spoofed_client_fields');
+                return;
+            }
+        }
     }
 
     /** @return array{event_id: string, next_project_id?: int, next_task_id?: int} */

@@ -9,10 +9,8 @@ use App\Http\Responses\SecureTwoFactorChallenge;
 use App\Models\User;
 use App\Services\Employees\AuthenticationSecurityAudit;
 use App\Services\Employees\InitialOrganizationSetupService;
-use App\Services\Employees\LoginLocationPolicy;
-use App\Services\Employees\OfficeGeofenceService;
+use App\Services\Employees\LoginLocationDecisionService;
 use App\Services\Employees\SystemAccessSessionService;
-use App\Services\Employees\WfhEligibilityResolver;
 use Carbon\CarbonImmutable;
 use Illuminate\Auth\Events\Logout;
 use Illuminate\Auth\Notifications\ResetPassword;
@@ -21,11 +19,9 @@ use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Hash;
-use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Support\Str;
-use Illuminate\Validation\ValidationException;
 use Laravel\Fortify\Contracts\LoginResponse as LoginResponseContract;
 use Laravel\Fortify\Contracts\LogoutResponse as LogoutResponseContract;
 use Laravel\Fortify\Contracts\TwoFactorAuthenticationProvider as TwoFactorAuthenticationProviderContract;
@@ -86,6 +82,10 @@ class AuthenticationServiceProvider extends ServiceProvider
             ];
         });
 
+        RateLimiter::for('login-requirements', function (Request $request): Limit {
+            return Limit::perMinute(20)->by('login-requirements:'.($request->ip() ?? 'unknown'));
+        });
+
         RateLimiter::for('two-factor', function (Request $request): Limit {
             $pending = $request->session()->get('auth.mfa.pending', []);
             $challenge = is_array($pending) ? (string) ($pending['challenge_digest'] ?? '') : '';
@@ -121,68 +121,37 @@ class AuthenticationServiceProvider extends ServiceProvider
             }
 
             $now = CarbonImmutable::now('UTC');
-            $adminLocationExempt = $user->hasRole('Admin', 'web');
             $initialSetup = app(InitialOrganizationSetupService::class)->mayStart($user);
-            $temporaryGeofenceBypass = ! $adminLocationExempt && ! $initialSetup && $user->employee !== null
-                && app(LoginLocationPolicy::class)->temporaryGeofenceBypassActive($now);
-            $location = ($adminLocationExempt || $temporaryGeofenceBypass) ? null : $request->input('location');
-            if ($adminLocationExempt) {
-                $mode = 'admin_exempt';
-            } elseif ($temporaryGeofenceBypass) {
-                $mode = 'temporary_geofence_exempt';
-            } elseif ($location === null) {
-                try {
-                    $exempt = ! $initialSetup && $user->employee !== null
-                        && app(WfhEligibilityResolver::class)->isEligible($user->employee, $now);
-                } catch (\Throwable) {
-                    abort(503, 'Authentication is temporarily unavailable.');
-                }
-                if (! $exempt) {
-                    app(LoginRateLimiter::class)->increment($request);
-                    app(AuthenticationSecurityAudit::class)->record($user, 'auth.location_rejected', 'missing');
-
+            $location = $request->input('location');
+            $decision = app(LoginLocationDecisionService::class)->decide($user, $request, $now, $location, $initialSetup);
+            if (! $decision['allowed']) {
+                app(LoginRateLimiter::class)->increment($request);
+                if ($decision['reason_code'] === 'LOCATION_REQUIRED') {
+                    $requirementsToken = \App\Http\Controllers\Auth\LoginRequirementsController::issueFor($request, $user, $initialSetup);
                     throw new HttpResponseException(response()->json([
                         'code' => 'location_required',
-                        'message' => 'Location is required to complete sign in.',
-                    ], 428));
+                        'message' => $decision['message'],
+                        'reason_code' => $decision['reason_code'],
+                        'data' => ['requirements_token' => $requirementsToken],
+                    ], 428)->header('Cache-Control', 'no-store, private'));
                 }
-                $mode = 'wfh_exempt';
-            } else {
-                $mode = 'location';
+
+                $code = match ($decision['reason_code']) {
+                    'LOCATION_LOW_ACCURACY' => 'location_low_accuracy',
+                    'LOCATION_OUTSIDE_BOUNDARY' => 'location_outside_boundary',
+                    'SHIFT_NOT_CONFIGURED' => 'shift_not_configured',
+                    default => 'location_invalid',
+                };
+                $status = $decision['reason_code'] === 'SHIFT_NOT_CONFIGURED' ? 503 : 422;
+                throw new HttpResponseException(response()->json([
+                    'code' => $code,
+                    'reason_code' => $decision['reason_code'],
+                    'message' => $decision['message'],
+                ], $status)->header('Cache-Control', 'no-store, private'));
             }
 
-            if ($location !== null) {
-                $employee = $user->employee;
-                $error = $employee === null ? 'office_assignment' : app(LoginLocationPolicy::class)->error($location, $now);
-                if ($error === null) {
-                    try {
-                        $geofence = app(OfficeGeofenceService::class);
-                        $geofence->assertNotReplayed($employee, $location);
-                    } catch (ValidationException) {
-                        $error = 'location_replayed';
-                    }
-                }
-                if ($error === null) {
-                    try {
-                        if (! $initialSetup) {
-                            $geofence->verify($employee, $location, $now);
-                        }
-                    } catch (ValidationException) {
-                        $error = 'office_geofence';
-                    }
-                }
-                if ($error !== null) {
-                    app(LoginRateLimiter::class)->increment($request);
-                    // Keep production diagnostics actionable without logging identity or location data.
-                    Log::notice('auth.location_rejected', ['reason' => $error]);
-                    app(AuthenticationSecurityAudit::class)->record($user, 'auth.location_rejected', $error);
-
-                    throw new HttpResponseException(response()->json([
-                        'code' => 'location_invalid',
-                        'message' => 'The submitted location is invalid.',
-                    ], 422));
-                }
-
+            $mode = $decision['mode'];
+            if ($mode === 'location' && is_array($location)) {
                 $request->session()->put('auth.login_location_captured_at', $location['captured_at']);
                 $request->session()->put('auth.login_location_payload', [
                     'latitude' => (float) $location['latitude'],
@@ -190,6 +159,8 @@ class AuthenticationServiceProvider extends ServiceProvider
                     'accuracy_meters' => (float) $location['accuracy_meters'],
                     'captured_at' => $location['captured_at'],
                 ]);
+            } else {
+                $request->session()->forget(['auth.login_location_captured_at', 'auth.login_location_payload']);
             }
 
             $request->session()->put('auth.login_mode_pending', $mode);

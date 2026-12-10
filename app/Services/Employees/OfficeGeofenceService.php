@@ -28,14 +28,16 @@ class OfficeGeofenceService
     /** @param array{latitude: float, longitude: float, accuracy_meters: float, captured_at: string} $location
      * @return array{office_id: int, distance_meters: float, radius_meters: int}
      */
-    public function verify(Employee $employee, array $location, CarbonImmutable $at, ?int $requestedOfficeId = null): array
+    public function verify(Employee $employee, array $location, CarbonImmutable $at, ?int $requestedOfficeId = null, bool $allowAccuracyOverlap = false): array
     {
         $office = $this->effectiveOffice($employee, $at);
         if ($requestedOfficeId !== null && $requestedOfficeId !== (int) $office->getKey()) {
             throw ValidationException::withMessages(['office_id' => 'The selected office is not effective for this employee.']);
         }
 
-        return $this->verifyAgainstOffice($office, $location);
+        $result = $this->measureAgainstOffice($office, $location, false, $allowAccuracyOverlap);
+
+        return $result;
     }
 
     /** @param array{latitude: float, longitude: float, accuracy_meters: float, captured_at: string} $location
@@ -82,7 +84,7 @@ class OfficeGeofenceService
     /** @param array{latitude: float, longitude: float, accuracy_meters: float, captured_at: string} $location
      * @return array{office_id: int, distance_meters: float, radius_meters: int}
      */
-    private function measureAgainstOffice(Office $office, array $location, bool $allowOutsideRadiusForTest): array
+    private function measureAgainstOffice(Office $office, array $location, bool $allowOutsideRadiusForTest, bool $allowAccuracyOverlap = false): array
     {
         if ($office->status !== 'active' || $office->trashed()) {
             throw ValidationException::withMessages(['office_id' => 'The selected office is not active.']);
@@ -109,7 +111,8 @@ class OfficeGeofenceService
         $radius = (int) $office->geofence_radius_meters;
         // Accuracy is independently capped above. Keep the configured radius as the distance boundary;
         // adding the accuracy estimate here would silently shrink that boundary for ordinary browsers.
-        if ($distance > $radius && ! $allowOutsideRadiusForTest) {
+        $distanceForBoundary = $allowAccuracyOverlap ? max(0, $distance - (float) $accuracy) : $distance;
+        if ($distanceForBoundary > $radius && ! $allowOutsideRadiusForTest) {
             throw ValidationException::withMessages([
                 'location' => sprintf('The location cannot be verified inside the assigned office (measured %d m from %s; allowed radius %d m).', (int) round($distance), $office->name ?: 'office', $radius),
             ]);

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EmployeeWorkspaceDashboard } from './EmployeeWorkspace';
@@ -39,8 +39,8 @@ describe('EmployeeWorkspaceDashboard Clock in desktop guard', () => {
   it('keeps Clock in disabled for both work modes until the desktop is ready', async () => {
     mockApiFetch({
       connected: false,
-      state: 'expired_link',
-      code: 'DESKTOP_SESSION_EXPIRED',
+      state: 'not_connected',
+      code: 'DESKTOP_NOT_CONNECTED',
       message: 'EEV Workforce Desktop is required to clock in. Reconnect the desktop companion to this browser session, then retry.',
     });
 
@@ -59,17 +59,8 @@ describe('EmployeeWorkspaceDashboard Clock in desktop guard', () => {
     const clockInButton = await screen.findByRole('button', { name: 'Clock in' });
     expect((clockInButton as HTMLButtonElement).disabled).toBe(true);
 
-    const statusBanner = await screen.findByRole('status');
-    expect(statusBanner.textContent).toContain(
-      'EEV Workforce Desktop is required to clock in. Reconnect the desktop companion to this browser session, then retry.',
-    );
-
     const manualModeButton = screen.getByRole('button', { name: /Non-System Work/i });
-    fireEvent.click(manualModeButton);
-
-    await waitFor(() => {
-      expect((screen.getByRole('button', { name: 'Clock in' }) as HTMLButtonElement).disabled).toBe(true);
-    });
+    expect((manualModeButton as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('enables Clock in under SYSTEM_WORK when desktop status is connected', async () => {

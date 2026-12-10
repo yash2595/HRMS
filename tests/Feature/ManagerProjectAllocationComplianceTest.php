@@ -271,8 +271,8 @@ class ManagerProjectAllocationComplianceTest extends TestCase
             $table->id();
             $table->unsignedBigInteger('employee_id');
             $table->string('status')->default('approved');
-            $table->date('start_date');
-            $table->date('end_date');
+            $table->date('starts_on');
+            $table->date('ends_on');
             $table->timestamps();
         });
         Schema::create('audit_logs', function (Blueprint $table): void {
@@ -479,8 +479,8 @@ class ManagerProjectAllocationComplianceTest extends TestCase
         // Approved leave triggers leave_warning
         DB::table('leave_applications')->insert([
             'employee_id' => $s['emp1EmpId'], 'status' => 'approved',
-            'start_date' => CarbonImmutable::now('UTC')->addDays(5)->toDateString(),
-            'end_date' => CarbonImmutable::now('UTC')->addDays(6)->toDateString(),
+            'starts_on' => CarbonImmutable::now('UTC')->addDays(5)->toDateString(),
+            'ends_on' => CarbonImmutable::now('UTC')->addDays(6)->toDateString(),
         ]);
 
         $m1 = $this->postJson("/api/v1/projects/{$p1}/members", [

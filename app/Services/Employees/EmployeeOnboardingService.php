@@ -302,7 +302,9 @@ class EmployeeOnboardingService
         $snapshot = is_array($snapshot) ? $snapshot : $this->captureSubmissionSnapshot($employee);
 
         $liveDocuments = $employee->documents->keyBy('id');
-        $documents = collect($snapshot['documents'] ?? [])->filter('is_array')->map(function (array $item) use ($liveDocuments, $reviewer, $employee): ?array {
+        $documents = collect($snapshot['documents'] ?? [])->filter(
+            static fn (mixed $item): bool => is_array($item),
+        )->map(function (array $item) use ($liveDocuments, $reviewer, $employee): ?array {
             $documentId = (int) ($item['id'] ?? 0);
             if ($documentId < 1) {
                 return null;

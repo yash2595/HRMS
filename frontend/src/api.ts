@@ -46,6 +46,15 @@ export type AuthenticationResponse = {
   desktop_companion?: DesktopHandoff;
 };
 
+export type LoginRequirements = {
+  location_required: boolean;
+  max_accuracy_meters: number | null;
+  reason_code: string;
+  window_state: string;
+  message: string;
+  server_now_utc: string;
+};
+
 export type OnboardingStatus = {
   stage: string;
   review_notes: string | null;
@@ -55,9 +64,23 @@ export type ApiValidationErrors = Record<string, string[]>;
 
 // Share identical concurrent reads across components without retaining private API responses.
 const inFlightGetRequests = new Map<string, Promise<unknown>>();
+let sessionExpiryCheck: Promise<void> | null = null;
 
 function clearInFlightGetRequests(): void {
   inFlightGetRequests.clear();
+}
+
+function confirmSessionExpiry(): void {
+  if (sessionExpiryCheck) return;
+
+  sessionExpiryCheck = fetch('/api/v1/me', {
+    credentials: 'same-origin',
+    headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+  }).then((response) => {
+    if (response.status === 401) window.dispatchEvent(new Event('eev:session-expired'));
+  }).catch(() => undefined).finally(() => {
+    sessionExpiryCheck = null;
+  });
 }
 
 function fallbackApiErrorMessage(status: number, errors?: ApiValidationErrors): string {
@@ -120,7 +143,7 @@ async function requestApi<T>(path: string, init: RequestInit): Promise<T> {
   if (!response.ok) {
     if (response.status === 401 && path.startsWith('/api/v1/') && path !== '/api/v1/invitations/activate') {
       clearInFlightGetRequests();
-      window.dispatchEvent(new Event('eev:session-expired'));
+      confirmSessionExpiry();
     }
     const message = payload && typeof payload === 'object' && 'message' in payload && typeof payload.message === 'string'
       ? payload.message : `Request failed (${response.status}).`;
@@ -181,7 +204,7 @@ export async function apiBlob(path: string): Promise<Blob> {
     headers: { Accept: 'application/pdf, video/*, application/octet-stream', 'X-Requested-With': 'XMLHttpRequest' },
   });
   if (!response.ok) {
-    if (response.status === 401) window.dispatchEvent(new Event('eev:session-expired'));
+    if (response.status === 401) confirmSessionExpiry();
     const payload: unknown = await response.json().catch(() => null);
     const message = payload && typeof payload === 'object' && 'message' in payload && typeof payload.message === 'string'
       ? payload.message : `Request failed (${response.status}).`;
@@ -226,6 +249,14 @@ export async function signIn(identity: string, password: string, location?: Logi
     method: 'POST',
     body: JSON.stringify({ email: identity, password, ...(location ? { location } : {}) }),
   });
+}
+
+export async function checkLoginRequirements(requirementsToken: string): Promise<LoginRequirements> {
+  await csrfCookie();
+  const response = await api<{ data: LoginRequirements }>('/auth/login-requirements', {
+    method: 'POST', body: JSON.stringify({ requirements_token: requirementsToken }),
+  });
+  return response.data;
 }
 
 export async function verifyMfa(challengeId: string, proof: { code: string } | { recovery_code: string }): Promise<AuthenticationResponse> {

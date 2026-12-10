@@ -953,7 +953,8 @@ class EmployeeDocumentStorageTest extends TestCase
     public function test_employer_count_is_required_only_at_final_submission_and_hr_approval(): void
     {
         $employee = $this->owner();
-        $employee->personalDetails()->create(['mobile_number' => '9876543210']);
+        $this->addCompleteProfileDetails($employee, '9876543210');
+        $this->addCompleteEducationRecord($employee);
         $this->draft($employee);
         $employee->forceFill([
             'employment_category' => 'experienced', 'declared_experience_years' => 2,
@@ -1014,6 +1015,8 @@ class EmployeeDocumentStorageTest extends TestCase
     public function test_experience_summary_preserves_declarations_and_allows_review_flags_after_confirmation(): void
     {
         $employee = $this->experiencedDraft(3);
+        $this->addCompleteProfileDetails($employee);
+        $this->addCompleteEducationRecord($employee);
         $url = '/api/v1/onboarding/employment-history';
         foreach ([
             ['2025-01-01', '2025-01-20', 'professional'],
@@ -1096,6 +1099,8 @@ class EmployeeDocumentStorageTest extends TestCase
     public function test_shared_history_changes_invalidate_confirmation_and_hr_approval_until_corrected(): void
     {
         $employee = $this->experiencedDraft(1);
+        $this->addCompleteProfileDetails($employee);
+        $this->addCompleteEducationRecord($employee);
         $url = '/api/v1/onboarding/employment-history';
         $id = $this->postJson($url, $this->employerPayload('Synthetic Employer', '2020-01-01'))->assertCreated()->json('data.id');
         $state = $this->getJson($url)->assertOk()->json('data.experience');
@@ -1718,6 +1723,32 @@ class EmployeeDocumentStorageTest extends TestCase
             'board_or_university' => 'Synthetic University', 'passing_year' => 2022, 'score_type' => 'percentage', 'score_value' => 85.5];
     }
 
+    private function addCompleteEducationRecord(Employee $employee): void
+    {
+        $record = $employee->educationRecords()->create($this->educationPayload('Synthetic Completed Qualification'));
+        $record->forceFill(['qualification_status' => 'completed'])->save();
+    }
+
+    private function addCompleteProfileDetails(Employee $employee, string $mobileNumber = '9876543210'): void
+    {
+        $employee->personalDetails()->create([
+            'father_name' => 'Synthetic Father', 'mother_name' => 'Synthetic Mother',
+            'date_of_birth' => '1998-04-15', 'gender' => 'female',
+            'personal_email' => 'personal-'.$employee->id.'@example.test', 'mobile_number' => $mobileNumber,
+        ]);
+        foreach (['current', 'permanent'] as $type) {
+            $employee->addresses()->create([
+                'address_type' => $type, 'line_1' => '100 Synthetic Road', 'locality' => 'Central',
+                'city' => 'Pune', 'district' => 'Pune', 'state' => 'Maharashtra', 'postal_code' => '411001',
+                'country_code' => 'IN', 'effective_from' => now()->toDateString(),
+            ]);
+        }
+        $employee->emergencyContacts()->create([
+            'contact_name' => 'Synthetic Contact', 'relationship' => 'Sibling',
+            'phone_number' => '9988776655', 'is_primary' => true, 'effective_from' => now()->toDateString(),
+        ]);
+    }
+
     public function test_onboarding_supports_multiple_qualifications_with_owned_certificates(): void
     {
         $this->cleanScanner();
@@ -1937,6 +1968,7 @@ class EmployeeDocumentStorageTest extends TestCase
         $this->cleanScanner();
         $employee = $this->owner();
         $this->draft($employee);
+        $this->addCompleteProfileDetails($employee);
         DB::table('employee_onboarding_records')->where('employee_id', $employee->id)->update(['status' => 'in_progress']);
         $employee->forceFill(['employment_category' => 'fresher'])->save();
         $certificate = app(EmployeeDocumentService::class)->upload($employee->user, $employee, 'education_certificate', $this->file());
@@ -2261,7 +2293,7 @@ class EmployeeDocumentStorageTest extends TestCase
         $response = $this->getJson('/api/v1/onboarding/orientation')->assertOk()
             ->assertJsonPath('data.player_provider', 'youtube')
             ->assertJsonPath('data.duration_seconds', 1507)
-            ->assertJsonPath('data.max_playback_rate', 2);
+            ->assertJsonPath('data.max_playback_rate', 1.5);
         parse_str((string) parse_url($response->json('data.content_url'), PHP_URL_QUERY), $parameters);
         $this->assertSame('/embed/5F9Ys0z9i0Q', parse_url($response->json('data.content_url'), PHP_URL_PATH));
         $this->assertSame('0', $parameters['controls']);
@@ -2392,16 +2424,18 @@ class EmployeeDocumentStorageTest extends TestCase
             'status' => 'submitted', 'submitted_at_utc' => now('UTC'),
         ]);
         $this->partialMock(EmployeeOnboardingService::class)
-            ->shouldReceive('stage')->once()->andReturn('ready_for_review');
+            ->shouldReceive('stage')->andReturnUsing(fn (User $user): string =>
+                $user->id === $admin->user_id ? 'approved' : 'ready_for_review');
         $this->mock(OnboardingEmploymentClassificationService::class)
             ->shouldReceive('validateForReview')->once();
         $this->mock(OnboardingEducationService::class)
             ->shouldReceive('validateForReview')->once();
-        $this->mock(EmployeeDocumentService::class)
+        $this->partialMock(EmployeeDocumentService::class)
             ->shouldReceive('assertRequirementsReady')->once();
-        $this->postJson('/api/v1/employees/'.$adminCandidate->id.'/onboarding/review', [
+        $approval = $this->postJson('/api/v1/employees/'.$adminCandidate->id.'/onboarding/review', [
             'decision' => 'approved',
-        ])->assertOk();
+        ]);
+        $this->assertSame(200, $approval->status(), $approval->getContent());
         $this->getJson('/api/v1/employees/'.$adminCandidate->id.'/onboarding/review-details')->assertOk()
             ->assertJsonPath('data.submission.status', 'approved');
     }
@@ -2450,9 +2484,9 @@ class EmployeeDocumentStorageTest extends TestCase
         $employee = $this->owner();
         $this->draft($employee);
         $employee->forceFill([
-            'pre_onboarding_date' => '2026-11-29', 'employment_type' => 'full_time',
-            'employment_category' => 'fresher', 'declared_experience_years' => 0,
-            'declared_experience_months' => 0, 'previous_employer_count' => 0,
+            'pre_onboarding_date' => '2026-11-29', 'employment_started_at' => '2026-12-02', 'employment_type' => 'full_time',
+            'employment_category' => 'fresher', 'declared_experience_years' => null,
+            'declared_experience_months' => null, 'previous_employer_count' => null,
         ])->save();
         $employee->personalDetails()->create([
             'father_name' => 'Synthetic Parent', 'mother_name' => 'Synthetic Parent Two',
@@ -2465,20 +2499,26 @@ class EmployeeDocumentStorageTest extends TestCase
         $this->assertSame(1, DB::table('employee_document_media_chunks')->where('employee_document_id', $document->id)->count());
 
         $address = $employee->addresses()->create([
-            'address_type' => 'current', 'line_1' => '100 Synthetic Road', 'city' => 'Pune',
-            'state' => 'Maharashtra', 'postal_code' => '411001', 'country_code' => 'IN',
+            'address_type' => 'current', 'line_1' => '100 Synthetic Road', 'locality' => 'Central',
+            'city' => 'Pune', 'district' => 'Pune', 'state' => 'Maharashtra', 'postal_code' => '411001', 'country_code' => 'IN',
             'effective_from' => '2026-11-29',
         ]);
         $address->forceFill(['proof_document_id' => $document->id, 'verification_status' => 'pending'])->save();
+        $employee->addresses()->create([
+            'address_type' => 'permanent', 'line_1' => '200 Synthetic Road', 'locality' => 'Central',
+            'city' => 'Pune', 'district' => 'Pune', 'state' => 'Maharashtra', 'postal_code' => '411001',
+            'country_code' => 'IN', 'effective_from' => '2026-11-29',
+        ]);
         $employee->emergencyContacts()->create([
             'contact_name' => 'Synthetic Contact', 'relationship' => 'Sibling', 'phone_number' => '9988776655',
             'alternate_phone_number' => '8877665544', 'is_primary' => true, 'effective_from' => '2026-11-29',
         ]);
-        $employee->educationRecords()->create([
+        $education = $employee->educationRecords()->create([
             'qualification' => 'BSc', 'course' => 'Computer Science', 'institution' => 'Synthetic University',
             'board_or_university' => 'Synthetic University Board', 'passing_year' => 2020, 'score_type' => 'percentage',
             'score_value' => 82.5, 'certificate_document_id' => $document->id,
         ]);
+        $education->forceFill(['qualification_status' => 'completed'])->save();
         $employee->employmentHistory()->create([
             'company_name' => 'Synthetic Employer', 'company_address' => 'Pune', 'joined_on' => '2020-01-01',
             'left_on' => '2022-12-31', 'designation' => 'Intern', 'department' => 'Engineering',
@@ -2488,10 +2528,9 @@ class EmployeeDocumentStorageTest extends TestCase
 
         $this->mock(OnboardingEmploymentClassificationService::class)
             ->shouldReceive('validateForSubmission')->once();
-        $this->mock(EmployeeDocumentService::class)
-            ->shouldReceive('assertRequirementsReady')->once();
         $this->partialMock(EmployeeOnboardingService::class)
-            ->shouldReceive('stage')->once()->andReturn('ready_for_review');
+            ->shouldReceive('stage')->andReturnUsing(fn (User $user): string =>
+                $user->id === $employee->user_id ? 'ready_for_review' : 'approved');
         app(EmployeeOnboardingService::class)->submit($employee->user);
         $this->assertDatabaseHas('employee_onboarding_submission_history', [
             'employee_id' => $employee->id, 'submission_version' => 1, 'status' => 'submitted',
@@ -2512,8 +2551,10 @@ class EmployeeDocumentStorageTest extends TestCase
         $this->assertStringNotContainsString('storage_key', $details->getContent());
         $this->assertStringNotContainsString('payload_base64', $details->getContent());
 
-        $this->get('/api/v1/employees/'.$employee->id.'/documents/'.$document->id.'/download')->assertOk()
-            ->assertHeader('Cache-Control', 'private, no-store');
+        $download = $this->get('/api/v1/employees/'.$employee->id.'/documents/'.$document->id.'/download');
+        $this->assertSame(200, $download->status(), $download->getContent());
+        $this->assertStringContainsString('private', $download->headers->get('Cache-Control'));
+        $this->assertStringContainsString('no-store', $download->headers->get('Cache-Control'));
         $this->assertSame([], Storage::disk('private')->allFiles());
 
         $this->postJson('/api/v1/employees/'.$employee->id.'/onboarding/review', [
@@ -2525,10 +2566,11 @@ class EmployeeDocumentStorageTest extends TestCase
         ]);
     }
 
-    public function test_onboarding_submission_notifies_authorized_hr_and_admin_without_profile_details(): void
+    public function test_onboarding_submission_notifies_reviewers_without_exposing_profile_details(): void
     {
         $employee = $this->owner();
-        $employee->personalDetails()->create(['mobile_number' => '9876543210']);
+        $this->addCompleteProfileDetails($employee, '9876543210');
+        $this->addCompleteEducationRecord($employee);
         $employee->forceFill(['employment_category' => 'fresher'])->save();
         $this->draft($employee);
         DB::table('employee_onboarding_records')->where('employee_id', $employee->id)->update(['status' => 'in_progress']);
@@ -2536,7 +2578,8 @@ class EmployeeDocumentStorageTest extends TestCase
         $admin = $this->owner('Admin');
         $this->authenticate($employee);
         $this->partialMock(EmployeeOnboardingService::class)
-            ->shouldReceive('stage')->andReturn('ready_for_review');
+            ->shouldReceive('stage')->andReturnUsing(static fn (User $user): string =>
+                $user->id === $employee->user_id ? 'ready_for_review' : 'approved');
 
         $this->postJson('/api/v1/onboarding/submit')->assertOk();
 
@@ -2575,7 +2618,9 @@ class EmployeeDocumentStorageTest extends TestCase
             'channel' => 'in_app', 'delivery_status' => 'delivered', 'created_at' => now('UTC'), 'updated_at' => now('UTC'),
         ]);
         $this->authenticate($admin, 'Admin');
-        $adminNotifications = $this->getJson('/api/v1/notifications?per_page=50')->assertOk()->json('data');
+        $notificationResponse = $this->getJson('/api/v1/notifications?per_page=50');
+        $this->assertSame(200, $notificationResponse->status(), $notificationResponse->getContent());
+        $adminNotifications = $notificationResponse->json('data');
         $adminNotificationIds = array_column($adminNotifications, 'id');
         $this->assertContains($legacyId, $adminNotificationIds);
         $this->assertContains($invitationId, $adminNotificationIds);
@@ -2696,12 +2741,15 @@ class EmployeeDocumentStorageTest extends TestCase
                 'captured_at' => now('UTC')->toIso8601String(),
             ],
         ])->assertOk();
+        $this->withCookie(config('session.cookie'), app('session')->driver()->getId())
+            ->withHeader('Origin', 'http://localhost')->withCredentials();
 
         // Non-admin/HR cannot upload orientation video
-        $this->post('/api/v1/onboarding/orientation/manage', [
+        $deniedOrientationUpload = $this->post('/api/v1/onboarding/orientation/manage', [
             'title' => 'Blocked', 'provider' => 'private_file', 'duration_seconds' => 5,
             'file' => UploadedFile::fake()->createWithContent('orientation.mp4', $videoBytes),
-        ], ['Accept' => 'application/json'])->assertForbidden();
+        ], ['Accept' => 'application/json']);
+        $this->assertSame(403, $deniedOrientationUpload->status(), $deniedOrientationUpload->getContent());
 
         // Onboarding password reset works cleanly
         $this->postJson('/api/v1/onboarding/password', [

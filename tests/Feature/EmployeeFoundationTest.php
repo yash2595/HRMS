@@ -151,6 +151,14 @@ class EmployeeFoundationTest extends TestCase
             }
 
             if ($employeeIds !== []) {
+                $onboardingRecordIds = $this->testConnection->table('employee_onboarding_records')
+                    ->whereIn('employee_id', $employeeIds)->pluck('id');
+                if ($onboardingRecordIds->isNotEmpty()) {
+                    $this->testConnection->table('employee_onboarding_submission_history')
+                        ->whereIn('employee_onboarding_record_id', $onboardingRecordIds)->delete();
+                }
+                $this->testConnection->table('employee_onboarding_submission_history')
+                    ->whereIn('employee_id', $employeeIds)->delete();
                 $this->testConnection->table('employee_onboarding_records')->whereIn('employee_id', $employeeIds)->delete();
                 $this->testConnection->table('employee_invitations')->whereIn('employee_id', $employeeIds)->delete();
                 $this->testConnection->table('audit_logs')->whereIn('actor_user_id', $this->created['users'])->delete();
@@ -174,6 +182,9 @@ class EmployeeFoundationTest extends TestCase
                 $this->testConnection->table('attendance_days')->whereIn('employee_id', $employeeIds)->delete();
                 $this->testConnection->table('system_access_sessions')->whereIn('employee_id', $employeeIds)->delete();
                 $this->testConnection->table('employee_personal_details')->whereIn('employee_id', $employeeIds)->delete();
+                $this->testConnection->table('employee_addresses')->whereIn('employee_id', $employeeIds)->delete();
+                $this->testConnection->table('educational_records')->whereIn('employee_id', $employeeIds)->delete();
+                $this->testConnection->table('employee_emergency_contacts')->whereIn('employee_id', $employeeIds)->delete();
                 $this->testConnection->table('employees')->whereIn('id', $employeeIds)->delete();
             }
 
@@ -192,6 +203,7 @@ class EmployeeFoundationTest extends TestCase
 
     public function test_hr_provisions_a_pending_employee_with_role_and_organization_links(): void
     {
+        $this->withoutMiddleware(\Illuminate\Routing\Middleware\ThrottleRequests::class);
         Mail::fake();
         config([
             'app.invitation_url' => 'https://portal.example.test/activate',
@@ -338,6 +350,23 @@ class EmployeeFoundationTest extends TestCase
         $this->patchJson('/api/v1/onboarding/employment-classification', ['employment_category' => 'fresher'])->assertOk();
         $this->postJson('/api/v1/onboarding/submit')->assertUnprocessable();
         $this->postJson('/api/v1/onboarding/profile-submit')->assertOk()->assertJsonPath('data.stage', 'policies_pending');
+        $this->patchJson('/api/v1/onboarding/personal-information', [
+            'father_name' => 'Synthetic Father', 'mother_name' => 'Synthetic Mother',
+            'date_of_birth' => '1994-04-12', 'gender' => 'prefer_not_to_say',
+            'personal_email' => 'personal-'.strtolower(bin2hex(random_bytes(4))).'@example.test',
+            'mobile_number' => '9876543210',
+        ])->assertOk();
+        $this->patchJson('/api/v1/onboarding/addresses-and-contacts', [
+            'same_as_current_address' => true,
+            'current_address' => [
+                'line_1' => '12 Synthetic Flat', 'locality' => 'Synthetic Locality', 'city' => 'Pune',
+                'district' => 'Pune', 'state' => 'Maharashtra', 'postal_code' => '411001', 'country_code' => 'IN',
+            ],
+        ])->assertOk();
+        $this->postJson('/api/v1/employees/'.$employee->id.'/emergency-contacts', [
+            'contact_name' => 'Synthetic Emergency Contact', 'relationship' => 'Parent',
+            'phone_number' => '9876543211', 'is_primary' => true,
+        ])->assertCreated();
         $this->postJson('/api/v1/onboarding/submit')->assertUnprocessable();
         $policyId = DB::table('policy_documents')->insertGetId([
             'policy_type' => $this->code('POL'), 'version' => '1', 'title' => 'Onboarding policy',
@@ -368,6 +397,12 @@ class EmployeeFoundationTest extends TestCase
                 'last_event_sequence' => 1, 'tracking_state' => 'server_tracked',
                 'last_watched_at_utc' => now('UTC'), 'completed_at_utc' => now('UTC'),
             ]);
+            $education = $employee->educationRecords()->create([
+                'qualification' => 'Synthetic completed qualification', 'course' => 'Computer Science',
+                'institution' => 'Synthetic University', 'board_or_university' => 'Synthetic University Board',
+                'passing_year' => 2022, 'score_type' => 'percentage', 'score_value' => 85.5,
+            ]);
+            $education->forceFill(['qualification_status' => 'completed'])->save();
             $this->postJson('/api/v1/onboarding/submit')->assertOk()->assertJsonPath('data.stage', 'hr_review');
             $this->postJson('/api/v1/employees/'.$employee->id.'/onboarding/review', ['decision' => 'approved'])->assertForbidden();
             Auth::forgetGuards();
@@ -1135,7 +1170,7 @@ class EmployeeFoundationTest extends TestCase
         $tableCount = $this->testConnection->selectOne(
             "SELECT COUNT(*) AS table_count FROM information_schema.tables WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE'",
         );
-        $this->assertSame(137, (int) $tableCount->table_count);
+        $this->assertSame(154, (int) $tableCount->table_count);
         $organization = $this->createOrganization();
         $manager = $this->createEmployee($organization['designation'], $organization['office']);
         $directReport = $this->createEmployee($organization['designation'], $organization['office']);

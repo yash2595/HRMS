@@ -1,6 +1,8 @@
-import { ApiError, type AuthenticationResponse, type LoginLocation } from './api';
+import { ApiError, type AuthenticationResponse, type LoginLocation, type LoginRequirements } from './api';
 
 type SignInRequest = (identity: string, password: string, location?: LoginLocation) => Promise<AuthenticationResponse>;
+type LoginRequirementsRequest = (requirementsToken: string) => Promise<LoginRequirements>;
+type LocationRequest = (maxAccuracyMeters?: number) => Promise<LoginLocation>;
 
 export type LocationFailure = 'unsupported' | 'denied' | 'unavailable' | 'timeout' | 'invalid' | 'inaccurate';
 // Keep capture patient; the server independently enforces these location rules.
@@ -8,7 +10,7 @@ const LOGIN_LOCATION_ACCURACY_TARGET_METERS = 500;
 export const LOGIN_LOCATION_CAPTURE_TIMEOUT_MS = 45_000;
 
 export class LocationCaptureError extends Error {
-  constructor(public readonly reason: LocationFailure, public readonly accuracyMeters?: number) {
+  constructor(public readonly reason: LocationFailure, public readonly accuracyMeters?: number, public readonly maxAccuracyMeters?: number) {
     super('Location could not be captured.');
   }
 }
@@ -21,7 +23,8 @@ export function formatLocationCaptureError(error: unknown): string {
   if (error.reason === 'unsupported') return 'Location services are unavailable in this browser.';
   if (error.reason === 'inaccurate') {
     const acc = error.accuracyMeters ? ` (±${Math.round(error.accuracyMeters)} m)` : '';
-    return `Your browser's location estimate${acc} is too uncertain; this sign-in requires ${LOGIN_LOCATION_ACCURACY_TARGET_METERS} m or better. This is the estimate's uncertainty, not your distance from the office. On Windows, turn on Location services and desktop app access, allow location for this site in Brave, and keep Wi-Fi on. Then retry; the server still checks the assigned office geofence.`;
+    const limit = error.maxAccuracyMeters ?? LOGIN_LOCATION_ACCURACY_TARGET_METERS;
+    return `Your browser's location estimate${acc} is too uncertain; this sign-in requires ${Math.round(limit)} m or better. This is the estimate's uncertainty, not your distance from the office. Turn on device location, allow it for this site, and retry; the server still checks the assigned office geofence.`;
   }
   if (error.reason === 'timeout') return `No sufficiently accurate location fix arrived within ${Math.ceil(LOGIN_LOCATION_CAPTURE_TIMEOUT_MS / 1000)} seconds. Check Windows and browser location access, keep Wi-Fi on, and retry.`;
   return 'A valid location reading could not be obtained from this browser.';
@@ -33,20 +36,41 @@ export async function signInWithLocationFallback(
   identity: string,
   password: string,
   authenticate: SignInRequest,
-  locate: () => Promise<LoginLocation>,
+  locate: LocationRequest,
   onLocationRequired?: () => void,
+  checkRequirements?: LoginRequirementsRequest,
 ): Promise<AuthenticationResponse> {
-  try {
-    return await authenticate(identity, password);
-  } catch (failure) {
-    if (!(failure instanceof ApiError) || failure.code !== 'location_required') throw failure;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      return await authenticate(identity, password);
+    } catch (failure) {
+      if (!(failure instanceof ApiError) || failure.code !== 'location_required') throw failure;
 
-    onLocationRequired?.();
-    return authenticate(identity, password, await locate());
+      const requirementsToken = failure.data?.requirements_token;
+      let requirements: LoginRequirements | undefined;
+      if (checkRequirements) {
+        if (typeof requirementsToken !== 'string' || requirementsToken.length < 40) throw failure;
+        requirements = await checkRequirements(requirementsToken);
+        if (!requirements.location_required) continue;
+      }
+
+      onLocationRequired?.();
+      const location = await locate(requirements?.max_accuracy_meters ?? undefined);
+      try {
+        return await authenticate(identity, password, location);
+      } catch (locationFailure) {
+        if (locationFailure instanceof ApiError && locationFailure.code === 'location_low_accuracy' && attempt < 2) {
+          continue;
+        }
+        throw locationFailure;
+      }
+    }
   }
+
+  throw new ApiError(409, 'Sign-in requirements changed repeatedly. Try again.');
 }
 
-export function captureLoginLocation(source?: GeolocationSource): Promise<LoginLocation> {
+export function captureLoginLocation(source?: GeolocationSource, maxAccuracyMeters = LOGIN_LOCATION_ACCURACY_TARGET_METERS): Promise<LoginLocation> {
   const geolocation = source ?? (typeof navigator === 'undefined' ? undefined : navigator.geolocation);
   if (!geolocation) return Promise.reject(new LocationCaptureError('unsupported'));
 
@@ -95,7 +119,7 @@ export function captureLoginLocation(source?: GeolocationSource): Promise<LoginL
 
       const candidate = { latitude, longitude, accuracy_meters: accuracy, captured_at: captured.toISOString() };
       if (!best || accuracy < best.accuracy_meters) best = candidate;
-      if (accuracy <= LOGIN_LOCATION_ACCURACY_TARGET_METERS) finish(candidate);
+      if (accuracy <= maxAccuracyMeters) finish(candidate);
     };
 
     const onError = (error: GeolocationPositionError) => {
@@ -107,7 +131,14 @@ export function captureLoginLocation(source?: GeolocationSource): Promise<LoginL
     };
 
     const timeoutId = setTimeout(() => {
-      if (best) finish(undefined, 'inaccurate');
+      if (best) {
+        completed = true;
+        clearTimeout(timeoutId);
+        clearTimeout(fallbackTimerId);
+        if (watchId === undefined) clearWhenStarted = true;
+        else geolocation.clearWatch(watchId);
+        reject(new LocationCaptureError('inaccurate', best.accuracy_meters, maxAccuracyMeters));
+      }
       else finish(undefined, lastFailure ?? 'timeout');
     }, LOGIN_LOCATION_CAPTURE_TIMEOUT_MS);
 

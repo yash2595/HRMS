@@ -7,22 +7,6 @@ use DateTimeImmutable;
 
 class LoginLocationPolicy
 {
-    public function temporaryGeofenceBypassActive(?CarbonImmutable $now = null): bool
-    {
-        $until = config('auth.location.login_geofence_bypass_until');
-        if (! is_string($until) || trim($until) === '') {
-            return false;
-        }
-
-        try {
-            $expiresAt = CarbonImmutable::parse($until, 'UTC')->utc();
-        } catch (\Throwable) {
-            return false;
-        }
-
-        return ($now ?? CarbonImmutable::now('UTC'))->utc()->lessThan($expiresAt);
-    }
-
     public function error(mixed $location, CarbonImmutable $now): ?string
     {
         if (! is_array($location) || count($location) !== 4

@@ -153,8 +153,14 @@ class EmployeeEducationRecordApiTest extends TestCase
             'passing_year' => 2022,
             'score_type' => 'percentage',
             'score_value' => '87.500',
+            'score_max' => null,
+            'specialization' => null,
+            'qualification_status' => null,
             'verification_status' => 'pending',
         ], $resource->toArray(Request::create('/api/v1/employees/42/education-records')));
+        $this->assertArrayNotHasKey('employee_id', $resource->toArray(Request::create('/api/v1/employees/42/education-records')));
+        $this->assertArrayNotHasKey('certificate_document_id', $resource->toArray(Request::create('/api/v1/employees/42/education-records')));
+        $this->assertArrayNotHasKey('marksheet_document_id', $resource->toArray(Request::create('/api/v1/employees/42/education-records')));
     }
 
     public function test_controller_delegates_creation_to_the_lifecycle_service(): void

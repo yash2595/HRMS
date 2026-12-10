@@ -72,10 +72,20 @@ class ProjectDashboardController extends Controller
             ->value('reports_to_employee_id');
 
         $empIdsToLoad = array_values(array_unique(array_filter([...$pmIds, $reportingManagerId])));
+        $fullNameExpression = Schema::hasColumn('employees', 'full_name')
+            ? "COALESCE(NULLIF(e.full_name, ''), u.name)"
+            : 'u.name';
+        $officialEmailExpression = Schema::hasColumn('employees', 'official_email')
+            ? "COALESCE(NULLIF(e.official_email, ''), u.email)"
+            : 'u.email';
         $people = $empIdsToLoad === [] ? collect() : DB::table('employees as e')
+            ->leftJoin('users as u', 'u.id', '=', 'e.user_id')
             ->leftJoin('designations as d', 'd.id', '=', 'e.designation_id')
             ->whereIn('e.id', $empIdsToLoad)
-            ->get(['e.id', 'e.full_name', 'e.official_email', 'd.name as designation'])
+            ->get([
+                'e.id', DB::raw($fullNameExpression.' as full_name'),
+                DB::raw($officialEmailExpression.' as official_email'), 'd.name as designation',
+            ])
             ->keyBy('id');
 
         $projectRows = collect($memberships->items())->map(function (object $proj) use ($people): array {

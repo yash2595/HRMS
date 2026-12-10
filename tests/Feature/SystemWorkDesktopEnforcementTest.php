@@ -19,6 +19,59 @@ class SystemWorkDesktopEnforcementTest extends TestCase
     {
         parent::setUp();
         $this->createSchema();
+        // Pairing is fail-closed even when a legacy rollout flag is disabled.
+        config()->set('desktop.require_pairing_for_clock_in', true);
+        config()->set('desktop.pairing_enforced_after_utc', '2020-01-01T00:00:00Z');
+    }
+
+    public function test_unpaired_legacy_and_pre_cutoff_sessions_are_unchanged_by_heartbeat_loss_job(): void
+    {
+        $user = User::factory()->create([
+            'email' => 'legacy-worker@example.com', 'account_status' => 'active',
+            'must_change_password' => false, 'email_verified_at' => now(),
+        ]);
+        $employeeId = DB::table('employees')->insertGetId([
+            'user_id' => $user->id, 'employee_number' => 'EMP-LEGACY', 'full_name' => 'Legacy Worker',
+            'official_email' => 'legacy-worker@example.com', 'status' => 'active',
+        ]);
+        $now = CarbonImmutable::now('UTC');
+        $cutoff = $now->subMinutes(20);
+        config()->set('desktop.pairing_enforced_after_utc', $cutoff->format('Y-m-d\\TH:i:s\\Z'));
+
+        $dayId = DB::table('attendance_days')->insertGetId([
+            'employee_id' => $employeeId, 'work_date' => $now->toDateString(),
+            'work_timezone' => 'Asia/Kolkata', 'status' => 'present',
+        ]);
+        $legacyId = DB::table('attendance_sessions')->insertGetId([
+            'attendance_day_id' => $dayId, 'employee_id' => $employeeId,
+            'check_in_at_utc' => $now->subMinutes(5)->format('Y-m-d H:i:s.u'),
+            'check_in_source' => 'manual_entry', 'work_mode' => 'office', 'status' => 'active',
+        ]);
+        $oldDeviceId = DB::table('desktop_devices')->insertGetId([
+            'employee_id' => $employeeId, 'device_name' => 'Old paired device', 'status' => 'active',
+            'credential_expires_at_utc' => $now->addDays(2)->format('Y-m-d H:i:s.u'),
+            'last_heartbeat_at_utc' => $now->subHours(2)->format('Y-m-d H:i:s.u'),
+        ]);
+        $preCutoffId = DB::table('attendance_sessions')->insertGetId([
+            'attendance_day_id' => $dayId, 'employee_id' => $employeeId, 'desktop_device_id' => $oldDeviceId,
+            'session_number' => 2, 'check_in_at_utc' => $cutoff->subMinute()->format('Y-m-d H:i:s.u'),
+            'check_in_source' => 'manual_entry', 'work_mode' => 'office', 'status' => 'active',
+        ]);
+        foreach ([$legacyId, $preCutoffId] as $sessionId) {
+            DB::table('attendance_work_mode_intervals')->insert([
+                'employee_id' => $employeeId, 'attendance_day_id' => $dayId,
+                'attendance_session_id' => $sessionId, 'mode' => 'SYSTEM_WORK',
+                'started_at_utc' => $now->subMinutes(4)->format('Y-m-d H:i:s.u'),
+            ]);
+        }
+
+        $beforeSessions = DB::table('attendance_sessions')->orderBy('id')->get()->toArray();
+        $beforeIntervals = DB::table('attendance_work_mode_intervals')->orderBy('id')->get()->toArray();
+        $beforeReconciliationCount = DB::table('attendance_reconciliations')->count();
+        $this->assertSame(0, app(\App\Services\Attendance\WorkModeService::class)->closeAllStaleSystemWorkOnHeartbeatLoss());
+        $this->assertEquals($beforeSessions, DB::table('attendance_sessions')->orderBy('id')->get()->toArray());
+        $this->assertEquals($beforeIntervals, DB::table('attendance_work_mode_intervals')->orderBy('id')->get()->toArray());
+        $this->assertSame($beforeReconciliationCount, DB::table('attendance_reconciliations')->count());
     }
 
     private function createSchema(): void
@@ -192,16 +245,37 @@ class SystemWorkDesktopEnforcementTest extends TestCase
             $table->id();
             $table->unsignedBigInteger('attendance_day_id');
             $table->unsignedBigInteger('employee_id');
+            $table->unsignedBigInteger('desktop_device_id')->nullable();
             $table->unsignedInteger('session_number')->default(1);
             $table->timestamp('check_in_at_utc')->nullable();
             $table->timestamp('check_out_at_utc')->nullable();
             $table->string('check_in_source')->default('manual_entry');
             $table->string('check_out_source')->nullable();
+            $table->string('check_out_reason')->nullable();
             $table->unsignedBigInteger('check_in_punch_id')->nullable();
             $table->unsignedBigInteger('check_out_punch_id')->nullable();
             $table->string('work_mode')->default('remote');
             $table->unsignedBigInteger('office_id')->nullable();
             $table->string('status')->default('active');
+            $table->timestamps();
+        });
+        Schema::create('legacy_attendance_session_flags', function (Blueprint $table): void {
+            $table->id();
+            $table->unsignedBigInteger('attendance_session_id')->unique();
+            $table->unsignedBigInteger('employee_id');
+            $table->dateTime('check_in_at_utc');
+            $table->string('work_mode', 32);
+            $table->string('reason', 64)->default('no paired device');
+            $table->dateTime('flagged_at_utc');
+        });
+        Schema::create('reporting_relationships', function (Blueprint $table): void {
+            $table->id();
+            $table->unsignedBigInteger('employee_id');
+            $table->unsignedBigInteger('reports_to_employee_id');
+            $table->string('relationship_type');
+            $table->string('status')->default('active');
+            $table->timestamp('effective_from')->nullable();
+            $table->timestamp('effective_to')->nullable();
             $table->timestamps();
         });
         Schema::create('biometric_attendance_punches', function (Blueprint $table): void {
@@ -289,6 +363,7 @@ class SystemWorkDesktopEnforcementTest extends TestCase
             $table->string('description', 500)->nullable();
             $table->timestamp('started_at_utc');
             $table->timestamp('ended_at_utc')->nullable();
+            $table->unsignedBigInteger('ended_by_user_id')->nullable();
             $table->string('ended_reason')->nullable();
             $table->timestamps();
         });
@@ -329,6 +404,33 @@ class SystemWorkDesktopEnforcementTest extends TestCase
             $table->string('active_client_device_uuid')->nullable();
             $table->string('status')->default('active');
             $table->timestamps();
+        });
+        Schema::create('desktop_clock_in_exemptions', function (Blueprint $table): void {
+            $table->id();
+            $table->unsignedBigInteger('employee_id');
+            $table->unsignedBigInteger('requested_by_user_id');
+            $table->text('reason');
+            $table->dateTime('valid_from_utc');
+            $table->dateTime('valid_to_utc');
+            $table->string('status', 16)->default('pending');
+            $table->unsignedBigInteger('approved_by_user_id')->nullable();
+            $table->text('decision_reason')->nullable();
+            $table->dateTime('decided_at_utc')->nullable();
+            $table->dateTime('revoked_at_utc')->nullable();
+            $table->unsignedBigInteger('revoked_by_user_id')->nullable();
+            $table->timestamps();
+        });
+        Schema::create('desktop_clock_in_exemption_audit', function (Blueprint $table): void {
+            $table->id();
+            $table->unsignedBigInteger('exemption_id');
+            $table->unsignedBigInteger('actor_user_id');
+            $table->string('actor_role', 64);
+            $table->string('action', 32);
+            $table->json('old_value')->nullable();
+            $table->json('new_value')->nullable();
+            $table->text('reason');
+            $table->string('ip_address', 45)->nullable();
+            $table->dateTime('occurred_at_utc');
         });
         Schema::create('desktop_session_handoffs', function (Blueprint $table): void {
             $table->id();
@@ -409,6 +511,114 @@ class SystemWorkDesktopEnforcementTest extends TestCase
         });
     }
 
+    public function test_pairing_guard_cannot_be_disabled_by_rollout_flag_or_missing_cutoff(): void
+    {
+        config()->set('desktop.require_pairing_for_clock_in', false);
+        config()->set('desktop.pairing_enforced_after_utc', null);
+
+        $this->assertTrue(app(\App\Services\Desktop\DesktopSessionHandoffService::class)
+            ->pairingRequiredForClockIn(new User));
+    }
+
+    public function test_only_a_current_hr_approved_desktop_exemption_bypasses_pairing(): void
+    {
+        $user = User::factory()->create([
+            'email' => 'exempt-worker@example.com', 'account_status' => 'active',
+            'must_change_password' => false, 'email_verified_at' => now(),
+        ]);
+        $employeeId = DB::table('employees')->insertGetId([
+            'user_id' => $user->id, 'employee_number' => 'EMP-EXEMPT', 'full_name' => 'Exempt Worker',
+            'official_email' => 'exempt-worker@example.com', 'status' => 'active',
+        ]);
+        $reviewer = User::factory()->create([
+            'email' => 'hr-exemption@example.com', 'account_status' => 'active',
+            'must_change_password' => false, 'email_verified_at' => now(),
+        ]);
+        $now = CarbonImmutable::now('UTC');
+        $exemptionId = DB::table('desktop_clock_in_exemptions')->insertGetId([
+            'employee_id' => $employeeId, 'requested_by_user_id' => $user->id,
+            'reason' => 'Approved work location exception.', 'valid_from_utc' => $now->subMinute(),
+            'valid_to_utc' => $now->addHour(), 'status' => 'pending', 'created_at' => $now, 'updated_at' => $now,
+        ]);
+        $handoffs = app(\App\Services\Desktop\DesktopSessionHandoffService::class);
+        $request = \Illuminate\Http\Request::create('/api/v1/attendance/work-sessions', 'POST');
+
+        try {
+            $handoffs->assertWorkStartAllowed($user, $request, 'test_pending_exemption');
+            $this->fail('A pending exemption must not bypass desktop pairing.');
+        } catch (\Illuminate\Http\Exceptions\HttpResponseException $exception) {
+            $this->assertSame(409, $exception->getResponse()->getStatusCode());
+            $payload = json_decode($exception->getResponse()->getContent(), true);
+            $this->assertSame('DESKTOP_NOT_PAIRED', $payload['error_code']);
+        }
+
+        DB::table('desktop_clock_in_exemptions')->where('id', $exemptionId)->update([
+            'status' => 'approved', 'approved_by_user_id' => $reviewer->id,
+            'decided_at_utc' => $now, 'updated_at' => $now,
+        ]);
+        $result = $handoffs->assertWorkStartAllowed($user, $request, 'test_approved_exemption');
+        $this->assertNull($result['device_id']);
+        $this->assertSame($exemptionId, $result['exemption_id']);
+        $this->assertSame(1, DB::table('desktop_clock_in_exemption_audit')->where('action', 'used')->count());
+        $this->assertSame(0, DB::table('attendance_sessions')->count());
+
+        DB::table('desktop_clock_in_exemptions')->where('id', $exemptionId)->update([
+            'status' => 'revoked', 'revoked_at_utc' => $now, 'revoked_by_user_id' => $reviewer->id,
+        ]);
+        try {
+            $handoffs->assertWorkStartAllowed($user, $request, 'test_revoked_exemption');
+            $this->fail('A revoked exemption must not bypass desktop pairing.');
+        } catch (\Illuminate\Http\Exceptions\HttpResponseException $exception) {
+            $this->assertSame(409, $exception->getResponse()->getStatusCode());
+            $payload = json_decode($exception->getResponse()->getContent(), true);
+            $this->assertSame('DESKTOP_NOT_PAIRED', $payload['error_code']);
+        }
+    }
+
+    public function test_employee_can_request_and_hr_can_approve_desktop_pairing_exemption(): void
+    {
+        $employeeRole = Role::findOrCreate('Employee', 'web');
+        $hrRole = Role::findOrCreate('HR', 'web');
+        $employee = User::factory()->create([
+            'email' => 'exemption-requester@example.com', 'account_status' => 'active',
+            'must_change_password' => false, 'email_verified_at' => now(),
+        ]);
+        $employee->assignRole($employeeRole);
+        $employeeId = DB::table('employees')->insertGetId([
+            'user_id' => $employee->id, 'employee_number' => 'EMP-EXEMPT-API', 'full_name' => 'Exemption Requester',
+            'official_email' => 'exemption-requester@example.com', 'status' => 'active',
+        ]);
+        DB::table('employee_onboarding_records')->insert(['employee_id' => $employeeId, 'status' => 'approved']);
+        $hr = User::factory()->create([
+            'email' => 'hr-reviewer@example.com', 'account_status' => 'active',
+            'must_change_password' => false, 'email_verified_at' => now(),
+        ]);
+        $hr->assignRole($hrRole);
+        DB::table('employees')->insert([
+            'user_id' => $hr->id, 'employee_number' => 'EMP-HR-EXEMPT', 'full_name' => 'HR Reviewer',
+            'official_email' => 'hr-reviewer@example.com', 'status' => 'active',
+        ]);
+
+        $from = CarbonImmutable::now('UTC')->subMinute();
+        $to = $from->addHours(2);
+        $this->selectWorkspaceForTest($employee, 'Employee');
+        Sanctum::actingAs($employee->fresh(), [], 'web');
+        $created = $this->postJson('/api/v1/desktop-clock-in-exemptions', [
+            'reason' => 'Approved temporary remote work exception.',
+            'valid_from_utc' => $from->toIso8601String(), 'valid_to_utc' => $to->toIso8601String(),
+        ])->assertCreated()->assertJsonPath('data.status', 'pending');
+        $exemptionId = (int) $created->json('data.id');
+
+        app('auth')->forgetGuards();
+        $this->selectWorkspaceForTest($hr, 'HR');
+        Sanctum::actingAs($hr->fresh(), [], 'web');
+        $this->postJson("/api/v1/admin/desktop-clock-in-exemptions/{$exemptionId}/approve", [])
+            ->assertOk()->assertJsonPath('data.status', 'approved')
+            ->assertJsonPath('data.approved_by_user_id', $hr->id);
+        $this->assertSame(1, DB::table('desktop_clock_in_exemption_audit')->where('action', 'requested')->count());
+        $this->assertSame(1, DB::table('desktop_clock_in_exemption_audit')->where('action', 'approved')->count());
+    }
+
     public function test_all_attendance_checkins_require_a_live_desktop_and_work_mode_bypass_is_blocked(): void
     {
         Permission::findOrCreate('attendance.sessions.manage-own', 'web');
@@ -454,10 +664,10 @@ class SystemWorkDesktopEnforcementTest extends TestCase
 
         $this->postJson('/api/v1/attendance/work-sessions', [
             'work_mode' => 'remote', 'activity_mode' => 'SYSTEM_WORK', 'location' => $location,
-        ])->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_NOT_CONNECTED');
+        ])->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_NOT_PAIRED');
         $this->postJson('/api/v1/attendance/work-sessions', [
             'work_mode' => 'remote', 'activity_mode' => 'NON_SYSTEM_WORK', 'location' => $location,
-        ])->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_NOT_CONNECTED');
+        ])->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_NOT_PAIRED');
 
         // Zero attendance rows created on blocked attempt
         $this->assertSame(0, DB::table('attendance_sessions')->count());
@@ -485,21 +695,21 @@ class SystemWorkDesktopEnforcementTest extends TestCase
             'work_mode' => 'remote', 'activity_mode' => 'NON_SYSTEM_WORK', 'location' => $location,
         ])->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_HEARTBEAT_STALE');
 
-        // 3. Fresh heartbeat but no active bound browser session -> BLOCKED (409 DESKTOP_SESSION_EXPIRED)
+        // 3. Fresh heartbeat but no active bound browser session -> BLOCKED (409 DESKTOP_NOT_CONNECTED)
         DB::table('desktop_devices')->where('id', $deviceId)->update([
             'last_heartbeat_at_utc' => $now->subSeconds(10)->format('Y-m-d H:i:s.u'),
         ]);
         $this->getJson('/api/v1/desktop/status')
             ->assertOk()
             ->assertJsonPath('data.connected', false)
-            ->assertJsonPath('data.state', 'expired_link')
-            ->assertJsonPath('data.code', 'DESKTOP_SESSION_EXPIRED');
+            ->assertJsonPath('data.state', 'not_connected')
+            ->assertJsonPath('data.code', 'DESKTOP_NOT_CONNECTED');
         $this->postJson('/api/v1/attendance/work-sessions', [
             'work_mode' => 'remote', 'activity_mode' => 'SYSTEM_WORK', 'location' => $location,
-        ])->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_SESSION_EXPIRED');
+        ])->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_NOT_CONNECTED');
         $this->postJson('/api/v1/attendance/work-sessions', [
             'work_mode' => 'remote', 'activity_mode' => 'NON_SYSTEM_WORK', 'location' => $location,
-        ])->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_SESSION_EXPIRED');
+        ])->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_NOT_CONNECTED');
 
         // Blocked API attempts must not create either an attendance day or a session.
         $this->assertSame(0, DB::table('attendance_sessions')->count());
@@ -525,7 +735,7 @@ class SystemWorkDesktopEnforcementTest extends TestCase
         // 5. Bypass attempt: switching from Non-System Work to SYSTEM_WORK without bound desktop -> BLOCKED (409)
         $this->postJson("/api/v1/attendance/work-sessions/{$sessionId}/work-mode", [
             'mode' => 'SYSTEM_WORK',
-        ])->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_SESSION_EXPIRED');
+        ])->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_NOT_CONNECTED');
 
         // 6. Clock-out always works even with desktop disconnected
         app(\Illuminate\Cache\RateLimiter::class)->clear(sha1((string) $empUser->getKey()));
@@ -552,9 +762,101 @@ class SystemWorkDesktopEnforcementTest extends TestCase
             ->assertOk()
             ->assertJsonPath('meta.total', 7);
 
+        // A client cannot claim connectivity or borrow another employee's device identity.
+        app('auth')->forgetGuards();
+        $this->selectWorkspaceForTest($empUser, 'Employee');
+        Sanctum::actingAs($empUser->fresh(), [], 'web');
+        $otherUser = User::factory()->create([
+            'email' => 'other-worker@example.com', 'account_status' => 'active',
+            'must_change_password' => false, 'email_verified_at' => now(),
+        ]);
+        $otherEmployeeId = DB::table('employees')->insertGetId([
+            'user_id' => $otherUser->id, 'employee_number' => 'EMP-W2', 'full_name' => 'Worker Two',
+            'official_email' => 'other-worker@example.com', 'status' => 'active',
+        ]);
+        $otherDeviceId = DB::table('desktop_devices')->insertGetId([
+            'employee_id' => $otherEmployeeId, 'device_name' => 'Other employee desktop', 'access_token_id' => 202,
+            'credential_expires_at_utc' => $now->addDays(30)->format('Y-m-d H:i:s.u'),
+            'last_heartbeat_at_utc' => $now->format('Y-m-d H:i:s.u'), 'status' => 'active',
+        ]);
+        $sessionCountBeforeSpoof = DB::table('attendance_sessions')->count();
+        $dayCountBeforeSpoof = DB::table('attendance_days')->count();
+        $workRowCountsBeforeSpoof = collect([
+            'attendance_sessions',
+            'attendance_days',
+            'attendance_break_sessions',
+            'attendance_work_mode_intervals',
+            'employee_task_time_intervals',
+        ])->mapWithKeys(fn (string $table): array => [$table => DB::table($table)->count()])->all();
+        $this->postJson('/api/v1/attendance/work-sessions', [
+            'work_mode' => 'remote', 'activity_mode' => 'SYSTEM_WORK', 'location' => $location,
+            'desktop_connected' => true,
+        ])->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_NOT_CONNECTED');
+        $this->postJson('/api/v1/attendance/work-sessions', [
+            'work_mode' => 'remote', 'activity_mode' => 'NON_SYSTEM_WORK', 'location' => $location,
+            'mode' => 'NON_SYSTEM_WORK',
+        ])->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_NOT_CONNECTED');
+        $this->postJson('/api/v1/attendance/work-sessions', [
+            'work_mode' => 'remote', 'activity_mode' => 'SYSTEM_WORK', 'location' => $location,
+            'status' => 'active',
+        ])->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_NOT_CONNECTED');
+        $this->postJson('/api/v1/attendance/work-sessions', [
+            'work_mode' => 'remote', 'activity_mode' => 'SYSTEM_WORK', 'location' => $location,
+            'desktop_device_id' => $otherDeviceId,
+        ])->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_USER_MISMATCH');
+        $this->postJson('/api/v1/projects/1/tasks/1/task-time/start', [
+            'event_id' => (string) Str::uuid(), 'desktop_connected' => true,
+            'mode' => 'SYSTEM_WORK', 'status' => 'active',
+        ])
+            ->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_NOT_CONNECTED');
+        $this->postJson('/api/v1/projects/1/tasks/1/task-time/start', [
+            'event_id' => (string) Str::uuid(), 'desktop_device_id' => $otherDeviceId,
+        ])->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_USER_MISMATCH');
+        $this->postJson("/api/v1/attendance/work-sessions/{$sessionId}/breaks", [])
+            ->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_NOT_CONNECTED');
+        $this->postJson("/api/v1/attendance/work-sessions/{$sessionId}/work-mode", ['mode' => 'SYSTEM_WORK'])
+            ->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_NOT_CONNECTED');
+        $this->postJson("/api/v1/attendance/work-sessions/{$sessionId}/work-mode", [
+            'mode' => 'NON_SYSTEM_WORK', 'non_system_category' => 'meeting', 'description' => 'Team meeting',
+        ])->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_NOT_CONNECTED');
+        $this->postJson('/api/v1/projects/1/tasks/1/task-time/resume', ['event_id' => (string) Str::uuid()])
+            ->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_NOT_CONNECTED');
+        $this->postJson('/api/v1/projects/1/tasks/1/task-time/switch', [
+            'event_id' => (string) Str::uuid(), 'next_project_id' => 2, 'next_task_id' => 2,
+        ])->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_NOT_CONNECTED');
+        foreach ($workRowCountsBeforeSpoof as $table => $count) {
+            $this->assertSame($count, DB::table($table)->count(), "A denied start request must not write to {$table}.");
+        }
+        $this->assertSame($sessionCountBeforeSpoof, DB::table('attendance_sessions')->count());
+        $this->assertSame($dayCountBeforeSpoof, DB::table('attendance_days')->count());
+
+        // A revoked device is not a pairing and cannot start a new session.
+        DB::table('desktop_devices')->where('id', $deviceId)->update(['status' => 'revoked']);
+        app('cache')->flush();
+        $this->postJson('/api/v1/attendance/work-sessions', [
+            'work_mode' => 'remote', 'activity_mode' => 'NON_SYSTEM_WORK',
+            'non_system_category' => 'meeting', 'description' => 'Team meeting', 'location' => $location,
+        ])->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_NOT_CONNECTED');
+        $this->postJson("/api/v1/attendance/work-sessions/{$sessionId}/breaks", [])
+            ->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_NOT_CONNECTED');
+        $this->postJson("/api/v1/attendance/work-sessions/{$sessionId}/work-mode", ['mode' => 'NON_SYSTEM_WORK',
+            'non_system_category' => 'meeting', 'description' => 'Team meeting'])
+            ->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_NOT_CONNECTED');
+        $this->postJson('/api/v1/projects/1/tasks/1/task-time/start', ['event_id' => (string) Str::uuid()])
+            ->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_NOT_CONNECTED');
+        foreach ($workRowCountsBeforeSpoof as $table => $count) {
+            $this->assertSame($count, DB::table($table)->count(), "A revoked device must not write to {$table}.");
+        }
+        $this->assertSame($sessionCountBeforeSpoof, DB::table('attendance_sessions')->count());
+        $this->assertSame($dayCountBeforeSpoof, DB::table('attendance_days')->count());
+        DB::table('desktop_devices')->where('id', $deviceId)->update(['status' => 'active']);
+
         // 8. Mid-session heartbeat loss beyond grace closes SYSTEM_WORK interval at last_heartbeat + grace
+        DB::table('attendance_sessions')->where('id', $sessionId)->update([
+            'check_out_at_utc' => $now->subMinutes(16)->format('Y-m-d H:i:s.u'),
+        ]);
         $session2Id = DB::table('attendance_sessions')->insertGetId([
-            'attendance_day_id' => $attendanceDayId, 'employee_id' => $empId, 'session_number' => 2,
+            'attendance_day_id' => $attendanceDayId, 'employee_id' => $empId, 'desktop_device_id' => $deviceId, 'session_number' => 2,
             'check_in_at_utc' => $now->subMinutes(15)->format('Y-m-d H:i:s.u'),
             'work_mode' => 'remote', 'status' => 'active',
         ]);
@@ -628,7 +930,7 @@ class SystemWorkDesktopEnforcementTest extends TestCase
             $this->assertFalse($staleStatus['connected']);
             $this->assertSame('DESKTOP_HEARTBEAT_STALE', $staleStatus['code']);
 
-            // Heartbeat bound to a different browser session -> DESKTOP_SESSION_EXPIRED
+            // Heartbeat bound to a different browser session -> DESKTOP_NOT_CONNECTED
             DB::table('desktop_devices')->where('id', $deviceId)->update([
                 'last_heartbeat_at_utc' => $freshNow->subSeconds($window - 1)->format('Y-m-d H:i:s.u'),
             ]);
@@ -642,7 +944,7 @@ class SystemWorkDesktopEnforcementTest extends TestCase
             ], $freshNow->addHour());
             $diffSessionStatus = $handoffSvc->desktopReadinessStatus($empUser->fresh(), $boundRequest);
             $this->assertFalse($diffSessionStatus['connected']);
-            $this->assertSame('DESKTOP_SESSION_EXPIRED', $diffSessionStatus['code']);
+            $this->assertSame('DESKTOP_NOT_CONNECTED', $diffSessionStatus['code']);
         } finally {
             CarbonImmutable::setTestNow();
             DB::table('system_access_sessions')->where('id', $accessSessionId)->delete();
@@ -656,12 +958,12 @@ class SystemWorkDesktopEnforcementTest extends TestCase
             'event_id' => (string) Str::uuid(),
         ])->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_HEARTBEAT_STALE');
 
-        // Heartbeat from a different user's device does not satisfy $empId -> DESKTOP_NOT_CONNECTED
+        // Heartbeat from a different user's device does not satisfy $empId -> DESKTOP_NOT_PAIRED
         DB::table('desktop_devices')->where('id', $deviceId)->update(['employee_id' => $adminEmp]);
         $this->getJson('/api/v1/desktop/status')
             ->assertOk()
             ->assertJsonPath('data.connected', false)
-            ->assertJsonPath('data.code', 'DESKTOP_NOT_CONNECTED');
+            ->assertJsonPath('data.code', 'DESKTOP_NOT_PAIRED');
 
         // 10. Direct heartbeat spoofing with browser token is rejected (401)
         $this->postJson('https://localhost/api/v1/desktop/heartbeat', ['device_id' => $deviceId])->assertStatus(401);
@@ -688,8 +990,9 @@ class SystemWorkDesktopEnforcementTest extends TestCase
         ]);
         $now = CarbonImmutable::now('UTC');
         $lastHb = $now->subSeconds(400);
-        DB::table('desktop_devices')->insert([
+        $deviceId = DB::table('desktop_devices')->insertGetId([
             'employee_id' => $empId, 'device_name' => 'Win', 'status' => 'active',
+            'credential_expires_at_utc' => $now->addDays(30)->format('Y-m-d H:i:s.u'),
             'last_heartbeat_at_utc' => $lastHb->format('Y-m-d H:i:s.u'),
         ]);
         $dayId = DB::table('attendance_days')->insertGetId([
@@ -697,6 +1000,7 @@ class SystemWorkDesktopEnforcementTest extends TestCase
         ]);
         $sessId = DB::table('attendance_sessions')->insertGetId([
             'attendance_day_id' => $dayId, 'employee_id' => $empId,
+            'desktop_device_id' => $deviceId,
             'check_in_at_utc' => $lastHb->subMinutes(10)->format('Y-m-d H:i:s.u'),
             'work_mode' => 'remote', 'status' => 'active',
         ]);
@@ -707,7 +1011,7 @@ class SystemWorkDesktopEnforcementTest extends TestCase
 
         config()->set('desktop.count_grace_period_as_tracked', false);
         $this->artisan('attendance:close-stale-system-work')
-            ->expectsOutputToContain('Closed 1 stale System Work interval(s)')
+            ->expectsOutputToContain('Closed 1 stale attendance session(s)')
             ->assertExitCode(0);
 
         $closed = DB::table('attendance_work_mode_intervals')->where('id', $intId)->first();
@@ -716,17 +1020,23 @@ class SystemWorkDesktopEnforcementTest extends TestCase
 
         // Idempotent second run closes 0
         $this->artisan('attendance:close-stale-system-work')
-            ->expectsOutputToContain('Closed 0 stale System Work interval(s)')
+            ->expectsOutputToContain('Closed 0 stale attendance session(s)')
             ->assertExitCode(0);
 
         // With count_grace_period_as_tracked = true, ends at last_heartbeat + grace (180s)
         config()->set('desktop.count_grace_period_as_tracked', true);
+        $secondSessionId = DB::table('attendance_sessions')->insertGetId([
+            'attendance_day_id' => $dayId, 'employee_id' => $empId, 'desktop_device_id' => $deviceId,
+            'session_number' => 2,
+            'check_in_at_utc' => $lastHb->addSeconds(150)->format('Y-m-d H:i:s.u'),
+            'work_mode' => 'remote', 'status' => 'active',
+        ]);
         $intId2 = DB::table('attendance_work_mode_intervals')->insertGetId([
-            'employee_id' => $empId, 'attendance_day_id' => $dayId, 'attendance_session_id' => $sessId,
-            'mode' => 'SYSTEM_WORK', 'started_at_utc' => $lastHb->subMinutes(5)->format('Y-m-d H:i:s.u'),
+            'employee_id' => $empId, 'attendance_day_id' => $dayId, 'attendance_session_id' => $secondSessionId,
+            'mode' => 'SYSTEM_WORK', 'started_at_utc' => $lastHb->addSeconds(160)->format('Y-m-d H:i:s.u'),
         ]);
         $this->artisan('attendance:close-stale-system-work')
-            ->expectsOutputToContain('Closed 1 stale System Work interval(s)')
+            ->expectsOutputToContain('Closed 1 stale attendance session(s)')
             ->assertExitCode(0);
         $closed2 = DB::table('attendance_work_mode_intervals')->where('id', $intId2)->first();
         $this->assertSame($lastHb->addSeconds(180)->format('Y-m-d H:i:s'), CarbonImmutable::parse($closed2->ended_at_utc, 'UTC')->format('Y-m-d H:i:s'));
@@ -861,6 +1171,74 @@ class SystemWorkDesktopEnforcementTest extends TestCase
         $this->assertStringContainsString('flagged_no_desktop_binding', $csvRes->streamedContent());
         // Active session remains untouched
         $this->assertSame('active', DB::table('attendance_sessions')->where('id', $activeSess)->value('status'));
+    }
+
+    public function test_legacy_unpaired_session_report_is_read_only_and_restricted_to_hr(): void
+    {
+        Permission::findOrCreate('attendance.history.view.all', 'web');
+        $hrRole = Role::findOrCreate('HR', 'web');
+        $hrRole->syncPermissions(['attendance.history.view.all']);
+        $employeeRole = Role::findOrCreate('Employee', 'web');
+        app(\Spatie\Permission\PermissionRegistrar::class)->forgetCachedPermissions();
+
+        $hrUser = User::factory()->create([
+            'email' => 'legacy-reviewer@example.com', 'account_status' => 'active',
+            'must_change_password' => false, 'email_verified_at' => now(),
+        ]);
+        $hrUser->assignRole($hrRole);
+        DB::table('employees')->insert([
+            'user_id' => $hrUser->id, 'employee_number' => 'EMP-LEGACY-HR',
+            'full_name' => 'Legacy Report HR', 'official_email' => $hrUser->email, 'status' => 'active',
+        ]);
+        $employeeUser = User::factory()->create([
+            'email' => 'legacy-employee@example.com', 'account_status' => 'active',
+            'must_change_password' => false, 'email_verified_at' => now(),
+        ]);
+        $employeeUser->assignRole($employeeRole);
+        $employeeId = DB::table('employees')->insertGetId([
+            'user_id' => $employeeUser->id, 'employee_number' => 'EMP-LEGACY-REPORT',
+            'full_name' => 'Legacy Report Employee', 'official_email' => $employeeUser->email, 'status' => 'active',
+        ]);
+        $dayId = DB::table('attendance_days')->insertGetId([
+            'employee_id' => $employeeId, 'work_date' => '2026-12-01',
+            'work_timezone' => 'Asia/Kolkata', 'status' => 'present',
+        ]);
+        $sessionId = DB::table('attendance_sessions')->insertGetId([
+            'attendance_day_id' => $dayId, 'employee_id' => $employeeId,
+            'check_in_at_utc' => '2026-12-01 03:30:00', 'check_in_source' => 'manual_entry',
+            'work_mode' => 'office', 'status' => 'active',
+        ]);
+        DB::table('legacy_attendance_session_flags')->insert([
+            'attendance_session_id' => $sessionId, 'employee_id' => $employeeId,
+            'check_in_at_utc' => '2026-12-01 03:30:00', 'work_mode' => 'office',
+            'reason' => 'no paired device', 'flagged_at_utc' => '2026-12-09 00:00:00',
+        ]);
+
+        $sessionBefore = DB::table('attendance_sessions')->where('id', $sessionId)->first();
+        $flagsBefore = DB::table('legacy_attendance_session_flags')->get()->toArray();
+        $this->selectWorkspaceForTest($hrUser, 'HR');
+        app('auth')->forgetGuards();
+        Sanctum::actingAs($hrUser, [], 'web');
+        $report = $this->getJson('/api/v1/attendance/admin/legacy-unpaired-sessions')->assertOk();
+        $cacheControl = strtolower((string) $report->headers->get('Cache-Control'));
+        $this->assertStringContainsString('private', $cacheControl);
+        $this->assertStringContainsString('no-store', $cacheControl);
+        $report
+            ->assertJsonPath('meta.total', 1)
+            ->assertJsonPath('data.0.employee_id', $employeeId)
+            ->assertJsonPath('data.0.attendance_session_id', $sessionId)
+            ->assertJsonPath('data.0.mode', 'office')
+            ->assertJsonPath('data.0.reason', 'no paired device');
+
+        $this->assertEquals($sessionBefore, DB::table('attendance_sessions')->where('id', $sessionId)->first());
+        $this->assertEquals($flagsBefore, DB::table('legacy_attendance_session_flags')->get()->toArray());
+
+        $this->selectWorkspaceForTest($employeeUser, 'Employee');
+        app('auth')->forgetGuards();
+        Sanctum::actingAs($employeeUser, [], 'web');
+        $this->getJson('/api/v1/attendance/admin/legacy-unpaired-sessions')->assertForbidden();
+        $this->assertEquals($sessionBefore, DB::table('attendance_sessions')->where('id', $sessionId)->first());
+        $this->assertEquals($flagsBefore, DB::table('legacy_attendance_session_flags')->get()->toArray());
     }
 
     public function test_companion_token_requires_pairing_flow_and_91st_heartbeat_returns_429(): void

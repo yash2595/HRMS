@@ -112,7 +112,7 @@ class DesktopActivitySyncService
             $existing = DesktopActivityInterval::query()
                 ->where('desktop_device_id', $lockedDevice->getKey())
                 ->whereIn('client_event_uuid', $eventIds)
-                ->get(['client_event_uuid', 'payload_hash'])
+                ->get(['client_event_uuid', 'payload_hash', 'client_end_reason'])
                 ->keyBy('client_event_uuid');
 
             $accepted = [];
@@ -121,9 +121,12 @@ class DesktopActivitySyncService
             foreach ($intervals as $interval) {
                 $prior = $existing->get($interval['client_event_uuid']);
                 if ($prior !== null) {
+                    $matchesLegacyConnectivity = $interval['legacy_payload_hash'] !== null
+                        && hash_equals((string) $prior->payload_hash, $interval['legacy_payload_hash']);
+                    $matchesLegacyEndReason = $prior->client_end_reason === null
+                        && hash_equals((string) $prior->payload_hash, $interval['legacy_no_end_reason_payload_hash']);
                     if (! hash_equals((string) $prior->payload_hash, $interval['payload_hash'])
-                        && ($interval['legacy_payload_hash'] === null
-                            || ! hash_equals((string) $prior->payload_hash, $interval['legacy_payload_hash']))) {
+                        && ! $matchesLegacyConnectivity && ! $matchesLegacyEndReason) {
                         throw new ConflictHttpException('A previously used event identifier has different content.');
                     }
                     $duplicates[] = $interval['client_event_uuid'];
@@ -195,6 +198,7 @@ class DesktopActivitySyncService
                     'client_event_uuid' => $interval['client_event_uuid'],
                     'activity_state' => $interval['activity_state'],
                     'connectivity_state' => $interval['connectivity_state'],
+                    'client_end_reason' => $interval['client_end_reason'],
                     'started_at_utc' => $start->format('Y-m-d H:i:s.u'),
                     'ended_at_utc' => $end->format('Y-m-d H:i:s.u'),
                     'payload_hash' => $interval['payload_hash'],
@@ -212,7 +216,7 @@ class DesktopActivitySyncService
 
     /** @param list<array<string, mixed>> $rawIntervals
      * @param  array<string, mixed>  $lease
-     * @return list<array{client_event_uuid: string, activity_state: string, connectivity_state: string, started_at_utc: CarbonImmutable, ended_at_utc: CarbonImmutable, payload_hash: string, legacy_payload_hash: string|null}>
+     * @return list<array{client_event_uuid: string, activity_state: string, connectivity_state: string, client_end_reason: string|null, started_at_utc: CarbonImmutable, ended_at_utc: CarbonImmutable, payload_hash: string, legacy_payload_hash: string|null, legacy_no_end_reason_payload_hash: string}>
      */
     private function normalizeIntervals(array $rawIntervals, array $lease, CarbonImmutable $leaseIssuedAt, CarbonImmutable $leaseExpiresAt, CarbonImmutable $now, int $maximumAge, int $maximumSkew): array
     {
@@ -249,21 +253,26 @@ class DesktopActivitySyncService
                 'client_event_uuid' => $eventId,
                 'activity_state' => (string) $raw['activity_state'],
                 'connectivity_state' => $connectivityState,
+                ... (array_key_exists('end_reason', $raw) ? ['end_reason' => $raw['end_reason']] : []),
                 'started_at_utc' => $start->format('Y-m-d H:i:s.u'),
                 'ended_at_utc' => $end->format('Y-m-d H:i:s.u'),
             ];
             $legacyCanonical = $canonical;
             unset($legacyCanonical['connectivity_state']);
+            $legacyNoEndReasonCanonical = $canonical;
+            unset($legacyNoEndReasonCanonical['end_reason']);
             $normalized[] = [
                 'client_event_uuid' => $eventId,
                 'activity_state' => (string) $raw['activity_state'],
                 'connectivity_state' => $connectivityState,
+                'client_end_reason' => isset($raw['end_reason']) ? (string) $raw['end_reason'] : null,
                 'started_at_utc' => $start,
                 'ended_at_utc' => $end,
                 'payload_hash' => hash('sha256', json_encode($canonical, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES)),
                 'legacy_payload_hash' => array_key_exists('connection_state', $raw)
                     ? null
                     : hash('sha256', json_encode($legacyCanonical, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES)),
+                'legacy_no_end_reason_payload_hash' => hash('sha256', json_encode($legacyNoEndReasonCanonical, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES)),
             ];
         }
 

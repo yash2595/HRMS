@@ -232,11 +232,13 @@ class EmployeeProjectDashboardComplianceTest extends TestCase
         Schema::create('audit_logs', function (Blueprint $table): void {
             $table->id();
             $table->unsignedBigInteger('actor_user_id')->nullable();
+            $table->string('actor_role', 64)->nullable();
             $table->string('action');
             $table->string('entity_type')->nullable();
             $table->unsignedBigInteger('entity_id')->nullable();
             $table->text('before_state')->nullable();
             $table->text('after_state')->nullable();
+            $table->string('ip_address', 45)->nullable();
             $table->timestamp('occurred_at_utc')->nullable();
         });
     }

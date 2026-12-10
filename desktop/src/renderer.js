@@ -64,6 +64,7 @@ function render(status) {
   const stats = status.stats ?? {};
   document.querySelector('#stat-active').textContent = formatDuration(stats.activeSeconds ?? 0);
   document.querySelector('#stat-idle').textContent = formatDuration(stats.idleSeconds ?? 0);
+  document.querySelector('#stat-unverified').textContent = formatDuration(stats.unverifiedSeconds ?? 0);
   const prod = stats.productivityPercent;
   document.querySelector('#stat-productivity').textContent = prod === null || prod === undefined ? '—' : `${prod}%`;
   document.querySelector('#stat-productivity-bar').style.width = prod === null || prod === undefined ? '0%' : `${prod}%`;

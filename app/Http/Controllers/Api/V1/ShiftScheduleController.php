@@ -100,13 +100,18 @@ class ShiftScheduleController extends Controller
         $data = $request->validate([
             'is_weekly_off' => ['required', 'boolean'],
             'shift_id' => ['nullable', 'integer', 'min:1'],
+            'shift_ids' => ['sometimes', 'array'],
+            'shift_ids.*' => ['required', 'integer', 'min:1', 'distinct'],
         ]);
-        $day = $schedules->setDay(
+        $shiftIds = array_key_exists('shift_ids', $data)
+            ? array_map('intval', $data['shift_ids'])
+            : (isset($data['shift_id']) ? [(int) $data['shift_id']] : []);
+        $day = $schedules->setDayShifts(
             $this->actor($request),
             (int) $schedule,
             (int) $dayOfWeek,
             (bool) $data['is_weekly_off'],
-            isset($data['shift_id']) ? (int) $data['shift_id'] : null,
+            $shiftIds,
         );
 
         return response()->json(['data' => $this->serializeDay($day)]);
@@ -223,7 +228,7 @@ class ShiftScheduleController extends Controller
     /** @return array<string, mixed> */
     private function serializeSchedule(WeeklyWorkSchedule $schedule): array
     {
-        $schedule->loadMissing(['days.shift']);
+        $schedule->loadMissing(['days.shift', 'days.additionalShifts']);
 
         return $schedule->only(['id', 'department_id', 'team_id', 'code', 'version', 'name', 'timezone', 'status', 'published_at', 'archived_at', 'created_at', 'updated_at'])
             + ['days' => $schedule->days->sortBy('day_of_week')->values()->map(fn (WeeklyWorkScheduleDay $day): array => $this->serializeDay($day))->all()];
@@ -244,6 +249,18 @@ class ShiftScheduleController extends Controller
                 'status' => $day->shift->status,
                 'expected_working_minutes' => $day->shift->expectedWorkingMinutes(),
             ],
+            'shifts' => collect([$day->shift, ...$day->additionalShifts])->filter()->map(fn (Shift $shift): array => [
+                'id' => (int) $shift->id,
+                'code' => $shift->code,
+                'version' => (int) $shift->version,
+                'name' => $shift->name,
+                'start_time' => substr($shift->start_time, 0, 5),
+                'end_time' => substr($shift->end_time, 0, 5),
+                'status' => $shift->status,
+                'arrival_grace_minutes' => (int) $shift->arrival_grace_minutes,
+                'departure_grace_minutes' => (int) $shift->departure_grace_minutes,
+                'expected_working_minutes' => $shift->expectedWorkingMinutes(),
+            ])->values()->all(),
         ];
     }
 

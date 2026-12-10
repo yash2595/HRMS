@@ -12,7 +12,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Validation\ValidationException;
 
-#[Fillable(['attendance_day_id', 'employee_id', 'session_number', 'check_in_at_utc', 'check_in_source', 'check_in_punch_id', 'check_out_at_utc', 'check_out_source', 'check_out_punch_id', 'work_mode', 'office_id'])]
+#[Fillable(['attendance_day_id', 'employee_id', 'session_number', 'check_in_at_utc', 'check_in_source', 'check_in_punch_id', 'check_out_at_utc', 'check_out_source', 'check_out_punch_id', 'check_out_reason', 'work_mode', 'office_id', 'desktop_device_id', 'desktop_pairing_enforced'])]
 class AttendanceSession extends Model
 {
     protected $attributes = [

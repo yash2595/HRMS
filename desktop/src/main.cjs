@@ -54,7 +54,7 @@ let heartbeatRetryCapMs = INITIAL_HEARTBEAT_RETRY_MS;
 let collectionPaused = false;
 let networkState = 'offline';
 let lastMessage = '';
-const idleThresholdSeconds = DEFAULT_IDLE_THRESHOLD_SECONDS;
+let idleThresholdSeconds = DEFAULT_IDLE_THRESHOLD_SECONDS;
 let sampleIntervalSeconds = 2;
 let configuredApiBaseUrl = '';
 let lastIdleSeconds = 0;
@@ -151,6 +151,7 @@ function snapshot() {
     stats: store?.todaySummary(utcDayStartIso()) ?? {
       activeSeconds: 0,
       idleSeconds: 0,
+      unverifiedSeconds: 0,
       pendingCount: 0,
       syncedCount: 0,
       rejectedCount: 0,
@@ -494,6 +495,7 @@ async function flushPending({ maxBatches = MAX_BATCHES_PER_SYNC, timeoutMs = 150
             connection_state: row.connectivity_state,
             started_at_utc: utcMicros(row.started_at_utc),
             ended_at_utc: utcMicros(row.ended_at_utc),
+            ...(row.end_reason ? { end_reason: row.end_reason } : {}),
           })),
         }, timeoutMs);
       } catch (error) {
@@ -547,6 +549,11 @@ async function heartbeatNow() {
       new Date().toISOString(),
       credentials.systemAccessSessionId,
     );
+    const serverIdleThreshold = Number(response?.idle_threshold_seconds);
+    if (Number.isInteger(serverIdleThreshold) && serverIdleThreshold > 0 && serverIdleThreshold !== idleThresholdSeconds) {
+      idleThresholdSeconds = serverIdleThreshold;
+      resetSampler();
+    }
     networkState = response?.connection_state === 'online' ? 'online' : 'unknown';
     lastServerWorkState = response?.work_state ?? 'unknown';
     if (response?.browser_session_active === false) {

@@ -9,6 +9,8 @@ use App\Models\BiometricDevice;
 use App\Models\Employee;
 use App\Services\Attendance\AttendanceScheduleContextResolver;
 use App\Services\Employees\EmployeeOfficeAssignmentResolver;
+use App\Services\Desktop\DesktopSessionHandoffService;
+use App\Services\Employees\OrganizationAudit;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 use Throwable;
@@ -18,6 +20,8 @@ class BiometricAttendanceSessionSyncService
     public function __construct(
         private readonly AttendanceScheduleContextResolver $scheduleContext,
         private readonly EmployeeOfficeAssignmentResolver $officeAssignments,
+        private readonly DesktopSessionHandoffService $desktopHandoffs,
+        private readonly OrganizationAudit $audit,
     ) {}
 
     public function syncAcceptedPunch(
@@ -44,25 +48,15 @@ class BiometricAttendanceSessionSyncService
             ->lockForUpdate()
             ->first();
 
-        if ($day === null) {
-            $day = AttendanceDay::query()->create([
-                'employee_id' => $employee->getKey(),
-                'shift_id' => $shiftId,
-                'office_id' => $this->officeAssignments->officeIdAt($employee, $occurredAtUtc) ?? $device->office_id,
-                'work_date' => $workDate,
-                'work_timezone' => $timezone,
-            ]);
-        }
-
-        if (in_array($day->status, ['finalized', 'void'], true)) {
+        if ($day !== null && in_array($day->status, ['finalized', 'void'], true)) {
             return;
         }
 
-        if (DB::table('attendance_work_summaries')->where('attendance_day_id', $day->getKey())->where('status', 'submitted')->exists()) {
+        if ($day !== null && DB::table('attendance_work_summaries')->where('attendance_day_id', $day->getKey())->where('status', 'submitted')->exists()) {
             return;
         }
 
-        $openSession = AttendanceSession::query()
+        $openSession = $day === null ? null : AttendanceSession::query()
             ->where('employee_id', $employee->getKey())
             ->where('attendance_day_id', $day->getKey())
             ->where('status', 'active')
@@ -107,11 +101,34 @@ class BiometricAttendanceSessionSyncService
             return;
         }
 
+        $pairedDevice = $this->desktopHandoffs->freshPairedDeviceForEmployee((int) $employee->getKey(), $occurredAtUtc);
+        $exemption = $this->desktopHandoffs->activeDesktopClockInExemption((int) $employee->getKey(), $occurredAtUtc);
+        if ($pairedDevice === null && $exemption === null) {
+            $this->audit->recordSystem('attendance.biometric.checkin_blocked_unpaired', 'biometric_attendance_punch',
+                (int) $punch->getKey(), [
+                    'employee_id' => (int) $employee->getKey(),
+                    'reason' => 'DESKTOP_NOT_PAIRED',
+                    'occurred_at_utc' => $occurredAtUtc->toIso8601String(),
+                ]);
+
+            return;
+        }
+
+        if ($day === null) {
+            $day = AttendanceDay::query()->create([
+                'employee_id' => $employee->getKey(),
+                'shift_id' => $shiftId,
+                'office_id' => $this->officeAssignments->officeIdAt($employee, $occurredAtUtc) ?? $device->office_id,
+                'work_date' => $workDate,
+                'work_timezone' => $timezone,
+            ]);
+        }
+
         $sessionNumber = (int) AttendanceSession::query()
             ->where('attendance_day_id', $day->getKey())
             ->max('session_number') + 1;
 
-        AttendanceSession::query()->create([
+        $sessionAttributes = [
             'attendance_day_id' => $day->getKey(),
             'employee_id' => $employee->getKey(),
             'session_number' => $sessionNumber,
@@ -120,6 +137,11 @@ class BiometricAttendanceSessionSyncService
             'check_in_punch_id' => $punch->getKey(),
             'work_mode' => 'office',
             'office_id' => $device->office_id ?? $day->office_id,
-        ]);
+            'desktop_device_id' => $pairedDevice['device_id'] ?? null,
+        ];
+        if ($pairedDevice !== null) {
+            $sessionAttributes['desktop_pairing_enforced'] = true;
+        }
+        AttendanceSession::query()->create($sessionAttributes);
     }
 }

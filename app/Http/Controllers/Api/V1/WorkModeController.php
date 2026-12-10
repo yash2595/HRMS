@@ -37,10 +37,7 @@ class WorkModeController extends Controller
             'employee_id' => ['prohibited'],
         ]);
         $actor = $this->actor($request);
-        if ($data['mode'] === 'SYSTEM_WORK') {
-            $modes->assertSystemWorkCanStart($actor, $request);
-        }
-        $interval = $modes->switch($actor, (int) $session, $data);
+        $interval = $modes->switch($actor, (int) $session, $data, $request);
 
         return response()->json(['data' => $this->payload($interval)], 201);
     }

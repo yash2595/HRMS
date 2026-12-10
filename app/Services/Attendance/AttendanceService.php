@@ -15,6 +15,7 @@ use App\Services\Projects\EmployeeTaskTimeTrackingService;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 
@@ -42,15 +43,17 @@ class AttendanceService
         if (($workMode === 'office' && $officeId === null) || ($workMode !== 'office' && $officeId !== null)) {
             throw ValidationException::withMessages(['office_id' => 'An office is required only for office work sessions.']);
         }
-        $activityMode = (string) ($data['activity_mode'] ?? 'NON_SYSTEM_WORK');
-        app(DesktopSessionHandoffService::class)->assertDesktopReadyForAttendance(
-            $actor,
-            $request,
-            'attendance_check_in:'.$activityMode,
-        );
+        $activityMode = (string) ($data['activity_mode'] ?? 'SYSTEM_WORK');
+        if (! in_array($activityMode, ['SYSTEM_WORK', 'NON_SYSTEM_WORK'], true)) {
+            throw ValidationException::withMessages(['activity_mode' => 'A supported activity mode is required.']);
+        }
+        $desktopHandoffs = app(DesktopSessionHandoffService::class);
+        // Fail before opening the attendance transaction so denied attempts remain audited.
+        $desktopHandoffs->assertWorkStartAllowed($actor, $request, 'attendance_check_in:'.$activityMode);
 
-        return DB::transaction(function () use ($actor, $request, $data, $workMode, $officeId): AttendanceSession {
+        return DB::transaction(function () use ($actor, $request, $data, $workMode, $officeId, $activityMode, $desktopHandoffs): AttendanceSession {
             $employee = $this->lockedActiveEmployee($actor);
+            $desktopStatus = $desktopHandoffs->assertWorkStartAllowed($actor, $request, 'attendance_check_in:'.$activityMode);
             $now = CarbonImmutable::now('UTC');
             $context = $this->scheduleContext->forInstant($employee, $now);
             $timezone = (string) ($context['schedule']['timezone'] ?? config('app.business_timezone', 'Asia/Kolkata'));
@@ -100,7 +103,7 @@ class AttendanceService
                 throw new ConflictHttpException('No additional work sessions can be recorded for this day.');
             }
 
-            $session = AttendanceSession::query()->create([
+            $sessionAttributes = [
                 'attendance_day_id' => $day->getKey(),
                 'employee_id' => $employee->getKey(),
                 'session_number' => $sessionNumber,
@@ -108,7 +111,18 @@ class AttendanceService
                 'check_in_source' => 'manual_entry',
                 'work_mode' => $workMode,
                 'office_id' => $location['office_id'] ?? null,
-            ]);
+                'desktop_device_id' => $desktopStatus['device_id'] ?? null,
+            ];
+            if (Schema::hasColumn('attendance_sessions', 'desktop_pairing_enforced')) {
+                $sessionAttributes['desktop_pairing_enforced'] = $desktopStatus['exemption_id'] === null;
+            }
+            $session = AttendanceSession::query()->create($sessionAttributes);
+
+            $this->workModes->switch($actor, (int) $session->getKey(), [
+                'mode' => $activityMode,
+                'non_system_category' => $data['non_system_category'] ?? null,
+                'description' => $data['description'] ?? null,
+            ], $request);
 
             $this->locations->record($session, $request, 'attendance_checkin', $location, $now);
             $this->audit->record($actor, 'attendance.session.started', 'attendance_session', (int) $session->getKey(), null, [
@@ -237,16 +251,18 @@ class AttendanceService
     }
 
     /** @param array<string, mixed> $data */
-    public function startBreak(User $actor, int $sessionId, array $data): AttendanceBreakSession
+    public function startBreak(User $actor, int $sessionId, array $data, Request $request): AttendanceBreakSession
     {
         $this->assertOwnSessionPermission($actor);
         $breakType = (string) ($data['break_type'] ?? 'scheduled');
         if (! in_array($breakType, ['scheduled', 'unscheduled'], true)) {
             throw ValidationException::withMessages(['break_type' => 'A supported break type is required.']);
         }
+        app(DesktopSessionHandoffService::class)->assertWorkStartAllowed($actor, $request, 'attendance_break_start');
 
-        return DB::transaction(function () use ($actor, $sessionId, $breakType): AttendanceBreakSession {
+        return DB::transaction(function () use ($actor, $sessionId, $breakType, $request): AttendanceBreakSession {
             $employee = $this->lockedActiveEmployee($actor);
+            app(DesktopSessionHandoffService::class)->assertWorkStartAllowed($actor, $request, 'attendance_break_start');
             $identity = AttendanceSession::query()->whereKey($sessionId)->where('employee_id', $employee->getKey())->first();
             abort_if($identity === null, 404);
             $day = AttendanceDay::query()->whereKey($identity->attendance_day_id)->lockForUpdate()->firstOrFail();
@@ -292,7 +308,7 @@ class AttendanceService
         }, 3);
     }
 
-    public function endBreak(User $actor, int $sessionId, int $breakId, ?Request $request = null): AttendanceBreakSession
+    public function endBreak(User $actor, int $sessionId, int $breakId, Request $request): AttendanceBreakSession
     {
         $this->assertOwnSessionPermission($actor);
 

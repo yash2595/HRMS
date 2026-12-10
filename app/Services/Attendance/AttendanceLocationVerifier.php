@@ -34,7 +34,9 @@ class AttendanceLocationVerifier
         CarbonImmutable $nowUtc,
     ): array {
         $nowUtc = $nowUtc->utc();
-        $wfhExempt = $workMode === 'remote' && $this->wfhEligibility->isEligibleForUpdate($employee, $nowUtc);
+        $attendanceExemptions = (array) config('auth.location.attendance_exemption_sources', []);
+        $wfhExempt = $workMode === 'remote' && in_array('wfh', $attendanceExemptions, true)
+            && $this->wfhEligibility->isEligibleForUpdate($employee, $nowUtc);
 
         if ($location === null) {
             if (! $wfhExempt) {
@@ -58,7 +60,8 @@ class AttendanceLocationVerifier
         $this->officeGeofences->assertNotReplayed($employee, $location);
 
         if ($workMode === 'field') {
-            if ($this->officialDuty->approvedFieldAccessId($employee, $nowUtc) === null) {
+            if (! in_array('official_duty', $attendanceExemptions, true)
+                || $this->officialDuty->approvedFieldAccessId($employee, $nowUtc) === null) {
                 throw ValidationException::withMessages(['location' => 'Approved official duty is required for field work.']);
             }
 
