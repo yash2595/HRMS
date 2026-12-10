@@ -3,27 +3,31 @@ function connectionPresentation(status = {}) {
   const sessionBound = status.sessionBound === true;
   const tracking = status.tracking === true;
   const waitingForSignIn = paired && !sessionBound;
+  const disconnected = paired && status.networkState === 'offline';
   const detectedIdle = status.inputState === 'idle';
 
   const heading = tracking
     ? (status.state === 'idle' ? 'Idle · No recent input' : 'Active · Keyboard/mouse input observed')
-    : waitingForSignIn ? (detectedIdle ? 'Idle detected · work session not linked' : 'Paired; awaiting browser sign-in')
+    : disconnected ? 'EEV connection lost · retrying'
+      : waitingForSignIn ? (detectedIdle ? 'Idle detected · portal session not linked' : 'Paired · waiting for portal session')
       : paired ? 'Browser session linked; collection paused' : 'Not paired';
   const detail = status.suspended ? 'System is suspended; activity is not classified.'
     : status.screenLocked ? 'Screen is locked; activity is not classified.'
       : tracking ? `Server ${status.networkState}; authorization window expires ${status.authorizedUntilUtc ?? 'soon'}.`
-        : waitingForSignIn ? 'This computer can detect idle input, but work time cannot be recorded until this employee’s portal session is linked and System Work is authorized. Open the portal and connect this desktop.'
+        : disconnected ? 'EEV could not reach the server. Connection checks will retry automatically; no new tracked time is recorded without server authorization.'
+          : waitingForSignIn ? 'Sign in to the EEV portal with the same employee account that paired this computer. Keep the portal and companion open; they connect automatically. Then clock in and select System Work to start tracking.'
           : paired ? 'Waiting for active System Work check-in or resume from break.'
             : 'Pair this device with your HRMS portal account below.';
   const pill = status.suspended ? 'System suspended'
     : status.screenLocked ? 'Screen locked'
       : tracking ? (status.state === 'idle' ? 'Idle (No input)' : 'Active (Input observed)')
-        : waitingForSignIn ? (detectedIdle ? 'Idle · not recorded' : 'Awaiting sign-in')
+        : disconnected ? 'Reconnecting'
+          : waitingForSignIn ? (detectedIdle ? 'Idle · not recorded' : 'Waiting for portal')
           : sessionBound && status.networkState === 'offline' ? 'Offline / paused'
             : sessionBound ? 'Waiting for System Work' : 'Not paired';
-  const activityHint = !sessionBound ? 'Waiting for portal sign-in'
+  const activityHint = !sessionBound ? (disconnected ? 'Waiting for HRMS connection' : 'Starts after portal session connects')
     : status.eligible ? 'Input observed today' : 'Waiting for System Work authorization';
-  const syncHint = !sessionBound ? 'No session linked; activity collection has not started.'
+  const syncHint = !sessionBound ? (disconnected ? 'No server connection; tracking has not started.' : 'Waiting for the employee portal session; tracking has not started.')
     : Number(status.stats?.rejectedCount ?? 0) > 0 ? `${status.stats.rejectedCount} rejected; retained locally for review`
       : status.networkState === 'online' ? 'Connected to server' : 'Offline / queued safely';
 
