@@ -514,7 +514,9 @@ function DesktopHandoffNotice({ handoff, onRefresh, onHandoffReady, refreshing, 
   const launchUrl = handoffExpired ? null : safeDesktopLaunchUrl(handoff.launch_url);
   let message = 'Desktop status could not be confirmed. Portal sign-in remains available; attendance stays locked until the companion is ready.';
   if (readinessState === 'not_registered' || readinessState === 'not_paired') message = 'No active EEV desktop is paired to this account. Pair this desktop once to enable attendance.';
-  else if (readinessState === 'stale') message = 'The paired EEV desktop heartbeat is stale. Open the desktop companion; attendance stays locked until it reconnects.';
+  else if (readinessState === 'stale') message = launchUrl
+    ? 'This desktop is paired but its browser session is not linked. Choose Open desktop companion below to reconnect it.'
+    : 'The paired EEV desktop heartbeat is stale. Choose Check desktop availability to create a fresh session link.';
   else if (readinessState === 'not_connected' || readinessState === 'expired_link') message = 'The paired EEV desktop is not connected to this browser session. Reconnect the desktop companion to continue.';
   else if (readinessState === 'checking') message = 'Checking the server for a paired desktop and fresh heartbeat…';
   else if (readinessState === undefined) {
@@ -711,6 +713,7 @@ export function App() {
     }
   }, [user, role, changeWorkspace.isIdle, mutateWorkspace]);
   const autoHandoffKeyRef = useRef<string | null>(null);
+  const autoHandoffRetryCountRef = useRef(0);
   const refreshDesktop = useMutation({
     mutationFn: (deviceId?: number) => issueDesktopHandoff(deviceId ?? getLastDesktopDeviceId()),
     onSuccess: (handoff, requestedDeviceId) => {
@@ -721,6 +724,17 @@ export function App() {
     onError: () => setDesktopHandoff({ status: 'unavailable' }),
   });
   const refreshDesktopMutate = refreshDesktop.mutate;
+  useEffect(() => {
+    if (desktopHeartbeatFresh || desktopHandoff?.status !== 'launch_ready' || autoHandoffRetryCountRef.current >= 1) return;
+    const expiresAt = Date.parse(desktopHandoff.expires_at_utc ?? '');
+    if (!Number.isFinite(expiresAt)) return;
+    const timer = window.setTimeout(() => {
+      autoHandoffRetryCountRef.current += 1;
+      autoHandoffKeyRef.current = null;
+      setDesktopHandoff((current) => current === desktopHandoff ? null : current);
+    }, Math.max(0, expiresAt - Date.now() + 100));
+    return () => window.clearTimeout(timer);
+  }, [desktopHandoff, desktopHeartbeatFresh]);
   useEffect(() => {
     if (!user || user.initial_setup_required || !role || !onboardingAllowed) return;
     if (desktopHandoff || desktopHeartbeatFresh || !desktopDevicesQuery.isSuccess || activeDesktopDevices.length === 0) return;
@@ -749,6 +763,7 @@ export function App() {
   async function completeAuthentication(response: AuthenticationResponse): Promise<void> {
     queryClient.clear(); setAuthNotice(''); setDesktopShutdownUrl(null); setSwitchError(''); setLogoutError('');
     autoHandoffKeyRef.current = null;
+    autoHandoffRetryCountRef.current = 0;
     const authenticatedUser = await currentUser();
     queryClient.setQueryData(['me'], authenticatedUser);
     if (roleFromWorkspace(authenticatedUser.active_workspace) === 'Employee') requestFirstDesktopInstallerDownload();

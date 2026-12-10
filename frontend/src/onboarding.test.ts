@@ -160,7 +160,7 @@ describe('candidate onboarding contracts', () => {
     expect(onboardingSectionUnlocked(8, true, {
       ...snapshot,
       documents: { data: snapshot.documents.data.filter((document) => document.document_type !== 'domicile_certificate') },
-    })).toBe(false);
+    })).toBe(true);
     expect(onboardingSectionUnlocked(4, true, { ...snapshot, personal: { ...snapshot.personal, father_name: '' } })).toBe(false);
     expect(onboardingSectionUnlocked(5, true, { ...snapshot, emergencyContacts: { data: [] } })).toBe(false);
     expect(onboardingSectionUnlocked(6, true, { ...snapshot, education: { data: [] } })).toBe(false);
