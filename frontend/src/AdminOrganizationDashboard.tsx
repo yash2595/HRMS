@@ -271,7 +271,7 @@ export function AdminOrganizationDashboard({ name }: { name: string }) {
 
     <section className="c" style={{ marginBottom: 14 }}>
       <div className="hd"><div><h3>Quick Actions</h3><div className="s">Jump directly to key organization workflows</div></div></div>
-      <div className="r" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', margin: 0 }}>
+      <div className="r" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', margin: 0 }}>
         <Link className="qa" to="/employees"><span><b>Add Employee</b><small>Directory &amp; invites</small></span><i>›</i></Link>
         <Link className="qa" to="/organization"><span><b>Manage Teams</b><small>Departments &amp; roles</small></span><i>›</i></Link>
         <Link className="qa" to="/projects"><span><b>Assign Project</b><small>Projects &amp; tasks</small></span><i>›</i></Link>
