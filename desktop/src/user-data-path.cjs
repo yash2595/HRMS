@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const PROFILE_DIRECTORIES = Object.freeze({
   production: 'EEV Workforce',
   review: 'EEV Workforce Local Review',
+  'cloud-review': 'EEV Workforce Cloud Review',
 });
 
 function configureUserDataPath(app, buildMode, { fsImpl = fs } = {}) {
