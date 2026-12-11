@@ -2,7 +2,7 @@ import { useState, type CSSProperties } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { ApiError, api } from './api';
-import { DonutChart, VerticalGradientBarChart } from './charts';
+import { DonutChart } from './charts';
 import { formatEnumText, formatTimestamp } from './format';
 
 type RecordValue = Record<string, unknown>;
@@ -308,11 +308,15 @@ export function AdminOrganizationDashboard({ name }: { name: string }) {
         <div className="hd"><h3>Organization Project Dashboard</h3><Link className="vd-link" to="/projects">Manage projects</Link></div>
         <p className="admin-dashboard-muted">Projects overlapping this date range: {count(projects.total_projects)} · Bucket total: {count(projects.bucket_total)} · Unique allocated employees during the range: {count(projects.employees_allocated_unique)}</p>
         {count(projects.bucket_total) !== count(projects.total_projects) ? <p className="status error" role="alert">Project status buckets do not reconcile with total projects.</p> : null}
-        <VerticalGradientBarChart bars={[
-          { label: 'Active', value: count(statusBuckets.active) }, { label: 'Completed', value: count(statusBuckets.completed) },
-          { label: 'Delayed', value: count(statusBuckets.delayed) }, { label: 'On hold', value: count(statusBuckets.on_hold) },
-          ...Object.entries(countMap(statusBuckets.other)).map(([status, value]) => ({ label: formatEnumText(status), value: count(value) })),
-        ]} emptyLabel="No projects match these filters." />
+        <div className="r r4" style={{ marginTop: 10, marginBottom: 12 }}>
+          <div className="ch"><small>Active</small><b>{count(statusBuckets.active)}</b></div>
+          <div className="ch"><small>Completed</small><b>{count(statusBuckets.completed)}</b></div>
+          <div className="ch"><small>Delayed</small><b>{count(statusBuckets.delayed)}</b></div>
+          <div className="ch"><small>On hold</small><b>{count(statusBuckets.on_hold)}</b></div>
+          {Object.entries(countMap(statusBuckets.other)).map(([status, value]) => (
+            <div className="ch" key={status}><small>{formatEnumText(status)}</small><b>{count(value)}</b></div>
+          ))}
+        </div>
         <h4>Project managers</h4>
         {managers.length === 0 ? <p className="dashboard-empty">No project managers assigned to matching projects.</p> : <ul className="admin-dashboard-list">{managers.map((item, index) => <li key={`${String(item.name)}:${index}`}><span>{String(item.name)}</span><strong>{count(item.project_count)} projects</strong></li>)}</ul>}
         {projectRows.length === 0 ? <p className="dashboard-empty">No projects match the current filters.</p> : <div className="employee-table-wrap"><table><thead><tr><th>Project</th><th>Client/partner</th><th>Status</th><th>Progress</th><th>Allocated employees</th><th>Details</th></tr></thead><tbody>
