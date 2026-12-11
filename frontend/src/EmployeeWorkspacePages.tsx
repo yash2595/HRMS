@@ -400,12 +400,48 @@ function TaskTimeSummaryCard({ title, value }: { title: string; value: unknown }
   </section>;
 }
 
+function NotificationsFeedCard({ title, value, filter }: { title: string; value: unknown; filter: string }) {
+  const items = records(value).filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'));
+  const q = filter.trim().toLowerCase();
+  const visible = q
+    ? items.filter((n) => `${n.title ?? ''} ${n.body ?? ''} ${n.category ?? ''}`.toLowerCase().includes(q))
+    : items;
+
+  return <section className="glass-card employee-data-card">
+    <div className="att-card-header">
+      <h2>{title}</h2>
+      <span className="att-flag-chip">{visible.length} {visible.length === 1 ? 'item' : 'items'}</span>
+    </div>
+    {visible.length === 0
+      ? <p className="status">{items.length === 0 ? 'You are all caught up.' : 'No matching notifications.'}</p>
+      : <div className="notif-feed">{visible.map((n, idx) => {
+        const unread = !n.read_at_utc && !n.read_at;
+        const category = n.category ? formatEnumText(String(n.category)) : 'Update';
+        const heading = String(n.title ?? n.subject ?? 'Notification');
+        const body = String(n.body ?? n.message ?? '');
+        const when = n.created_at_utc ?? n.created_at;
+        return <article className={`notif-item${unread ? ' unread' : ''}`} key={String(n.id ?? idx)}>
+          <div className="notif-dot" aria-hidden="true" />
+          <div className="notif-content">
+            <div className="notif-meta-row">
+              <span className="notif-category">{category}</span>
+              {typeof when === 'string' && when ? <span className="notif-time">{formatTimestamp(when)}</span> : null}
+            </div>
+            <strong className="notif-title">{heading}</strong>
+            {body && <p className="notif-body">{body}</p>}
+          </div>
+        </article>;
+      })}</div>}
+  </section>;
+}
+
 function DataCard({ path, value, filter }: { path: string; value: unknown; filter: string }) {
   const title = employeeCardTitle(path);
   const cleanPath = path.split('?')[0];
   if (cleanPath.endsWith('/attendance/me/summary')) return <AttendanceSummaryCard title={title} value={value} />;
   if (cleanPath.endsWith('/attendance/me/days')) return <AttendanceHistoryCard title={title} value={value} filter={filter} />;
   if (cleanPath.includes('/task-time/days/')) return <TaskTimeSummaryCard title={title} value={value} />;
+  if (cleanPath === '/api/v1/notifications') return <NotificationsFeedCard title={title} value={value} filter={filter} />;
   const allRows = normalizeDisplayRows(path, value);
   const queryText = filter.trim().toLowerCase();
   const visibleRows = queryText
