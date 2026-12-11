@@ -135,10 +135,10 @@ class DesktopSessionHandoffService
         $accessSessionId = $request->hasSession()
             ? $this->accessSessions->activeSessionIdForEmployee((int) $employee->getKey(), $request)
             : null;
-        $bound = $accessSessionId !== null && $freshDevices->contains(fn (DesktopDevice $device): bool =>
+        $boundDevice = $accessSessionId === null ? null : $freshDevices->first(fn (DesktopDevice $device): bool =>
             $this->activeSystemAccessSessionId($device, $actor, $now, $request) === $accessSessionId);
 
-        if (! $bound) {
+        if ($boundDevice === null) {
             return [
                 'connected' => false,
                 'state' => 'not_connected',
@@ -157,7 +157,7 @@ class DesktopSessionHandoffService
             'message' => 'EEV Workforce Desktop is connected with a recent heartbeat.',
             'last_heartbeat_at_utc' => $latestHeartbeatIso,
             'max_age_seconds' => $maxAge,
-            'device_id' => (int) $freshDevices->first()->getKey(),
+            'device_id' => (int) $boundDevice->getKey(),
         ];
     }
 

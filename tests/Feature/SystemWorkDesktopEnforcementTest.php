@@ -987,6 +987,17 @@ class SystemWorkDesktopEnforcementTest extends TestCase
             $this->assertTrue($okStatus['connected']);
             $this->assertSame('connected', $okStatus['state']);
 
+            $newerUnboundDeviceId = DB::table('desktop_devices')->insertGetId([
+                'employee_id' => $empId,
+                'device_name' => 'Newer unbound desktop',
+                'access_token_id' => 987654,
+                'credential_expires_at_utc' => $freshNow->addDays(2)->format('Y-m-d H:i:s.u'),
+                'last_heartbeat_at_utc' => $freshNow->format('Y-m-d H:i:s.u'),
+                'status' => 'active',
+            ]);
+            $this->assertSame($deviceId, $handoffSvc->desktopReadinessStatus($empUser->fresh(), $boundRequest)['device_id']);
+            DB::table('desktop_devices')->where('id', $newerUnboundDeviceId)->delete();
+
             $handoffSvc->clearDeviceBindingForDevice($deviceId);
             $unboundStatus = $handoffSvc->desktopReadinessStatus($empUser->fresh(), $boundRequest);
             $this->assertFalse($unboundStatus['connected']);

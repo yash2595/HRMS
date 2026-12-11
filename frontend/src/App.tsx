@@ -505,6 +505,7 @@ function DesktopHandoffNotice({ handoff, onRefresh, refreshing, canPair, desktop
     ? 'This desktop is paired and reconnecting to this browser session. Keep the companion open; it will connect automatically.'
     : 'The paired EEV desktop heartbeat is stale. Reconnecting automatically…';
   else if (readinessState === 'not_connected' || readinessState === 'expired_link') message = 'The paired EEV desktop is linking to this signed-in portal automatically. Keep the companion open.';
+  else if (readinessState === 'device_mismatch') message = 'A different paired desktop is connected. Linking this browser session to your selected companion…';
   else if (readinessState === 'checking') message = 'Checking the server for a paired desktop and fresh heartbeat…';
   else if (readinessState === undefined) {
     if (handoff.status === 'checking') message = 'Checking the server for a paired desktop and fresh heartbeat…';
@@ -649,7 +650,7 @@ export function App() {
   });
   const desktopReadinessQuery = useQuery({
     queryKey: ['desktop-readiness-status'],
-    queryFn: () => api<{ data?: { connected?: boolean; state?: string; code?: string | null; message?: string; last_heartbeat_at_utc?: string | null } }>('/api/v1/desktop/status'),
+    queryFn: () => api<{ data?: { connected?: boolean; state?: string; code?: string | null; message?: string; last_heartbeat_at_utc?: string | null; device_id?: number | null } }>('/api/v1/desktop/status'),
     enabled: Boolean(user && !user.initial_setup_required && role === 'Employee' && onboardingAllowed),
     staleTime: 5_000,
     refetchInterval: (query) => query.state.data?.data?.connected === true ? 15_000 : 2_500,
@@ -674,7 +675,12 @@ export function App() {
   );
   const livePresenceDevice = desktopPresenceQuery.data?.data?.[0];
   const readinessData = desktopReadinessQuery.data?.data;
-  const desktopOnline = readinessData?.connected === true;
+  const preferredDesktopDeviceId = activeDesktopDevices.length === 1
+    ? activeDesktopDevices[0].id
+    : activeDesktopDevices.find((device) => device.id === getLastDesktopDeviceId())?.id;
+  const connectedToDifferentDevice = readinessData?.connected === true && preferredDesktopDeviceId !== undefined
+    && readinessData.device_id !== preferredDesktopDeviceId;
+  const desktopOnline = readinessData?.connected === true && !connectedToDifferentDevice;
   const desktopHeartbeatFresh = desktopOnline;
   const restoredDesktopHandoff: DesktopHandoff = desktopDevicesQuery.isSuccess
     ? activeDesktopDevices.length === 0 ? { status: 'not_paired' } : {
@@ -841,14 +847,12 @@ export function App() {
   useEffect(() => {
     if (!user || user.initial_setup_required || !role || !onboardingAllowed) return;
     if (desktopHandoffRetryAt > Date.now()) return;
-    const handoffNeedsRequest = !desktopHandoff || desktopHandoff.status === 'not_paired'
+    const handoffNeedsRequest = connectedToDifferentDevice || !desktopHandoff || desktopHandoff.status === 'not_paired'
       || (desktopHandoff.status === 'unavailable' && !desktopHandoffError);
     if (!handoffNeedsRequest || desktopHeartbeatFresh
       || !desktopDevicesQuery.isSuccess || activeDesktopDevices.length === 0) return;
     if (role === 'Employee' && desktopPresenceQuery.isPending) return;
-    const preferredDeviceId = activeDesktopDevices.length === 1
-      ? activeDesktopDevices[0].id
-      : activeDesktopDevices.find((device) => device.id === getLastDesktopDeviceId())?.id;
+    const preferredDeviceId = preferredDesktopDeviceId;
     if (!preferredDeviceId) return;
     const key = `${user.id}:${workspace?.id ?? 0}:${preferredDeviceId}`;
     if (autoHandoffKeyRef.current === key) return;
@@ -863,6 +867,8 @@ export function App() {
     desktopHandoffError,
     desktopHandoffRetryAt,
     desktopHeartbeatFresh,
+    connectedToDifferentDevice,
+    preferredDesktopDeviceId,
     desktopDevicesQuery.isSuccess,
     desktopPresenceQuery.isPending,
     activeDesktopDevices,
@@ -983,7 +989,9 @@ export function App() {
     : [];
   const desktopStatusLabel = desktopReadinessQuery.isPending
     ? 'Checking…'
-    : desktopOnline
+    : connectedToDifferentDevice
+      ? 'Linking this device'
+      : desktopOnline
       ? (livePresenceDevice?.work_state === 'system_active'
         ? `Connected · Active${livePresenceDevice.today_productivity_percent != null ? ` (${livePresenceDevice.today_productivity_percent}% input)` : ''}`
         : livePresenceDevice?.work_state === 'system_idle' ? 'Connected · Idle' : 'Connected')
@@ -1163,7 +1171,7 @@ export function App() {
       </header>
       {(switchError || logoutError) && <p className="inline-error" role="alert">{switchError || logoutError}</p>}
       <main className="content-panel">
-        <DesktopHandoffNotice handoff={desktopHandoff ?? restoredDesktopHandoff} refreshing={refreshDesktop.isPending || desktopDevicesQuery.isFetching} onRefresh={requestDesktopHandoff} canPair={workspace!.permissions.includes('desktop.devices.manage-own')} desktopHeartbeatFresh={desktopHeartbeatFresh} readinessState={readinessData?.state ?? (desktopReadinessQuery.isPending ? 'checking' : undefined)} handoffError={desktopHandoffError} retryAt={desktopHandoffRetryAt} />
+        <DesktopHandoffNotice handoff={desktopHandoff ?? restoredDesktopHandoff} refreshing={refreshDesktop.isPending || desktopDevicesQuery.isFetching} onRefresh={requestDesktopHandoff} canPair={workspace!.permissions.includes('desktop.devices.manage-own')} desktopHeartbeatFresh={desktopHeartbeatFresh} readinessState={connectedToDifferentDevice ? 'device_mismatch' : readinessData?.state ?? (desktopReadinessQuery.isPending ? 'checking' : undefined)} handoffError={desktopHandoffError} retryAt={desktopHandoffRetryAt} />
         <Suspense fallback={<p role="status" className="status">Loading workspace page…</p>}>
           <Routes><Route path="/onboarding" element={role === 'HR' || role === 'Admin'
             ? <RoleWorkspacePage role={role} item={{ label: 'Onboarding review', path: '/onboarding' }} />
