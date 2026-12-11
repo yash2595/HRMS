@@ -284,7 +284,6 @@ export function AdminOrganizationDashboard({ name }: { name: string }) {
     <div className="cl" style={{ '--w': '1fr 1fr 1fr' } as CSSProperties}>
       {!tcr ? <DataUnavailable name="TCR Summary" message={String(record(overview.tcr).message ?? '')} /> : <section className="c"><h3>TCR Summary</h3>
         <p className="admin-dashboard-muted">Reports by status, for the selected employee and work-date filters.</p><StatusList title="Report status" values={tcrStatusCounts} />
-        <DefinitionNeeded title="TCR Compliance" text={String(tcr.definition ?? 'The approved denominator and on-time rule are not defined.')} />
       </section>}
       {!leave ? <DataUnavailable name="Leave Summary" message={String(record(overview.leave).message ?? '')} /> : <section className="c"><h3>Leave Summary</h3>
         <p className="admin-dashboard-muted">Approved unpaid leave is included in the separate LOP count below.</p><StatusList title="Application status" values={leaveStatusCounts} />
@@ -292,11 +291,9 @@ export function AdminOrganizationDashboard({ name }: { name: string }) {
         {leaveTypeRows.length > 0 ? <div className="employee-table-wrap"><table><thead><tr><th>Leave type</th><th>Status</th><th>Requests</th><th>Paid days</th><th>Unpaid days</th></tr></thead><tbody>{leaveTypeRows.map((item, index) => <tr key={`${String(item.leave_type_id)}:${String(item.status)}:${index}`}><td>{String(item.name ?? item.code ?? '')}</td><td>{formatEnumText(String(item.status ?? ''))}</td><td>{count(item.application_count)}</td><td>{String(item.paid_days ?? '0')}</td><td>{String(item.unpaid_days ?? '0')}</td></tr>)}</tbody></table></div> : null}
       </section>}
       {!performance ? <DataUnavailable name="Performance Overview" message={String(record(overview.performance).message ?? '')} /> : <section className="c"><h3>Performance Overview</h3>
-        <DefinitionNeeded title="Overview definition" text={String(performance.overview_definition ?? 'Management has not selected a performance overview definition.')} />
         <StatusList title="Review status counts" values={performanceStatusCounts} />
         <h4>Pending appraisals · {count(pendingAppraisals.count)}</h4>
         {records(pendingAppraisals.rows).length === 0 ? <p className="dashboard-empty">No pending appraisals in this period.</p> : <ul className="admin-dashboard-list">{records(pendingAppraisals.rows).map((item, index) => <li key={`${String(item.employee_name)}:${String(item.created_at_utc)}:${index}`}><span>{String(item.employee_name)} · {String(item.cycle_name ?? item.cycle_code ?? 'Review')}</span><strong>{formatEnumText(String(item.status ?? ''))} · {count(item.age_days)} days</strong></li>)}</ul>}
-        <Link className="vd-link" to="/performance">Open performance workspace</Link>
       </section>}
     </div>
 
