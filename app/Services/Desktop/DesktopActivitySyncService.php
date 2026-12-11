@@ -137,6 +137,49 @@ class DesktopActivitySyncService
             }
 
             $locationSamples = $newIntervals === [] ? [] : $this->locationSamples($employee, $session, $newIntervals, $now);
+            $overlappingBreaks = [];
+            $overlappingActivityIntervals = [];
+            $wfhCandidates = [];
+            if ($newIntervals !== []) {
+                $batchStart = $newIntervals[0]['started_at_utc'];
+                $batchEnd = $newIntervals[array_key_last($newIntervals)]['ended_at_utc'];
+                $batchStartSql = $batchStart->format('Y-m-d H:i:s.u');
+                $batchEndSql = $batchEnd->format('Y-m-d H:i:s.u');
+
+                $overlappingBreaks = AttendanceBreakSession::query()
+                    ->where('attendance_session_id', $session->getKey())
+                    ->whereIn('status', ['active', 'ended'])
+                    ->where('started_at_utc', '<', $batchEndSql)
+                    ->where(fn ($query) => $query->whereNull('ended_at_utc')->orWhere('ended_at_utc', '>', $batchStartSql))
+                    ->get(['started_at_utc', 'ended_at_utc'])
+                    ->map(static fn (AttendanceBreakSession $break): array => [
+                        'started_at_utc' => CarbonImmutable::parse($break->started_at_utc)->utc(),
+                        'ended_at_utc' => $break->ended_at_utc === null
+                            ? null
+                            : CarbonImmutable::parse($break->ended_at_utc)->utc(),
+                    ])->all();
+
+                $overlappingActivityIntervals = DesktopActivityInterval::query()
+                    ->where('attendance_session_id', $session->getKey())
+                    ->where('started_at_utc', '<', $batchEndSql)
+                    ->where('ended_at_utc', '>', $batchStartSql)
+                    ->get(['started_at_utc', 'ended_at_utc'])
+                    ->map(static fn (DesktopActivityInterval $activity): array => [
+                        'started_at_utc' => CarbonImmutable::parse($activity->started_at_utc)->utc(),
+                        'ended_at_utc' => CarbonImmutable::parse($activity->ended_at_utc)->utc(),
+                    ])->all();
+
+                if ($session->work_mode === 'remote') {
+                    $wfhCandidates = $employee->wfhRequests()
+                        ->whereIn('status', ['approved', 'revoked'])
+                        ->where('starts_at_utc', '<=', $batchEndSql)
+                        ->where('ends_at_utc', '>=', $batchStartSql)
+                        ->where(fn ($query) => $query->whereNull('revoked_at_utc')->orWhere('revoked_at_utc', '>=', $batchStartSql))
+                        ->orderBy('starts_at_utc')->orderBy('id')
+                        ->lockForUpdate()
+                        ->get(['id', 'starts_at_utc', 'ends_at_utc', 'revoked_at_utc']);
+                }
+            }
             $officeCheckInVerified = $session->work_mode === 'office'
                 && DB::table('attendance_location_records')
                     ->where('employee_id', $employee->getKey())
@@ -166,33 +209,41 @@ class DesktopActivitySyncService
                     throw ValidationException::withMessages(['intervals' => 'An activity interval falls outside its authorized System Work session.']);
                 }
 
-                $breakOverlap = AttendanceBreakSession::query()
-                    ->where('attendance_session_id', $session->getKey())
-                    ->whereIn('status', ['active', 'ended'])
-                    ->where('started_at_utc', '<', $end->format('Y-m-d H:i:s.u'))
-                    ->where(fn ($query) => $query->whereNull('ended_at_utc')->orWhere('ended_at_utc', '>', $start->format('Y-m-d H:i:s.u')))
-                    ->exists();
+                $breakOverlap = false;
+                foreach ($overlappingBreaks as $break) {
+                    if ($this->overlapsInterval($start, $end, $break['started_at_utc'], $break['ended_at_utc'])) {
+                        $breakOverlap = true;
+                        break;
+                    }
+                }
                 if ($breakOverlap) {
                     throw ValidationException::withMessages(['intervals' => 'An activity interval overlaps a break.']);
                 }
 
                 $wfhApproval = null;
                 if ($session->work_mode === 'remote') {
-                    $wfhApproval = $employee->wfhRequests()
-                        ->whereIn('status', ['approved', 'revoked'])
-                        ->where('starts_at_utc', '<=', $start->format('Y-m-d H:i:s.u'))
-                        ->where('ends_at_utc', '>=', $end->format('Y-m-d H:i:s.u'))
-                        ->where(fn ($query) => $query->whereNull('revoked_at_utc')
-                            ->orWhere('revoked_at_utc', '>=', $end->format('Y-m-d H:i:s.u')))
-                        ->lockForUpdate()
-                        ->first(['id']);
+                    foreach ($wfhCandidates as $candidate) {
+                        $candidateStart = CarbonImmutable::parse($candidate->starts_at_utc)->utc();
+                        $candidateEnd = CarbonImmutable::parse($candidate->ends_at_utc)->utc();
+                        $candidateRevokedAt = $candidate->revoked_at_utc === null
+                            ? null
+                            : CarbonImmutable::parse($candidate->revoked_at_utc)->utc();
+                        if ($candidateStart->lessThanOrEqualTo($start)
+                            && $candidateEnd->greaterThanOrEqualTo($end)
+                            && ($candidateRevokedAt === null || $candidateRevokedAt->greaterThanOrEqualTo($end))) {
+                            $wfhApproval = $candidate;
+                            break;
+                        }
+                    }
                 }
 
-                $overlap = DesktopActivityInterval::query()
-                    ->where('attendance_session_id', $session->getKey())
-                    ->where('started_at_utc', '<', $end->format('Y-m-d H:i:s.u'))
-                    ->where('ended_at_utc', '>', $start->format('Y-m-d H:i:s.u'))
-                    ->exists();
+                $overlap = false;
+                foreach ($overlappingActivityIntervals as $activity) {
+                    if ($this->overlapsInterval($start, $end, $activity['started_at_utc'], $activity['ended_at_utc'])) {
+                        $overlap = true;
+                        break;
+                    }
+                }
                 if ($overlap) {
                     throw new ConflictHttpException('Activity intervals cannot overlap within an attendance session.');
                 }
@@ -263,6 +314,16 @@ class DesktopActivitySyncService
                 'duplicate_event_uuids' => $duplicates,
             ];
         }, 3);
+    }
+
+    private function overlapsInterval(
+        CarbonImmutable $start,
+        CarbonImmutable $end,
+        CarbonImmutable $otherStart,
+        ?CarbonImmutable $otherEnd,
+    ): bool {
+        return $otherStart->lessThan($end)
+            && ($otherEnd === null || $otherEnd->greaterThan($start));
     }
 
     /** @param list<array<string, mixed>> $intervals

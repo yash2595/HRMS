@@ -38,9 +38,9 @@ const INITIAL_HEARTBEAT_RETRY_MS = 5000;
 const MAX_HEARTBEAT_RETRY_MS = 120000;
 const INITIAL_SYNC_RETRY_MS = 30000;
 const MAX_SYNC_RETRY_MS = 300000;
-// Each interval invokes attendance policy evaluation on the server. Keep
-// uploads small so a slow Render worker can acknowledge them before timeout.
-const MAX_LEASE_BATCH_SIZE = 3;
+// Keep batches comfortably below the server's 50-interval limit while reducing
+// remote round-trips when several short intervals are waiting to sync.
+const MAX_LEASE_BATCH_SIZE = 10;
 const MAX_BATCHES_PER_SYNC = 10;
 const ACTIVITY_SYNC_TIMEOUT_MS = 75000;
 let windowRef;
