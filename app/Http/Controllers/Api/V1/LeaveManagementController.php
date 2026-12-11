@@ -207,6 +207,24 @@ class LeaveManagementController extends Controller
         return response()->json(['data' => $leaves->activatePolicy($this->actor($request), (int) $policy, $data['approval_reason'])]);
     }
 
+    public function importPolicy(Request $request, \App\Services\Employees\CalendarAndPolicyImportService $importer): JsonResponse
+    {
+        $data = $request->validate([
+            'file' => ['required', 'file', 'mimes:pdf,csv,txt', 'max:10240'],
+            'year' => ['sometimes', 'integer', 'min:2000', 'max:2200'],
+            'activate' => ['sometimes', 'boolean'],
+        ]);
+
+        return response()->json([
+            'data' => $importer->importLeavePolicy(
+                $this->actor($request),
+                $request->file('file'),
+                isset($data['year']) ? (int) $data['year'] : null,
+                $request->boolean('activate', true),
+            ),
+        ], 201);
+    }
+
     public function balances(Request $request, LeaveBalanceService $leaves): JsonResponse
     {
         $data = $request->validate([

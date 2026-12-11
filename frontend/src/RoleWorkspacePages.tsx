@@ -734,7 +734,58 @@ function LeavePolicyDrafts() {
     onError: (error) => setNotice(error instanceof ApiError ? error.message : 'Leave policy could not be activated.'),
   });
   const toggleType = (id: string) => setSelectedTypeIds((current) => current.includes(id) ? current.filter((value) => value !== id) : [...current, id]);
+  const [policyFile, setPolicyFile] = useState<File | null>(null);
+  const [holidayFile, setHolidayFile] = useState<File | null>(null);
+  const [importNotice, setImportNotice] = useState('');
+  const importPolicy = useMutation({
+    mutationFn: (upload: File) => {
+      const fd = new FormData();
+      fd.set('file', upload);
+      fd.set('activate', '1');
+      return api<{ data: { parsed_rules_count: number; policy?: { name?: string } } }>('/api/v1/leave/policies/import', { method: 'POST', body: fd });
+    },
+    onSuccess: (res) => {
+      setPolicyFile(null);
+      setImportNotice(`Leave policy "${res.data?.policy?.name ?? 'Imported'}" activated with ${res.data?.parsed_rules_count ?? 0} leave rules.`);
+      void client.invalidateQueries({ queryKey: ['hr-leave-policies'] });
+      void client.invalidateQueries({ queryKey: ['hr-leave-types'] });
+    },
+    onError: (err) => setImportNotice(err instanceof ApiError ? err.message : 'Leave policy import failed.'),
+  });
+  const importHolidays = useMutation({
+    mutationFn: (upload: File) => {
+      const fd = new FormData();
+      fd.set('file', upload);
+      return api<{ data: { imported_count: number; skipped_count: number } }>('/api/v1/hr/holidays/import', { method: 'POST', body: fd });
+    },
+    onSuccess: (res) => {
+      setHolidayFile(null);
+      setImportNotice(`Holiday calendar imported: ${res.data?.imported_count ?? 0} added, ${res.data?.skipped_count ?? 0} skipped (already existed).`);
+      void client.invalidateQueries({ queryKey: ['leave-calendar'] });
+    },
+    onError: (err) => setImportNotice(err instanceof ApiError ? err.message : 'Holiday calendar import failed.'),
+  });
   return <section className="glass-card employee-data-card"><h2>Configurable leave policy drafts</h2><p>Rules are saved as drafts until officially approved and activated.</p>
+    <div className="att-controls-subcard" style={{ marginBottom: 16 }}>
+      <h3>Auto-Import from Document (PDF / CSV / TXT)</h3>
+      <div className="att-controls-row">
+        <label>Upload Leave Policy
+          <input type="file" accept=".pdf,.csv,.txt,application/pdf,text/csv,text/plain" onChange={(e) => setPolicyFile(e.target.files?.[0] ?? null)} />
+        </label>
+        <button type="button" className="primary-button" disabled={!policyFile || importPolicy.isPending} onClick={() => policyFile && importPolicy.mutate(policyFile)}>
+          {importPolicy.isPending ? 'Importing…' : 'Import & Activate Policy'}
+        </button>
+      </div>
+      <div className="att-controls-row">
+        <label>Upload Holiday Calendar
+          <input type="file" accept=".pdf,.csv,.txt,application/pdf,text/csv,text/plain" onChange={(e) => setHolidayFile(e.target.files?.[0] ?? null)} />
+        </label>
+        <button type="button" className="secondary-button" disabled={!holidayFile || importHolidays.isPending} onClick={() => holidayFile && importHolidays.mutate(holidayFile)}>
+          {importHolidays.isPending ? 'Importing…' : 'Import Holidays to Calendar'}
+        </button>
+      </div>
+      {importNotice && <p role="status" className={importPolicy.isError || importHolidays.isError ? 'status error' : 'status'}>{importNotice}</p>}
+    </div>
     {types.isError && <p role="alert" className="status error">Leave types could not be loaded. The server will not accept an unverified type ID.</p>}
     {policies.isError && <p role="alert" className="status error">Existing leave policy history could not be loaded.</p>}
     <form className="role-form" onSubmit={(event) => { event.preventDefault(); setNotice(''); save.mutate(); }}>

@@ -642,6 +642,8 @@ Route::prefix('v1')
             ->middleware('throttle:10,1')->name('api.v1.leave.policies.store');
         Route::post('/leave/policies/{policy}/activate', [LeaveManagementController::class, 'activatePolicy'])
             ->whereNumber('policy')->middleware('throttle:10,1')->name('api.v1.leave.policies.activate');
+        Route::post('/leave/policies/import', [LeaveManagementController::class, 'importPolicy'])
+            ->middleware('throttle:10,1')->name('api.v1.leave.policies.import');
         Route::get('/leave/balances', [LeaveManagementController::class, 'balances'])->name('api.v1.leave.balances.index');
         Route::post('/leave/balances/opening-adjustments', [LeaveManagementController::class, 'adjustOpeningBalance'])
             ->middleware('throttle:10,1')->name('api.v1.leave.balances.opening-adjustments');
@@ -745,6 +747,8 @@ Route::prefix('v1')
         Route::get('/hr/holidays', [HolidayManagementController::class, 'index'])->name('api.v1.hr.holidays.index');
         Route::post('/hr/holidays', [HolidayManagementController::class, 'store'])
             ->middleware('throttle:20,1')->name('api.v1.hr.holidays.store');
+        Route::post('/hr/holidays/import', [HolidayManagementController::class, 'import'])
+            ->middleware('throttle:10,1')->name('api.v1.hr.holidays.import');
         Route::patch('/hr/holidays/{holiday}', [HolidayManagementController::class, 'update'])
             ->whereNumber('holiday')->middleware('throttle:20,1')->name('api.v1.hr.holidays.update');
         Route::post('/hr/holidays/{holiday}/cancel', [HolidayManagementController::class, 'cancel'])

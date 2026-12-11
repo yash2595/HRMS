@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
 use App\Models\User;
+use App\Services\Employees\CalendarAndPolicyImportService;
 use App\Services\Employees\HolidayManagementService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -54,6 +55,24 @@ class HolidayManagementController extends Controller
         $data = $request->validate(['reason' => ['required', 'string', 'min:10', 'max:1000']]);
 
         return response()->json(['data' => $holidays->cancel($this->actor($request), (int) $holiday, $data['reason'])]);
+    }
+
+    public function import(Request $request, CalendarAndPolicyImportService $importer): JsonResponse
+    {
+        $data = $request->validate([
+            'file' => ['required', 'file', 'mimes:pdf,csv,txt', 'max:10240'],
+            'office_id' => ['sometimes', 'nullable', 'integer', 'min:1'],
+            'holiday_type' => ['sometimes', Rule::in(['public', 'company', 'optional'])],
+        ]);
+
+        return response()->json([
+            'data' => $importer->importHolidays(
+                $this->actor($request),
+                $request->file('file'),
+                isset($data['office_id']) ? (int) $data['office_id'] : null,
+                $data['holiday_type'] ?? 'public',
+            ),
+        ], 201);
     }
 
     private function actor(Request $request): User
