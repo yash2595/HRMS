@@ -1,4 +1,4 @@
-import { useState, type CSSProperties, type FormEvent } from 'react';
+import { useState, type CSSProperties } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { ApiError, api } from './api';
@@ -152,7 +152,6 @@ function queryString(filters: Filters): string {
 }
 
 export function AdminOrganizationDashboard({ name }: { name: string }) {
-  const [draft, setDraft] = useState<Filters>({});
   const [applied, setApplied] = useState<Filters>({});
   const search = queryString(applied);
   const dashboard = useQuery({
@@ -178,9 +177,6 @@ export function AdminOrganizationDashboard({ name }: { name: string }) {
   const financeSection = record(response.finance);
   const finance = section(financeSection);
   const filterOptions = section(response.filter_options);
-  const departments = records(filterOptions?.departments);
-  const projectOptions = records(filterOptions?.projects);
-  const activeFilters = record(response.filters);
   const headcount = section(overview.headcount);
   const notice = section(overview.notice_period);
   const offices = section(overview.offices);
@@ -199,17 +195,6 @@ export function AdminOrganizationDashboard({ name }: { name: string }) {
   const perPage = count(filterMeta.per_page) || 20;
   const exportSearch = search;
   const generatedAt = typeof response.generated_at_utc === 'string' ? formatTimestamp(response.generated_at_utc) : 'Waiting for data';
-
-  function applyFilters(event: FormEvent<HTMLFormElement>): void {
-    event.preventDefault();
-    const next: Filters = {};
-    for (const key of ['from', 'to', 'department_id', 'project_id', 'project_status', 'client', 'sort_by', 'sort_direction', 'per_page']) {
-      const value = draft[key] ?? String(activeFilters[key] ?? '');
-      if (value) next[key] = value;
-    }
-    next.page = '1';
-    setApplied(next);
-  }
 
   function changePage(nextPage: number): void {
     setApplied((current) => ({ ...current, page: String(nextPage) }));
@@ -238,8 +223,6 @@ export function AdminOrganizationDashboard({ name }: { name: string }) {
   const financeTotalsAvailable = finance?.aggregation_status === 'available' && Object.keys(totalFinance).length > 0;
   const paginationTotalPages = Math.max(1, Math.ceil(totalCount / Math.max(1, perPage)));
   const financeTableRows = records(record(finance?.table).data) as FinanceRow[];
-  const statusOptions = records(filterOptions?.project_statuses);
-  const sortOptions = records(filterOptions?.project_sort_fields);
   const pageLimit = count(response.max_per_page) || 100;
   const configuredPageOptions = records(filterOptions?.page_size_options).map((item) => count(item.value)).filter((size) => size > 0 && size <= pageLimit);
   const pageOptions = configuredPageOptions.length > 0 ? configuredPageOptions : [pageLimit];
@@ -280,32 +263,7 @@ export function AdminOrganizationDashboard({ name }: { name: string }) {
       </div>
     </section>
 
-    <details className="c admin-dashboard-filter" style={{ marginBottom: 14 }}>
-      <summary style={{ cursor: 'pointer', fontWeight: 700, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <span>Filters &amp; Date Range</span>
-        <small style={{ color: 'var(--mu)', fontWeight: 500 }}>{String(activeFilters.from ?? '')} → {String(activeFilters.to ?? '')}</small>
-      </summary>
-      <form className="role-form" style={{ marginTop: 12 }} onSubmit={applyFilters}>
-        <label>From date<input type="date" value={draft.from ?? String(activeFilters.from ?? '')} onChange={(event) => setDraft((current) => ({ ...current, from: event.target.value }))} /></label>
-        <label>To date<input type="date" value={draft.to ?? String(activeFilters.to ?? '')} onChange={(event) => setDraft((current) => ({ ...current, to: event.target.value }))} /></label>
-        <label>Department<select value={draft.department_id ?? String(activeFilters.department_id ?? '')} onChange={(event) => setDraft((current) => ({ ...current, department_id: event.target.value }))}>
-          <option value="">All departments</option>{departments.map((item) => <option key={String(item.id)} value={String(item.id)}>{String(item.name ?? '')}</option>)}
-        </select></label>
-        <label>Project<select value={draft.project_id ?? String(activeFilters.project_id ?? '')} onChange={(event) => setDraft((current) => ({ ...current, project_id: event.target.value }))}>
-          <option value="">All visible projects</option>{projectOptions.map((item) => <option key={String(item.id)} value={String(item.id)}>{`${String(item.code ?? '')} · ${String(item.name ?? '')}`}</option>)}
-        </select></label>
-        <label>Project status<select value={draft.project_status ?? String(activeFilters.project_status ?? '')} onChange={(event) => setDraft((current) => ({ ...current, project_status: event.target.value }))}>
-          <option value="">All statuses</option>{statusOptions.map((item) => <option key={String(item.value)} value={String(item.value)}>{String(item.label ?? formatEnumText(String(item.value)))}</option>)}
-        </select></label>
-        <label>Client or partner<input maxLength={120} value={draft.client ?? String(activeFilters.client ?? '')} onChange={(event) => setDraft((current) => ({ ...current, client: event.target.value }))} /></label>
-        <label>Sort projects by<select value={draft.sort_by ?? String(activeFilters.sort_by ?? 'project_code')} onChange={(event) => setDraft((current) => ({ ...current, sort_by: event.target.value }))}>
-          {sortOptions.map((item) => <option key={String(item.value)} value={String(item.value)}>{String(item.label ?? formatEnumText(String(item.value)))}</option>)}
-        </select></label>
-        <label>Sort order<select value={draft.sort_direction ?? String(activeFilters.sort_direction ?? 'asc')} onChange={(event) => setDraft((current) => ({ ...current, sort_direction: event.target.value }))}><option value="asc">Ascending</option><option value="desc">Descending</option></select></label>
-        <label>Rows per page<select value={draft.per_page ?? String(activeFilters.per_page ?? pageOptions[0] ?? 20)} onChange={(event) => setDraft((current) => ({ ...current, per_page: event.target.value }))}>{pageOptions.map((value) => <option key={value}>{value}</option>)}</select></label>
-        <div className="bt"><button type="submit" className="bk">Apply filters</button><button type="button" className="gh" onClick={() => { setDraft({}); setApplied({}); }}>Reset</button></div>
-      </form>
-    </details>
+
 
     <div className="cl" style={{ '--w': '1fr 1fr' } as CSSProperties}>
       {!headcount ? <DataUnavailable name="Headcount" message={String(record(overview.headcount).message ?? '')} /> : <section className="c">
