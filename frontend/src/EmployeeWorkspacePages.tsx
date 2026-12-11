@@ -378,11 +378,34 @@ function AttendanceHistoryCard({ title, value, filter }: { title: string; value:
   </section>;
 }
 
+function TaskTimeSummaryCard({ title, value }: { title: string; value: unknown }) {
+  const raw = (value && typeof value === 'object' ? (Array.isArray(value) ? value[0] : (value as Record<string, unknown>).data ?? value) : null) as Record<string, unknown> | null;
+  if (!raw || typeof raw !== 'object') {
+    return <section className="glass-card employee-data-card"><h2>{title}</h2><p className="status">No task time recorded for this date.</p></section>;
+  }
+  const recordedSec = Number(raw.task_time_recorded_seconds ?? raw.recorded_seconds ?? 0);
+  const recordedLabel = recordedSec < 60 ? `${recordedSec}s` : formatMinutesLabel(Math.round(recordedSec / 60));
+  const intervals = Array.isArray(raw.intervals) ? raw.intervals : [];
+  return <section className="glass-card employee-data-card">
+    <div className="att-card-header">
+      <h2>{title}</h2>
+      <span className="att-flag-chip">Intervals: <b>{intervals.length}</b></span>
+    </div>
+    <div className="att-summary-grid">
+      <div className="att-stat-box"><span className="att-stat-label">Work date</span><strong className="att-stat-value">{raw.work_date ? formatDateOnly(String(raw.work_date)) : '—'}</strong></div>
+      <div className="att-stat-box"><span className="att-stat-label">Eligible work time</span><strong className="att-stat-value">{formatMinutesLabel(raw.eligible_work_minutes)}</strong></div>
+      <div className="att-stat-box"><span className="att-stat-label">Task time recorded</span><strong className="att-stat-value">{recordedLabel}</strong></div>
+      <div className="att-stat-box"><span className="att-stat-label">Unallocated work time</span><strong className="att-stat-value">{formatMinutesLabel(raw.unallocated_work_minutes)}</strong></div>
+    </div>
+  </section>;
+}
+
 function DataCard({ path, value, filter }: { path: string; value: unknown; filter: string }) {
   const title = employeeCardTitle(path);
   const cleanPath = path.split('?')[0];
   if (cleanPath.endsWith('/attendance/me/summary')) return <AttendanceSummaryCard title={title} value={value} />;
   if (cleanPath.endsWith('/attendance/me/days')) return <AttendanceHistoryCard title={title} value={value} filter={filter} />;
+  if (cleanPath.includes('/task-time/days/')) return <TaskTimeSummaryCard title={title} value={value} />;
   const allRows = normalizeDisplayRows(path, value);
   const queryText = filter.trim().toLowerCase();
   const visibleRows = queryText
@@ -392,16 +415,30 @@ function DataCard({ path, value, filter }: { path: string; value: unknown; filte
 
   return <section className="glass-card employee-data-card"><h2>{title}</h2>{visibleRows.length === 0
     ? <p className="status">{allRows.length === 0 ? 'No records returned for this date range.' : 'No matching records for the current filter.'}</p>
-    : <div className="employee-table-wrap"><table><thead><tr><th>Record</th><th>Details</th></tr></thead><tbody>{visibleRows.map((row) => {
-      const cleanFields = row.fields.filter(([label, val]) => !(label === 'Name' && val === row.title));
+    : <div className="data-card-list">{visibleRows.map((row) => {
+      const cleanFields = row.fields.filter(([label, val]) => !(label === 'Name' && val === row.title) && !(label === 'Title' && val === row.title));
       const nonTimestamp = cleanFields.filter(([label]) => label !== 'Created' && label !== 'Updated');
       const displayFields = nonTimestamp.length > 0 ? nonTimestamp : cleanFields;
-      return <tr key={row.id}><td className="role-record-title">{row.title}</td><td><div className="role-fields-wrap">{displayFields.length === 0 ? '—' : displayFields.map(([label, val]) => {
-        const isStatus = label === 'Status';
-        const statusSlug = val.toLowerCase().replace(/[^a-z]+/g, '-');
-        return <span className={isStatus ? `role-field role-status-badge status-${statusSlug}` : 'role-field'} key={label}><b>{label}:</b> {isStatus ? formatEnumText(val) : val}</span>;
-      })}</div></td></tr>;
-    })}</tbody></table></div>}
+      const statusField = displayFields.find(([label]) => label === 'Status');
+      const detailFields = displayFields.filter(([label]) => label !== 'Status');
+      const statusSlug = statusField ? statusField[1].toLowerCase().replace(/[^a-z]+/g, '-') : '';
+      return <article className="data-card-item" key={row.id}>
+        <header className="data-card-head">
+          <strong className="data-card-title">{row.title}</strong>
+          {statusField && <span className={`role-field role-status-badge status-${statusSlug}`}>{formatEnumText(statusField[1])}</span>}
+        </header>
+        {detailFields.length > 0 && (
+          <dl className="data-card-grid">
+            {detailFields.map(([label, val]) => (
+              <div className="data-card-kv" key={label}>
+                <dt>{label}</dt>
+                <dd>{val}</dd>
+              </div>
+            ))}
+          </dl>
+        )}
+      </article>;
+    })}</div>}
   </section>;
 }
 
@@ -643,7 +680,7 @@ function EmployeeProjectDashboardPanel({ onChanged }: { onChanged: () => void })
         </dl>
       )}
 
-      <div className="role-form">
+      <div className="role-form role-filter-bar">
         <label>Projects<select value={projectStatus} onChange={(e) => setProjectStatus(e.target.value as 'active' | 'completed' | 'all')}><option value="active">Active</option><option value="completed">Completed</option><option value="all">All</option></select></label>
         <label>Task status<select value={taskStatus} onChange={(e) => { setTaskStatus(e.target.value); setTaskPage(1); }}><option value="">All pending (excl. Completed)</option><option value="not_started">Not Started</option><option value="in_progress">In Progress</option><option value="pending_review">Pending Review</option><option value="completed">Completed</option><option value="on_hold">On Hold</option><option value="delayed">Delayed</option></select></label>
         <label>Priority<select value={taskPriority} onChange={(e) => { setTaskPriority(e.target.value); setTaskPage(1); }}><option value="">All priorities</option><option value="urgent">Urgent</option><option value="high">High</option><option value="normal">Normal</option><option value="low">Low</option></select></label>
@@ -792,19 +829,31 @@ function TaskTimer({ employeeId, onChanged }: { employeeId: number; onChanged: (
   const activeTimerSummary = active
     ? `${selectedProjectName ?? (typeof active.project_name === 'string' ? active.project_name : `Project ${currentProject || '—'}`)} · ${activeTaskTitle ?? (currentTask ? `Task ${currentTask}` : 'Active task')} · ${timerStatusText}${rawStarted ? ` · Started ${formatTimestamp(rawStarted)}` : ''}${liveElapsed}`
     : 'No running timer';
-  return <section className="glass-card employee-action-form"><h2>Task timer</h2><p>Select an assigned project and task to track your work time.</p><p className="task-timer-tab-close-note">Closing this portal tab automatically pauses the running task timer. Resume it when you return.</p>
-    <p>{current.isPending ? 'Loading timer…' : current.isError ? 'Current timer could not be verified.' : activeTimerSummary}</p>
+  return <section className="glass-card employee-action-form">
+    <div className="att-card-header">
+      <h2>Task timer</h2>
+      {desktopReadiness.isError
+        ? <span className="role-field role-status-badge status-rejected">Desktop unavailable</span>
+        : !desktopHeartbeatFresh
+          ? <span className="role-field role-status-badge status-pending">Desktop offline</span>
+          : <span className="role-field role-status-badge status-approved">Desktop online</span>}
+    </div>
+    <p className="status" style={{ margin: 0 }}>Select an assigned project and task to track your work time.</p>
+    <p className="task-timer-tab-close-note">Closing this portal tab automatically pauses the running task timer. Resume it when you return.</p>
+    <div className="att-stat-box">
+      <span className="att-stat-label">Timer status</span>
+      <strong className="att-stat-value">{current.isPending ? 'Loading timer…' : current.isError ? 'Current timer could not be verified.' : activeTimerSummary}</strong>
+    </div>
     {current.isError && <p role="alert">Timer state is unavailable; start, resume, pause and stop are disabled until it can be checked. <button onClick={() => void current.refetch()}>Retry</button></p>}
-    {desktopReadiness.isError
-      ? <p role="alert">EEV Workforce Desktop status could not be verified. Start, resume and switch stay disabled until status is available. <button onClick={() => void desktopReadiness.refetch()}>Retry</button></p>
-      : !desktopHeartbeatFresh
-        ? <p role="status">{desktopReadiness.data?.data?.message ?? 'To start, resume or switch a task timer, pair and connect EEV Workforce Desktop. Pause and stop remain available for a running timer.'}</p>
-        : <p role="status">EEV Workforce Desktop is online. Task timer controls are enabled.</p>}
+    {desktopReadiness.isError && <p role="alert">EEV Workforce Desktop status could not be verified. Start, resume and switch stay disabled until status is available. <button onClick={() => void desktopReadiness.refetch()}>Retry</button></p>}
+    {!desktopReadiness.isError && !desktopHeartbeatFresh && <p role="status">{desktopReadiness.data?.data?.message ?? 'To start, resume or switch a task timer, pair and connect EEV Workforce Desktop. Pause and stop remain available for a running timer.'}</p>}
     {projects.isError && <p role="alert">Assigned projects could not be loaded. <button onClick={() => void projects.refetch()}>Retry</button></p>}
-    <label>Active project<select value={project} onChange={(e) => { setProject(e.target.value); setTask(''); }} disabled={projects.isPending || act.isPending}><option value="">Choose a project</option>{projects.data?.options.map((item) => <option key={item.id} value={item.id}>{item.project_code ? `${item.project_code} · ` : ''}{item.name}</option>)}</select></label>
-    <label>Assigned task<select value={task} onChange={(e) => setTask(e.target.value)} disabled={!project || tasks.isPending || act.isPending}><option value="">{tasks.isPending ? 'Loading assigned tasks…' : 'Choose an assigned task'}</option>{tasks.data?.options.map((item) => <option key={item.id} value={item.id}>{item.task_code ? `${item.task_code} · ` : ''}{item.title} ({item.status.replaceAll('_', ' ')})</option>)}</select></label>
+    <div className="att-controls-row">
+      <label>Active project<select value={project} onChange={(e) => { setProject(e.target.value); setTask(''); }} disabled={projects.isPending || act.isPending}><option value="">Choose a project</option>{projects.data?.options.map((item) => <option key={item.id} value={item.id}>{item.project_code ? `${item.project_code} · ` : ''}{item.name}</option>)}</select></label>
+      <label>Assigned task<select value={task} onChange={(e) => setTask(e.target.value)} disabled={!project || tasks.isPending || act.isPending}><option value="">{!project ? 'Select a project first' : tasks.isPending ? 'Loading assigned tasks…' : 'Choose an assigned task'}</option>{tasks.data?.options.map((item) => <option key={item.id} value={item.id}>{item.task_code ? `${item.task_code} · ` : ''}{item.title} ({item.status.replaceAll('_', ' ')})</option>)}</select></label>
+    </div>
     {tasks.isError && <p role="alert">Tasks for this project could not be loaded. <button onClick={() => void tasks.refetch()}>Retry</button></p>}
-    <div className="employee-actions"><button disabled={!canStartOrResume} onClick={() => act.mutate({ action: 'start', projectId: selectedProject, taskId: selectedTask })}>Start</button><button disabled={!canStartOrResume} onClick={() => act.mutate({ action: 'resume', projectId: selectedProject, taskId: selectedTask })}>Resume</button>
+    <div className="employee-actions"><button className="primary-button" disabled={!canStartOrResume} onClick={() => act.mutate({ action: 'start', projectId: selectedProject, taskId: selectedTask })}>Start</button><button disabled={!canStartOrResume} onClick={() => act.mutate({ action: 'resume', projectId: selectedProject, taskId: selectedTask })}>Resume</button>
       <button disabled={!canCurrent} onClick={() => act.mutate({ action: 'pause', projectId: currentProject, taskId: currentTask })}>Pause</button><button disabled={!canCurrent} onClick={() => act.mutate({ action: 'stop', projectId: currentProject, taskId: currentTask })}>Stop</button>
       <button disabled={!canCurrent || !canStartOrResume || (currentProject === selectedProject && currentTask === selectedTask)} onClick={() => act.mutate({ action: 'switch', projectId: currentProject, taskId: currentTask })}>Switch task</button></div>
     {projects.data?.truncated && <p>Showing the first 1,000 visible projects. Ask an authorized manager to narrow your active assignments.</p>}
@@ -1336,7 +1385,7 @@ function TcrEditor({ employeeId, onSaved }: { employeeId: number; onSaved: () =>
       {entries.map((entry, index) => <fieldset className="tcr-entry" key={index}><legend>Work entry {index + 1}</legend>
         <label>Work description<input maxLength={1000} required value={entry.work_description} onChange={(event) => edit(index, 'work_description', event.target.value)} /></label>
         <label>Work completed<textarea maxLength={10000} value={entry.work_completed} onChange={(event) => edit(index, 'work_completed', event.target.value)} /></label>
-        <div className="role-form"><label>Project (optional, allocated projects only)<select value={entry.project_id} disabled={projects.isPending || projects.isError || !editable} onChange={(event) => { edit(index, 'project_id', event.target.value); edit(index, 'project_task_id', ''); }}><option value="">No project allocation</option>{projects.data?.options.map((project) => <option key={project.id} value={project.id}>{project.project_code ? `${project.project_code} · ` : ''}{project.name}</option>)}</select></label><label>Task (optional, assigned tasks only)<select value={entry.project_task_id} disabled={!entry.project_id || projectTasks[projectIds.indexOf(entry.project_id)]?.isPending || projectTasks[projectIds.indexOf(entry.project_id)]?.isError || !editable} onChange={(event) => edit(index, 'project_task_id', event.target.value)}><option value="">No task</option>{(tasksByProject.get(entry.project_id) ?? []).map((task) => <option key={task.id} value={task.id}>{task.task_code ? `${task.task_code} · ` : ''}{task.title}</option>)}</select></label>
+        <div className="role-form role-filter-bar"><label>Project (optional, allocated projects only)<select value={entry.project_id} disabled={projects.isPending || projects.isError || !editable} onChange={(event) => { edit(index, 'project_id', event.target.value); edit(index, 'project_task_id', ''); }}><option value="">No project allocation</option>{projects.data?.options.map((project) => <option key={project.id} value={project.id}>{project.project_code ? `${project.project_code} · ` : ''}{project.name}</option>)}</select></label><label>Task (optional, assigned tasks only)<select value={entry.project_task_id} disabled={!entry.project_id || projectTasks[projectIds.indexOf(entry.project_id)]?.isPending || projectTasks[projectIds.indexOf(entry.project_id)]?.isError || !editable} onChange={(event) => edit(index, 'project_task_id', event.target.value)}><option value="">No task</option>{(tasksByProject.get(entry.project_id) ?? []).map((task) => <option key={task.id} value={task.id}>{task.task_code ? `${task.task_code} · ` : ''}{task.title}</option>)}</select></label>
           <label>Start time in work timezone<input type="time" value={entry.start_time} onChange={(event) => edit(index, 'start_time', event.target.value)} /></label><label>Hours<input type="number" min={0} max={24} value={entry.hours} onChange={(event) => edit(index, 'hours', Number(event.target.value))} /></label><label>Minutes<input type="number" min={0} max={59} value={entry.minutes} onChange={(event) => edit(index, 'minutes', Number(event.target.value))} /></label></div>
         {projects.isError && <p role="alert">Authorized projects could not be loaded; project selection is disabled.</p>}
         {entry.project_id && projectTasks[projectIds.indexOf(entry.project_id)]?.isError && <p role="alert">Assigned tasks for this project could not be loaded; task selection is disabled.</p>}

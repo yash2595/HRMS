@@ -6192,3 +6192,87 @@ details.role-lifecycle-row[open] > summary {
   display: grid;
   gap: 10px;
 }
+
+/* Horizontal Filter Bar */
+.role-form.role-filter-bar {
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  max-width: 100%;
+  align-items: end;
+}
+
+/* Structured DataCard List */
+.data-card-list {
+  display: grid;
+  gap: 10px;
+}
+
+.data-card-item {
+  border: 1px solid var(--ln);
+  border-radius: 12px;
+  background: var(--cd);
+  padding: 12px 14px;
+  display: grid;
+  gap: 10px;
+}
+
+.data-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.data-card-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.data-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px 14px;
+  margin: 0;
+}
+
+.data-card-kv {
+  display: grid;
+  gap: 2px;
+}
+
+.data-card-kv dt {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--mu);
+}
+
+.data-card-kv dd {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink);
+  word-break: break-word;
+}
+
+/* Fix oversized checkbox in employee-action-form (e.g. Half-day leave) */
+.employee-action-form label:has(> input[type="checkbox"]) {
+  display: flex;
+  flex-direction: row-reverse;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  width: fit-content;
+  cursor: pointer;
+}
+
+.employee-action-form input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  min-height: 18px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--a);
+  cursor: pointer;
+}
