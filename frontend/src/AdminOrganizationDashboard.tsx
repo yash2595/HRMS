@@ -281,8 +281,12 @@ export function AdminOrganizationDashboard({ name }: { name: string }) {
       </div>
     </section>
 
-    <section className="c admin-dashboard-filter">
-      <form className="role-form" onSubmit={applyFilters}>
+    <details className="c admin-dashboard-filter" style={{ marginBottom: 14 }}>
+      <summary style={{ cursor: 'pointer', fontWeight: 700, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <span>Filters &amp; Date Range</span>
+        <small style={{ color: 'var(--mu)', fontWeight: 500 }}>{String(activeFilters.from ?? '')} → {String(activeFilters.to ?? '')}</small>
+      </summary>
+      <form className="role-form" style={{ marginTop: 12 }} onSubmit={applyFilters}>
         <label>From date<input type="date" value={draft.from ?? String(activeFilters.from ?? '')} onChange={(event) => setDraft((current) => ({ ...current, from: event.target.value }))} /></label>
         <label>To date<input type="date" value={draft.to ?? String(activeFilters.to ?? '')} onChange={(event) => setDraft((current) => ({ ...current, to: event.target.value }))} /></label>
         <label>Department<select value={draft.department_id ?? String(activeFilters.department_id ?? '')} onChange={(event) => setDraft((current) => ({ ...current, department_id: event.target.value }))}>
@@ -302,7 +306,7 @@ export function AdminOrganizationDashboard({ name }: { name: string }) {
         <label>Rows per page<select value={draft.per_page ?? String(activeFilters.per_page ?? pageOptions[0] ?? 20)} onChange={(event) => setDraft((current) => ({ ...current, per_page: event.target.value }))}>{pageOptions.map((value) => <option key={value}>{value}</option>)}</select></label>
         <div className="bt"><button type="submit" className="bk">Apply filters</button><button type="button" className="gh" onClick={() => { setDraft({}); setApplied({}); }}>Reset</button></div>
       </form>
-    </section>
+    </details>
 
     <div className="cl" style={{ '--w': '1fr 1fr' } as CSSProperties}>
       {!headcount ? <DataUnavailable name="Headcount" message={String(record(overview.headcount).message ?? '')} /> : <section className="c">
