@@ -18,16 +18,22 @@ function httpsUrl(value, label, originOnly = false) {
 
 function createWindowsBuildConfiguration(env = process.env) {
   const mode = env.EEV_DESKTOP_BUILD_MODE || 'production';
-  if (!['production', 'review'].includes(mode)) throw new Error('EEV_DESKTOP_BUILD_MODE must be production or review.');
-  const configuredApiOrigin = env.EEV_API_BASE_URL || (mode === 'production' ? PRODUCTION_API_ORIGIN : undefined);
+  if (!['production', 'review', 'cloud-review'].includes(mode)) throw new Error('EEV_DESKTOP_BUILD_MODE must be production, review or cloud-review.');
+  const configuredApiOrigin = env.EEV_API_BASE_URL || (mode === 'review' ? undefined : PRODUCTION_API_ORIGIN);
   const apiOrigin = trustedApiOrigin(configuredApiOrigin, mode === 'review');
-  const productName = mode === 'review' ? 'EEV Workforce Local Review' : 'EEV Workforce';
-  const artifactName = mode === 'review'
-    ? 'EEV-Workforce-Setup-LOCAL-REVIEW-UNSIGNED.${ext}'
-    : 'EEV-Workforce-Setup.${ext}';
+  if (mode === 'cloud-review' && apiOrigin !== PRODUCTION_API_ORIGIN) {
+    throw new Error(`Cloud review builds are pinned to ${PRODUCTION_API_ORIGIN}.`);
+  }
+  const productName = mode === 'review' ? 'EEV Workforce Local Review'
+    : mode === 'cloud-review' ? 'EEV Workforce Cloud Review' : 'EEV Workforce';
+  const appId = mode === 'review' ? 'com.eev.workforce.companion.review'
+    : mode === 'cloud-review' ? 'com.eev.workforce.companion.cloudreview' : 'com.eev.workforce.companion';
+  const artifactName = mode === 'review' ? 'EEV-Workforce-Setup-LOCAL-REVIEW-UNSIGNED.${ext}'
+    : mode === 'cloud-review' ? 'EEV-Workforce-Setup-CLOUD-REVIEW-UNSIGNED.${ext}'
+      : 'EEV-Workforce-Setup.${ext}';
   const base = {
     ...packageJson.build,
-    appId: mode === 'review' ? 'com.eev.workforce.companion.review' : 'com.eev.workforce.companion',
+    appId,
     productName,
     artifactName,
     extraMetadata: { eevApiBaseUrl: apiOrigin, eevBuildMode: mode },
@@ -43,7 +49,7 @@ function createWindowsBuildConfiguration(env = process.env) {
     },
   };
 
-  if (mode === 'review') return base;
+  if (mode !== 'production') return base;
 
   const updateUrl = httpsUrl(env.EEV_DESKTOP_UPDATE_URL || DEFAULT_DESKTOP_UPDATE_URL, 'EEV_DESKTOP_UPDATE_URL');
   const publisherName = typeof env.EEV_DESKTOP_PUBLISHER_NAME === 'string' ? env.EEV_DESKTOP_PUBLISHER_NAME.trim() : '';

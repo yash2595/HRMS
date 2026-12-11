@@ -121,9 +121,10 @@ function render(status) {
       : update.status === 'downloaded' ? `Signed update ${update.version ?? ''} is ready. Sign out before installing.`
         : update.status === 'current' ? 'This desktop has the latest available version.'
           : update.status === 'checking' ? 'Checking for a signed update…'
-            : update.status === 'review' ? 'Local review build. Signed updates are disabled; install a production-signed release to receive updates.'
+            : update.status === 'cloud-review' ? 'Unsigned cloud review build connected to live HRMS. For employee use, install the production-signed release.'
+              : update.status === 'review' ? 'Local review build. Signed updates are disabled; install a production-signed release to receive updates.'
               : 'Signed update status is not available.';
-  document.querySelector('#check-updates').hidden = update.status === 'review';
+  document.querySelector('#check-updates').hidden = update.status === 'review' || update.status === 'cloud-review';
   downloadUpdate.hidden = update.status !== 'available';
   downloadUpdate.disabled = update.status !== 'available';
   installUpdate.hidden = update.status !== 'downloaded';

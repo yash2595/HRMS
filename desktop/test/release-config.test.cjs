@@ -32,7 +32,7 @@ test('production build defaults to the live Render API and signed GitHub release
   assert.equal(config.publish[0].url, 'https://github.com/yash2595/HRMS/releases/latest/download/');
 });
 
-test('local review build is visibly unsigned, loopback-only, per-user and has no update channel', () => {
+test('local review build is visibly unsigned, per-user and has no update channel', () => {
   const config = createWindowsBuildConfiguration({ EEV_DESKTOP_BUILD_MODE: 'review', EEV_API_BASE_URL: 'http://127.0.0.1:8001' });
   assert.equal(config.productName, 'EEV Workforce Local Review');
   assert.equal(config.appId, 'com.eev.workforce.companion.review');
@@ -43,6 +43,23 @@ test('local review build is visibly unsigned, loopback-only, per-user and has no
   assert.equal(config.nsis.allowElevation, false);
   assert.equal(config.win.verifyUpdateCodeSignature, undefined);
   assert.equal(config.publish, undefined);
+});
+
+test('cloud review build is unsigned, isolated and pinned to the live Render API', () => {
+  const config = createWindowsBuildConfiguration({ EEV_DESKTOP_BUILD_MODE: 'cloud-review' });
+  assert.equal(config.productName, 'EEV Workforce Cloud Review');
+  assert.equal(config.appId, 'com.eev.workforce.companion.cloudreview');
+  assert.equal(config.artifactName, 'EEV-Workforce-Setup-CLOUD-REVIEW-UNSIGNED.${ext}');
+  assert.deepEqual(config.extraMetadata, {
+    eevApiBaseUrl: 'https://eev-workforce-api.onrender.com',
+    eevBuildMode: 'cloud-review',
+  });
+  assert.equal(config.win.verifyUpdateCodeSignature, undefined);
+  assert.equal(config.publish, undefined);
+  assert.throws(() => createWindowsBuildConfiguration({
+    EEV_DESKTOP_BUILD_MODE: 'cloud-review',
+    EEV_API_BASE_URL: 'https://staging.example.com',
+  }), /pinned to https:\/\/eev-workforce-api\.onrender\.com/);
 });
 
 test('release configuration fails closed for untrusted origins, missing signing certificate or update host', () => {

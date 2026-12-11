@@ -80,6 +80,7 @@ let allowQuit = false;
 let pendingUpdateInstall = false;
 let updateState = { status: 'unavailable', version: null, percent: null };
 let reviewBuild = false;
+let reviewBuildStatus = 'review';
 let leaseExpiryTimer;
 let sessionGeneration = 0;
 const pendingDeepLinks = [];
@@ -859,7 +860,7 @@ function registerIpc() {
   });
   ipcMain.handle('desktop:update-check', async (event) => {
     if (!isTrustedRenderer(event)) throw new Error('Untrusted renderer.');
-    if (reviewBuild) throw new Error('Signed updates are disabled in the local review build.');
+    if (reviewBuild) throw new Error('Signed updates are disabled in this unsigned review build.');
     if (!app.isPackaged) throw new Error('Signed updates are available in the installed desktop application.');
     try {
       updateState = { status: 'checking', version: null, percent: null };
@@ -874,7 +875,7 @@ function registerIpc() {
   });
   ipcMain.handle('desktop:update-download', async (event) => {
     if (!isTrustedRenderer(event)) throw new Error('Untrusted renderer.');
-    if (reviewBuild) throw new Error('Signed updates are disabled in the local review build.');
+    if (reviewBuild) throw new Error('Signed updates are disabled in this unsigned review build.');
     if (!app.isPackaged || updateState.status !== 'available') throw new Error('No verified update is available to download.');
     try {
       updateState = { ...updateState, status: 'downloading', percent: 0 };
@@ -889,7 +890,7 @@ function registerIpc() {
   });
   ipcMain.handle('desktop:update-install', (event) => {
     if (!isTrustedRenderer(event)) throw new Error('Untrusted renderer.');
-    if (reviewBuild) throw new Error('Signed updates are disabled in the local review build.');
+    if (reviewBuild) throw new Error('Signed updates are disabled in this unsigned review build.');
     const blocked = updateInstallBlockReason({
       isPackaged: app.isPackaged,
       downloaded: updateState.status === 'downloaded',
@@ -1050,8 +1051,10 @@ function registerIpc() {
 if (protocolRegistration.primary) {
   app.whenReady().then(() => {
     if (app.isPackaged) {
-      reviewBuild = packagedMetadata?.eevBuildMode === 'review';
-      if (reviewBuild) updateState = { status: 'review', version: null, percent: null };
+      const buildMode = packagedMetadata?.eevBuildMode;
+      reviewBuild = buildMode === 'review' || buildMode === 'cloud-review';
+      reviewBuildStatus = buildMode === 'cloud-review' ? 'cloud-review' : 'review';
+      if (reviewBuild) updateState = { status: reviewBuildStatus, version: null, percent: null };
     }
     enableSignInStartup(app);
     const userData = app.getPath('userData');
@@ -1151,7 +1154,7 @@ if (protocolRegistration.primary) {
 function configureSignedUpdates() {
   if (!app.isPackaged) return;
   if (reviewBuild) {
-    updateState = { status: 'review', version: null, percent: null };
+    updateState = { status: reviewBuildStatus, version: null, percent: null };
     publish();
     return;
   }
