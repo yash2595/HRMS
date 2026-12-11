@@ -499,6 +499,7 @@ function DesktopHandoffNotice({ handoff, availableDevices, onRefresh, refreshing
   const launchUrl = handoffExpired ? null : safeDesktopLaunchUrl(handoff.launch_url);
   let message = 'Desktop status could not be confirmed. Portal sign-in remains available; attendance stays locked until the companion is ready.';
   if (handoff.status === 'checking') message = 'The paired desktop is linking to your signed-in portal automatically…';
+  else if (handoff.status === 'connected') message = 'The desktop is linked to this portal session. Waiting for its next heartbeat…';
   else if (handoff.status === 'launch_ready' && !handoffExpired) message = 'Your signed-in portal is linking to the paired desktop automatically. Keep EEV Workforce open; Clock in enables as soon as the server confirms the secure connection.';
   else if (readinessState === 'not_registered' || readinessState === 'not_paired') message = 'No active EEV desktop is paired to this account. Pair this desktop once to enable attendance.';
   else if (readinessState === 'stale') message = launchUrl

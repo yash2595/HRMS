@@ -425,12 +425,12 @@ class DesktopSessionHandoffService
         if ($devices->isEmpty()) {
             return ['status' => 'not_paired', 'devices' => []];
         }
+        $readiness = $this->desktopReadinessStatus($actor, $request);
+        if ($readiness['connected']
+            && ($deviceId === null || (int) ($readiness['device_id'] ?? 0) === $deviceId)) {
+            return ['status' => 'connected', 'device_id' => (int) $readiness['device_id'], 'devices' => []];
+        }
         if ($deviceId === null && $devices->count() > 1) {
-            $cache = Cache::store('database');
-            $cache->lock($this->employeeLockKey((int) $employee->getKey()), 30)->block(5, function () use ($employee): void {
-                $this->clearEmployeeHandoffs((int) $employee->getKey());
-            });
-
             return [
                 'status' => 'device_selection_required',
                 'devices' => $devices->map(static fn (DesktopDevice $device): array => [
@@ -444,11 +444,8 @@ class DesktopSessionHandoffService
         if ($device === null) {
             // A browser may remember a device that has since been revoked. Treat
             // that stale selection as a recovery state instead of returning 404
-            // and leaving the portal stuck in an endless reconnect loop.
-            $cache = Cache::store('database');
-            $cache->lock($this->employeeLockKey((int) $employee->getKey()), 30)->block(5, function () use ($employee): void {
-                $this->clearEmployeeHandoffs((int) $employee->getKey());
-            });
+            // and leaving the portal stuck in an endless reconnect loop. Looking
+            // up a stale selection must not revoke a different live binding.
 
             return [
                 'status' => 'device_selection_required',

@@ -3347,6 +3347,11 @@ class AttendanceFoundationTest extends TestCase
             ->withCookie(config('session.cookie'), $browserSessionId)
             ->withHeader('Origin', 'https://localhost')
             ->withHeader('Referer', 'https://localhost/');
+        $this->postJson('https://localhost/api/v1/desktop/session-handoffs', [
+            'device_id' => $deviceId,
+        ])->assertOk()->assertJsonPath('data.status', 'connected')
+            ->assertJsonPath('data.device_id', $deviceId);
+        $this->getJson('https://localhost/api/v1/desktop/status')->assertOk()->assertJsonPath('data.connected', true);
         $pulse = $this->postJson('https://localhost/api/v1/desktop/session-pulse', [])->assertOk();
         $this->assertSame($issued->json('data.session_ref'), $pulse->json('data.session_ref'));
 
