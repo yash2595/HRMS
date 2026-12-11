@@ -283,8 +283,106 @@ function normalizeDisplayRows(path: string, value: unknown): Array<{ id: string;
   });
 }
 
+function formatShortTime(value: unknown): string {
+  if (typeof value !== 'string' || !value) return '—';
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return String(value);
+  return new Intl.DateTimeFormat('en-IN', { timeStyle: 'short', timeZone: 'Asia/Kolkata' }).format(parsed);
+}
+
+function formatMinutesLabel(value: unknown): string {
+  const mins = Number(value);
+  if (!Number.isFinite(mins)) return '0 min';
+  if (mins < 60) return `${mins} min`;
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return m > 0 ? `${h}h ${m}m` : `${h}h`;
+}
+
+function AttendanceSummaryCard({ title, value }: { title: string; value: unknown }) {
+  const raw = (value && typeof value === 'object' ? (Array.isArray(value) ? value[0] : (value as Record<string, unknown>).data ?? value) : null) as Record<string, unknown> | null;
+  if (!raw || typeof raw !== 'object') {
+    return <section className="glass-card employee-data-card"><h2>{title}</h2><p className="status">No summary available.</p></section>;
+  }
+  const dayStatus = String(raw.day_status ?? raw.status ?? '—');
+  const statusSlug = dayStatus.toLowerCase().replace(/[^a-z]+/g, '-');
+  const recon = String(raw.reconciliation_status ?? '—');
+  const reconSlug = recon.toLowerCase().replace(/[^a-z]+/g, '-');
+  return <section className="glass-card employee-data-card">
+    <div className="att-card-header">
+      <h2>{title}</h2>
+      <span className={`role-field role-status-badge status-${statusSlug}`}>{formatEnumText(dayStatus)}</span>
+    </div>
+    <div className="att-summary-grid">
+      <div className="att-stat-box"><span className="att-stat-label">Work date</span><strong className="att-stat-value">{raw.work_date ? formatDateOnly(String(raw.work_date)) : '—'}</strong></div>
+      <div className="att-stat-box"><span className="att-stat-label">Working time</span><strong className="att-stat-value">{formatMinutesLabel(raw.actual_working_minutes)}</strong></div>
+      <div className="att-stat-box"><span className="att-stat-label">Sessions</span><strong className="att-stat-value">{Number(raw.session_count ?? 0)} total{Number(raw.open_session_count ?? 0) > 0 ? ` · ${Number(raw.open_session_count)} open` : ''}</strong></div>
+      <div className="att-stat-box"><span className="att-stat-label">Recorded break</span><strong className="att-stat-value">{formatMinutesLabel(raw.recorded_break_minutes)}</strong></div>
+      <div className="att-stat-box"><span className="att-stat-label">Reconciliation</span><strong className={`att-stat-value att-recon-${reconSlug}`}>{formatEnumText(recon)}</strong></div>
+    </div>
+    <div className="att-summary-flags">
+      <span className="att-flag-chip">Weekly off: <b>{raw.is_weekly_off ? 'Yes' : 'No'}</b></span>
+      <span className="att-flag-chip">Missing boundary: <b>{Number(raw.missing_boundary_count ?? 0)}</b></span>
+      <span className="att-flag-chip">Conflicting intervals: <b>{raw.has_conflicting_intervals ? 'Yes' : 'No'}</b></span>
+    </div>
+  </section>;
+}
+
+function AttendanceHistoryCard({ title, value, filter }: { title: string; value: unknown; filter: string }) {
+  const days = records(value).filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'));
+  const q = filter.trim().toLowerCase();
+  const visibleDays = q
+    ? days.filter((day) => {
+      const dateStr = day.work_date ? formatDateOnly(String(day.work_date)).toLowerCase() : '';
+      const statusStr = String(day.day_status ?? day.status ?? '').toLowerCase();
+      const daySessions = Array.isArray(day.sessions) ? day.sessions as Array<Record<string, unknown>> : [];
+      const sessionMatch = daySessions.some((s) => `${s.work_mode ?? ''} ${s.check_in_source ?? ''} ${s.check_out_source ?? ''}`.toLowerCase().includes(q));
+      return dateStr.includes(q) || statusStr.includes(q) || sessionMatch;
+    })
+    : days;
+
+  return <section className="glass-card employee-data-card">
+    <h2>{title}</h2>
+    {visibleDays.length === 0
+      ? <p className="status">{days.length === 0 ? 'No records returned for this date range.' : 'No matching records for the current filter.'}</p>
+      : <div className="att-history-list">{visibleDays.map((day, idx) => {
+        const statusStr = String(day.day_status ?? day.status ?? 'open');
+        const statusSlug = statusStr.toLowerCase().replace(/[^a-z]+/g, '-');
+        const daySessions = Array.isArray(day.sessions) ? day.sessions as Array<Record<string, unknown>> : [];
+        return <article className="att-history-day" key={String(day.id ?? idx)}>
+          <header className="att-history-day-head">
+            <div className="att-history-date-group">
+              <strong>{day.work_date ? formatDateOnly(String(day.work_date)) : '—'}</strong>
+              <span className={`role-field role-status-badge status-${statusSlug}`}>{formatEnumText(statusStr)}</span>
+            </div>
+            <span className="att-session-count">{daySessions.length} {daySessions.length === 1 ? 'session' : 'sessions'}</span>
+          </header>
+          {daySessions.length === 0
+            ? <p className="att-no-sessions">No sessions recorded.</p>
+            : <div className="att-session-list">{daySessions.map((session, sIdx) => (
+              <div className="att-session-row" key={String(session.id ?? sIdx)}>
+                <div className="att-session-times">
+                  <span className="att-time-pill"><b>In:</b> {formatShortTime(session.check_in_at_utc)}</span>
+                  <span className="att-time-arrow">→</span>
+                  <span className={`att-time-pill${session.check_out_at_utc ? '' : ' active'}`}><b>Out:</b> {session.check_out_at_utc ? formatShortTime(session.check_out_at_utc) : 'Active'}</span>
+                </div>
+                <div className="att-session-meta">
+                  {session.work_mode ? <span className="att-meta-tag">{formatEnumText(String(session.work_mode))}</span> : null}
+                  {session.check_in_source ? <span className="att-meta-tag">In: {formatEnumText(String(session.check_in_source))}</span> : null}
+                  {session.check_out_source ? <span className="att-meta-tag">Out: {formatEnumText(String(session.check_out_source))}</span> : null}
+                </div>
+              </div>
+            ))}</div>}
+        </article>;
+      })}</div>}
+  </section>;
+}
+
 function DataCard({ path, value, filter }: { path: string; value: unknown; filter: string }) {
   const title = employeeCardTitle(path);
+  const cleanPath = path.split('?')[0];
+  if (cleanPath.endsWith('/attendance/me/summary')) return <AttendanceSummaryCard title={title} value={value} />;
+  if (cleanPath.endsWith('/attendance/me/days')) return <AttendanceHistoryCard title={title} value={value} filter={filter} />;
   const allRows = normalizeDisplayRows(path, value);
   const queryText = filter.trim().toLowerCase();
   const visibleRows = queryText
@@ -789,16 +887,45 @@ function AttendanceControls({ assignedOfficeId, assignedOfficeName, onChanged }:
     } catch (error) { setNotice(error instanceof ApiError ? error.message : 'Work mode change failed.'); }
     finally { setBusy(false); }
   }
-  return <section className="glass-card employee-action-form"><h2>Attendance controls</h2><p>Location is captured only when an attendance action is submitted. Server geofence and WFH checks remain authoritative.</p>
+  return <section className="glass-card employee-action-form">
+    <div className="att-card-header">
+      <h2>Attendance controls</h2>
+      {mode === 'office' && <span className="att-flag-chip">Office: <b>{assignedOfficeName ?? (assignedOfficeId ? `Office ${assignedOfficeId}` : 'Unassigned')}</b></span>}
+    </div>
+    <p className="status" style={{ margin: 0 }}>Location is captured only when an attendance action is submitted. Server geofence and WFH checks remain authoritative.</p>
     {history.isError && <p role="alert">Active attendance could not be verified; session actions are disabled. <button type="button" onClick={() => void history.refetch()}>Retry</button></p>}
-    <label>Work mode<select value={mode} onChange={(e) => setMode(e.target.value)}><option value="office">Office</option><option value="remote">Remote</option><option value="field">Field</option></select></label>
-    {mode === 'office' && <p className="status">Assigned office: {assignedOfficeName ?? (assignedOfficeId ? `Office ${assignedOfficeId}` : 'No active office is assigned')}</p>}
-    <button type="button" disabled={busy || history.isPending || history.isError || activeSessions.length > 0 || (mode === 'office' && assignedOfficeId === null)} onClick={() => void act('start')}>Start work session</button>
-    <label>Active session<select value={sessionId} onChange={(e) => { setSessionId(e.target.value); setBreakId(''); }} disabled={history.isPending || history.isError}><option value="">Choose an active session</option>{activeSessions.map((session) => <option key={session.id} value={session.id}>{formatDateOnly(session.work_date)} · {session.check_in_at_utc ? new Date(session.check_in_at_utc).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' }) : `Session ${session.id}`}</option>)}</select></label>
-    {activeSessions.length === 0 && !history.isPending && !history.isError && <p className="status">No active attendance session.</p>}
-    <div className="employee-actions"><button type="button" disabled={busy || !selectedSession} onClick={() => void act('end')}>End session</button><button type="button" disabled={busy || !selectedSession || activeBreaks.length > 0} onClick={() => void act('break')}>Start break</button></div>
-    <label>Active break<select value={breakId} onChange={(e) => setBreakId(e.target.value)} disabled={!selectedSession}><option value="">Choose an active break</option>{activeBreaks.map((item) => <option key={item.id} value={item.id}>Break {item.id}</option>)}</select></label>
-    <button type="button" disabled={busy || !selectedSession || !breakId} onClick={() => void act('end-break')}>End break</button><h3>System / Non-System Work</h3><label>Mode<select value={workMode} onChange={(e) => setWorkMode(e.target.value)}><option value="SYSTEM_WORK">System Work</option><option value="NON_SYSTEM_WORK">Non-System Work</option></select></label>{workMode === 'NON_SYSTEM_WORK' && <><label>Category<input value={category} onChange={(e) => setCategory(e.target.value)} /></label><label>Description<textarea value={description} onChange={(e) => setDescription(e.target.value)} /></label></>}<button type="button" disabled={busy || !selectedSession || (workMode === 'NON_SYSTEM_WORK' && (!category || description.trim().length < 3))} onClick={() => void switchMode()}>Change work mode</button>{notice && <p role="status">{notice}</p>}</section>;
+    {activeSessions.length === 0 ? (
+      <div className="att-controls-row">
+        <label>Work mode<select value={mode} onChange={(e) => setMode(e.target.value)}><option value="office">Office</option><option value="remote">Remote</option><option value="field">Field</option></select></label>
+        <button type="button" className="primary-button" disabled={busy || history.isPending || history.isError || (mode === 'office' && assignedOfficeId === null)} onClick={() => void act('start')}>Start work session</button>
+      </div>
+    ) : (
+      <div className="att-controls-stack">
+        <div className="att-controls-row">
+          <label>Active session<select value={sessionId} onChange={(e) => { setSessionId(e.target.value); setBreakId(''); }} disabled={history.isPending || history.isError}><option value="">Choose an active session</option>{activeSessions.map((session) => <option key={session.id} value={session.id}>{formatDateOnly(session.work_date)} · {session.check_in_at_utc ? new Date(session.check_in_at_utc).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' }) : `Session ${session.id}`}</option>)}</select></label>
+          <div className="employee-actions">
+            <button type="button" disabled={busy || !selectedSession} onClick={() => void act('end')}>End session</button>
+            <button type="button" disabled={busy || !selectedSession || activeBreaks.length > 0} onClick={() => void act('break')}>Start break</button>
+          </div>
+        </div>
+        {activeBreaks.length > 0 && (
+          <div className="att-controls-row">
+            <label>Active break<select value={breakId} onChange={(e) => setBreakId(e.target.value)} disabled={!selectedSession}><option value="">Choose an active break</option>{activeBreaks.map((item) => <option key={item.id} value={item.id}>Break {item.id}</option>)}</select></label>
+            <button type="button" disabled={busy || !selectedSession || !breakId} onClick={() => void act('end-break')}>End break</button>
+          </div>
+        )}
+        <div className="att-controls-subcard">
+          <h3>Work Activity Mode</h3>
+          <div className="att-controls-row">
+            <label>Mode<select value={workMode} onChange={(e) => setWorkMode(e.target.value)}><option value="SYSTEM_WORK">System Work</option><option value="NON_SYSTEM_WORK">Non-System Work</option></select></label>
+            <button type="button" disabled={busy || !selectedSession || (workMode === 'NON_SYSTEM_WORK' && (!category || description.trim().length < 3))} onClick={() => void switchMode()}>Change work mode</button>
+          </div>
+          {workMode === 'NON_SYSTEM_WORK' && <div className="att-controls-non-system"><label>Category<input value={category} onChange={(e) => setCategory(e.target.value)} /></label><label>Description<textarea value={description} onChange={(e) => setDescription(e.target.value)} /></label></div>}
+        </div>
+      </div>
+    )}
+    {notice && <p role="status">{notice}</p>}
+  </section>;
 }
 
 function ProfileEditor({ employeeId, onSaved }: { employeeId: number; onSaved: () => void }) {

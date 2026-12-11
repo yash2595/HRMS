@@ -333,7 +333,7 @@ function buildWindow() {
     show: false,
     backgroundColor: '#f4f6f8',
     webPreferences: {
-      preload: path.join(__dirname, 'preload.cjs'),
+      preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,

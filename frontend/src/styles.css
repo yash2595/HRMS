@@ -2781,7 +2781,8 @@ textarea:focus-visible {
 .role-approval-row input,
 .role-lifecycle-row input,
 .role-form input,
-.role-form select {
+.role-form select,
+.role-form textarea {
   min-height: 40px;
   padding: 9px 11px;
   border: 1px solid var(--ln);
@@ -2789,6 +2790,29 @@ textarea:focus-visible {
   color: var(--ink);
   background: var(--cd);
   font: inherit;
+}
+
+.role-form textarea {
+  min-height: 84px;
+  resize: vertical;
+}
+
+.role-form select[multiple] {
+  min-height: 124px;
+  padding: 6px;
+}
+
+.role-form select[multiple] option {
+  background: transparent;
+  color: var(--ink);
+  padding: 6px 8px;
+  border-radius: 6px;
+}
+
+.role-form select[multiple] option:checked {
+  background: var(--a);
+  color: #04161d;
+  font-weight: 600;
 }
 
 .notification-rule-toggle {
@@ -2845,6 +2869,40 @@ textarea:focus-visible {
   display: grid;
   gap: 12px;
   max-width: 680px;
+}
+
+.role-form.role-form-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  max-width: 920px;
+}
+
+.role-form.role-form-grid > .role-form-full,
+.role-form.role-form-grid > .role-checkbox,
+.role-form.role-form-grid > button {
+  grid-column: 1 / -1;
+}
+
+.role-form .role-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  cursor: pointer;
+}
+
+.role-form .role-checkbox input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  min-height: 16px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--a);
+}
+
+@media (max-width: 720px) {
+  .role-form.role-form-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .role-form+.role-lifecycle-row,
@@ -5938,4 +5996,199 @@ details.role-lifecycle-row[open] > summary {
   .admin-attendance-filters .admin-attendance-search {
     grid-column: 1 / -1;
   }
+}
+
+/* Attendance Summary & History Cards */
+.att-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.att-card-header h2 {
+  margin: 0;
+}
+
+.att-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.att-stat-box {
+  display: grid;
+  gap: 4px;
+  padding: 12px 14px;
+  border: 1px solid var(--ln);
+  border-radius: 12px;
+  background: var(--cd);
+}
+
+.att-stat-label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--mu);
+}
+
+.att-stat-value {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.att-recon-review-required {
+  color: #f5b971;
+}
+
+.att-summary-flags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.att-flag-chip {
+  font-size: 12px;
+  color: var(--mu);
+  padding: 4px 10px;
+  border: 1px solid var(--ln);
+  border-radius: 999px;
+  background: var(--cd);
+}
+
+.att-flag-chip b {
+  color: var(--ink);
+}
+
+.att-history-list {
+  display: grid;
+  gap: 12px;
+}
+
+.att-history-day {
+  border: 1px solid var(--ln);
+  border-radius: 12px;
+  background: var(--cd);
+  padding: 12px 14px;
+  display: grid;
+  gap: 10px;
+}
+
+.att-history-day-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.att-history-date-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.att-session-count {
+  font-size: 12px;
+  color: var(--mu);
+}
+
+.att-no-sessions {
+  margin: 0;
+  font-size: 13px;
+  color: var(--mu);
+}
+
+.att-session-list {
+  display: grid;
+  gap: 8px;
+}
+
+.att-session-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 9px 12px;
+  border: 1px solid var(--ln);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.att-session-times {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.att-time-pill {
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.att-time-pill.active {
+  color: var(--a);
+  font-weight: 600;
+}
+
+.att-time-arrow {
+  color: var(--mu);
+  font-size: 12px;
+}
+
+.att-session-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.att-meta-tag {
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--ln);
+  color: var(--mu);
+}
+
+/* Attendance Controls Layout */
+.att-controls-stack {
+  display: grid;
+  gap: 12px;
+}
+
+.att-controls-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+}
+
+.att-controls-row > label {
+  flex: 1 1 240px;
+}
+
+.att-controls-subcard {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--ln);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.att-controls-subcard h3 {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.att-controls-non-system {
+  display: grid;
+  gap: 10px;
 }

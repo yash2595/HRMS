@@ -2373,16 +2373,16 @@ function MeetingManagement({ role }: { role: Role }) {
       <p>Schedule meetings and invite participants. Times are shown in Asia/Kolkata.</p>
       {employees.isError && <p role="alert" className="status error">Active employees could not be loaded. Scheduling is disabled until authorized participant choices are available.</p>}
       {teams.isError && <p className="status">The team list is unavailable. You can still try a meeting without a team audience; the server will check participant scope.</p>}
-      <form className="role-form" onSubmit={(event) => { event.preventDefault(); setNotice(''); setConflictWarnings([]); create.mutate(); }}>
+      <form className="role-form role-form-grid" onSubmit={(event) => { event.preventDefault(); setNotice(''); setConflictWarnings([]); create.mutate(); }}>
         <label>Subject<input required maxLength={190} value={subject} onChange={(event) => setSubject(event.target.value)} /></label>
         <label>Meeting type<select required value={meetingType} onChange={(event) => setMeetingType(event.target.value)}><option value="">Choose a meeting type</option>{['one_to_one','team','project','appraisal','other'].map((type) => <option key={type} value={type}>{type.replaceAll('_', ' ')}</option>)}</select></label>
         <label>Start time<input required type="datetime-local" value={startsAt} onChange={(event) => setStartsAt(event.target.value)} /></label>
         <label>End time<input required type="datetime-local" min={startsAt || undefined} value={endsAt} onChange={(event) => setEndsAt(event.target.value)} /></label>
         <label>Team (optional)<select value={teamId} onChange={(event) => setTeamId(event.target.value)} disabled={teams.isPending || teams.isError}><option value="">No team audience</option>{activeTeams.map((team) => <option key={String(team.id)} value={String(team.id)}>{String(team.name ?? team.team_name ?? `Team ${team.id}`)}</option>)}</select></label>
-        <label>Participants<select required multiple value={participantIds} onChange={(event) => setParticipantIds(Array.from(event.target.selectedOptions, (option) => option.value))} disabled={employees.isPending || employees.isError}>{activeEmployees.map((employee) => <option key={String(employee.id)} value={String(employee.id)}>{String(employee.name ?? employee.employee_name ?? employee.employee_number ?? `Employee ${employee.id}`)}</option>)}</select></label>
-        <label>Agenda<textarea maxLength={10000} value={agenda} onChange={(event) => setAgenda(event.target.value)} /></label>
-        <label>Description<textarea maxLength={10000} value={description} onChange={(event) => setDescription(event.target.value)} /></label>
         <label>Meeting link or location<input maxLength={255} placeholder="Optional HTTPS link or room" value={location} onChange={(event) => setLocation(event.target.value)} /></label>
+        <label className="role-form-full">Participants<select required multiple value={participantIds} onChange={(event) => setParticipantIds(Array.from(event.target.selectedOptions, (option) => option.value))} disabled={employees.isPending || employees.isError}>{activeEmployees.map((employee) => <option key={String(employee.id)} value={String(employee.id)}>{String(employee.name ?? employee.employee_name ?? employee.employee_number ?? `Employee ${employee.id}`)}</option>)}</select></label>
+        <label className="role-form-full">Agenda<textarea maxLength={10000} value={agenda} onChange={(event) => setAgenda(event.target.value)} /></label>
+        <label className="role-form-full">Description<textarea maxLength={10000} value={description} onChange={(event) => setDescription(event.target.value)} /></label>
         <label className="role-checkbox"><input type="checkbox" checked={privateMeeting} onChange={(event) => setPrivateMeeting(event.target.checked)} /> Private event</label>
         <button className="primary-button" disabled={create.isPending || employees.isPending || employees.isError || participantIds.length === 0 || !validRange}>{create.isPending ? 'Saving meeting…' : 'Schedule meeting'}</button>
       </form>
