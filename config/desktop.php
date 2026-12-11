@@ -2,8 +2,10 @@
 
 return [
     'api_base_url' => env('EEV_API_BASE_URL'),
-    'allow_loopback_http' => env('EEV_DESKTOP_ALLOW_LOOPBACK_HTTP', false) === true
-        || env('EEV_DESKTOP_ALLOW_LOOPBACK_HTTP', false) === 'true',
+    // The middleware still limits this opt-in to local app env + loopback host/peer.
+    // Preserve the older env name while honoring the documented EEV-specific flag.
+    'allow_loopback_http' => filter_var(env('EEV_DESKTOP_ALLOW_LOOPBACK_HTTP', false), FILTER_VALIDATE_BOOL)
+        || filter_var(env('DESKTOP_ALLOW_LOOPBACK_HTTP', false), FILTER_VALIDATE_BOOL),
     'enrollment_ttl_minutes' => 5,
     'credential_ttl_days' => 30,
     'offline_authorization_minutes' => 5,
@@ -28,7 +30,6 @@ return [
     'clock_in_exemption_max_days' => (int) env('DESKTOP_CLOCK_IN_EXEMPTION_MAX_DAYS', 30),
     'invalid_checkins_feature_deployed_at' => env('SYSTEM_WORK_ENFORCEMENT_DEPLOYED_AT'),
     'presence_online_seconds' => 45,
-    'allow_loopback_http' => filter_var(env('DESKTOP_ALLOW_LOOPBACK_HTTP', false), FILTER_VALIDATE_BOOL),
     'session_handoff_ttl_seconds' => 90,
     'session_pulse_interval_seconds' => 60,
     'maximum_browser_session_hours' => (int) env('DESKTOP_MAXIMUM_BROWSER_SESSION_HOURS', 12),
