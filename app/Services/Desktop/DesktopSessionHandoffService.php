@@ -887,6 +887,18 @@ class DesktopSessionHandoffService
         Cache::store('database')->forget($this->activeSessionKey($deviceId));
     }
 
+    public function clearConfirmedDeviceBindingForDevice(int $deviceId): void
+    {
+        $cache = Cache::store('database');
+        $cache->lock($this->deviceLockKey($deviceId), 5)->block(3, function () use ($cache, $deviceId): void {
+            $key = $this->activeSessionKey($deviceId);
+            $binding = $cache->get($key);
+            if (is_array($binding) && ($binding['confirmed'] ?? false) === true) {
+                $cache->forget($key);
+            }
+        });
+    }
+
     private function isLiveBrowserSession(int $userId, string $fingerprint, CarbonImmutable $now): bool
     {
         if (! preg_match('/\A[a-f0-9]{64}\z/', $fingerprint)) {

@@ -301,7 +301,10 @@ class DesktopDeviceService
             )) {
                 // A freshly running desktop without a browser session must not
                 // leave an old cached handoff looking connected in the portal.
-                $this->sessionHandoffs->clearDeviceBindingForDevice((int) $locked->getKey());
+                // A pending one-time handoff is an unconfirmed binding. The
+                // companion heartbeats before consuming it, so only remove a
+                // previously confirmed session that has become invalid.
+                $this->sessionHandoffs->clearConfirmedDeviceBindingForDevice((int) $locked->getKey());
                 $this->clearLease($locked);
                 $locked->forceFill([
                     'last_heartbeat_at_utc' => $now->format('Y-m-d H:i:s.u'),
