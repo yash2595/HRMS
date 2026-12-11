@@ -238,7 +238,6 @@ export function AdminOrganizationDashboard({ name }: { name: string }) {
   const financeTotalsAvailable = finance?.aggregation_status === 'available' && Object.keys(totalFinance).length > 0;
   const paginationTotalPages = Math.max(1, Math.ceil(totalCount / Math.max(1, perPage)));
   const financeTableRows = records(record(finance?.table).data) as FinanceRow[];
-  const needsInput = record(response.needs_management_input);
   const statusOptions = records(filterOptions?.project_statuses);
   const sortOptions = records(filterOptions?.project_sort_fields);
   const pageLimit = count(response.max_per_page) || 100;
@@ -406,10 +405,6 @@ export function AdminOrganizationDashboard({ name }: { name: string }) {
       </section>
     </>}
 
-    <section className="c">
-      <h3>Definitions waiting for management</h3>
-      <ul className="admin-dashboard-needs-input">{Object.entries(needsInput).map(([key, value]) => <li key={key}><strong>{formatEnumText(key)}:</strong> {String(value)}</li>)}</ul>
-    </section>
     {dashboard.isFetching ? <p className="admin-dashboard-muted" role="status">Refreshing live data…</p> : null}
   </div>;
 }
