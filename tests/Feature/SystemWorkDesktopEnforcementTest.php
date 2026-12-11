@@ -24,6 +24,39 @@ class SystemWorkDesktopEnforcementTest extends TestCase
         config()->set('desktop.pairing_enforced_after_utc', '2020-01-01T00:00:00Z');
     }
 
+    public function test_review_required_day_keeps_an_active_system_work_session_eligible(): void
+    {
+        $user = User::factory()->create(['email' => 'review-worker@example.com']);
+        $employeeId = DB::table('employees')->insertGetId([
+            'user_id' => $user->id, 'employee_number' => 'EMP-REVIEW',
+            'full_name' => 'Review Worker', 'official_email' => 'review-worker@example.com',
+            'status' => 'active',
+        ]);
+        $now = CarbonImmutable::now('UTC');
+        $dayId = DB::table('attendance_days')->insertGetId([
+            'employee_id' => $employeeId, 'work_date' => $now->setTimezone('Asia/Kolkata')->toDateString(),
+            'work_timezone' => 'Asia/Kolkata', 'status' => 'review_required',
+        ]);
+        $sessionId = DB::table('attendance_sessions')->insertGetId([
+            'attendance_day_id' => $dayId, 'employee_id' => $employeeId,
+            'check_in_at_utc' => $now->subMinute()->format('Y-m-d H:i:s.u'),
+            'work_mode' => 'office', 'status' => 'active',
+        ]);
+        DB::table('attendance_work_mode_intervals')->insert([
+            'employee_id' => $employeeId, 'attendance_day_id' => $dayId,
+            'attendance_session_id' => $sessionId, 'mode' => 'SYSTEM_WORK',
+            'started_at_utc' => $now->subMinute()->format('Y-m-d H:i:s.u'),
+        ]);
+
+        $method = new \ReflectionMethod(\App\Services\Desktop\DesktopDeviceService::class, 'currentWorkContext');
+        $employee = \App\Models\Employee::findOrFail($employeeId);
+        $service = app(\App\Services\Desktop\DesktopDeviceService::class);
+        $this->assertSame('system_work', $method->invoke($service, $employee, $now)['work_state']);
+
+        DB::table('attendance_days')->where('id', $dayId)->update(['status' => 'finalized']);
+        $this->assertSame('unknown', $method->invoke($service, $employee, $now)['work_state']);
+    }
+
     public function test_unpaired_legacy_and_pre_cutoff_sessions_are_unchanged_by_heartbeat_loss_job(): void
     {
         $user = User::factory()->create([

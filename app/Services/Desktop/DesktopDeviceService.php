@@ -483,7 +483,7 @@ class DesktopDeviceService
         $identity = $sessions->first();
         $day = AttendanceDay::query()->whereKey($identity->attendance_day_id)->lockForUpdate()->first();
         $session = AttendanceSession::query()->whereKey($identity->getKey())->lockForUpdate()->first();
-        if ($day === null || $session === null || $day->status !== 'open' || $session->status !== 'active'
+        if ($day === null || $session === null || ! in_array($day->status, ['open', 'review_required'], true) || $session->status !== 'active'
             || $session->check_in_at_utc === null || $session->check_out_at_utc !== null) {
             return ['session' => null, 'day' => null, 'mode' => null, 'work_state' => 'unknown'];
         }
