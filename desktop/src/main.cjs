@@ -552,6 +552,7 @@ async function pairFromDeepLink(intent) {
     lastMessage = 'Desktop paired securely. Sign in to the EEV portal with the same employee account; the session connects automatically.';
     scheduleHeartbeat(0);
   } else if (result.status === 'already_paired') lastMessage = 'This desktop is already paired. Revoke it before pairing another account.';
+  else if (result.status === 'verification_unavailable') lastMessage = 'The server could not verify this desktop credential. Check the network and try pairing again; the saved credential was preserved.';
   else if (result.status === 'encryption_unavailable') lastMessage = 'Operating-system credential encryption is unavailable. Pairing was not completed.';
   else lastMessage = 'Secure pairing failed or expired. Return to the HRMS and start a fresh pairing.';
   publish();
@@ -938,6 +939,9 @@ function registerIpc() {
     if (intent.type === 'pair' && result?.status === 'already_paired') {
       throw new Error('This EEV app is already paired to an account. Revoke the existing device in EEV before pairing a different employee.');
     }
+    if (intent.type === 'pair' && result?.status === 'verification_unavailable') {
+      throw new Error('The HRMS could not verify this desktop right now. Check your connection and retry; saved credentials were kept.');
+    }
     if (intent.type === 'pair' && result?.status !== 'paired') {
       throw new Error('Pairing was not completed. Check the link expiry and your connection, then create a new link in the portal.');
     }
@@ -1040,11 +1044,13 @@ if (protocolRegistration.primary) {
     try { if (credentials?.accessToken) api(); } catch { lastMessage = 'Configure the trusted HRMS HTTPS origin before connecting.'; }
     pairingLifecycle = new DesktopPairingLifecycle({
       api: {
+        me: (token) => api().me(token),
         consumeEnrollment: (code, uuid) => api().consumeEnrollment(code, uuid),
         revoke: (token) => api().revoke(token),
       },
       getCredentials: () => credentials,
       setCredentials: (value) => { credentials = value; },
+      clearCredentials: clearLocalAuthorization,
       credentialStore,
       saveCredentials,
       persistDeviceUuid: (value) => {

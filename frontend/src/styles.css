@@ -670,13 +670,13 @@ textarea:focus-visible {
 }
 
 .inline-error {
-  color: #a72535;
-}
-
-.inline-error {
-  padding: 10px 20px;
-  border-radius: 15px;
-  background: #fff;
+  padding: 10px 14px;
+  border: 1px solid #f87171;
+  border-radius: 12px;
+  background: #7f1d1d;
+  color: #fff1f2;
+  font-weight: 600;
+  line-height: 1.45;
 }
 
 .resource-page,

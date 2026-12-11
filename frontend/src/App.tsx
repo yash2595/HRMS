@@ -552,10 +552,15 @@ function DesktopHandoffNotice({ handoff, onRefresh, refreshing, canPair, desktop
             return;
           }
         }
-        setPairingError(failure instanceof ApiError && failure.status === 426
-          ? 'Desktop companion pairing requires an HTTPS connection.'
-          : failure instanceof ApiError ? failure.message
-            : 'A secure pairing request could not be created. Check your connection and try again.');
+          if (failure instanceof ApiError && failure.status === 426) {
+            const isLoopback = ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname);
+            setPairingError(isLoopback
+              ? 'Local pairing is blocked by the API TLS setting. Set APP_ENV=local and EEV_DESKTOP_ALLOW_LOOPBACK_HTTP=true in the API .env, then run php artisan config:clear and restart Laravel.'
+              : 'Desktop pairing requires a secure HTTPS portal connection. Open the portal using its https:// address.');
+          } else {
+            setPairingError(failure instanceof ApiError ? failure.message
+              : 'A secure pairing request could not be created. Check your connection and try again.');
+          }
       } finally { setCreatingEnrollment(false); }
     }}>{creatingEnrollment ? 'Preparing pairing…' : pairingRetryAt > handoffClock ? `Try again in ${Math.ceil((pairingRetryAt - handoffClock) / 1000)}s` : 'Pair this desktop'}</button>}
     {enrollment && <div className="desktop-actions"><button type="button" onClick={() => void copyLink(enrollment.launchUrl, 'Pairing link')}>Copy pairing link again</button><small>The one-time pairing link expires shortly. No code is saved in browser storage.</small></div>}
