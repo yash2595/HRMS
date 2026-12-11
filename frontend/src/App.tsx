@@ -20,7 +20,7 @@ const InitialOrganizationSetup = lazy(() => import('./RoleWorkspacePages').then(
 import { onboardingDashboardAllowed } from './onboarding';
 import { backgrounds, defaultTheme, glass, isFlatDarkTheme, loadTheme, saveTheme, type ThemeChoice } from './theme';
 import { canSwitchWorkspace, roleFromWorkspace, type Role } from './workspace';
-import { clearRememberedDesktopDeviceId, LAST_DESKTOP_DEVICE_ID_KEY } from './desktopHandoffRecovery';
+import { clearRememberedDesktopDeviceId, LAST_DESKTOP_DEVICE_ID_KEY, preferredLiveDesktopDeviceId } from './desktopHandoffRecovery';
 
 type NavItem = { label: string; path: string; icon: PortalIconName; endpoint?: string; group?: string };
 
@@ -425,7 +425,7 @@ function WorkspaceSelection({ user, onSelect, busy }: { user: CurrentUser; onSel
   </AuthPanel>;
 }
 
-function DesktopHandoffNotice({ handoff, onRefresh, refreshing, canPair, desktopHeartbeatFresh, readinessState, handoffError, retryAt = 0 }: { handoff: DesktopHandoff | null; onRefresh: (deviceId?: number) => void; refreshing: boolean; canPair: boolean; desktopHeartbeatFresh: boolean; readinessState?: string; handoffError?: string; retryAt?: number }) {
+function DesktopHandoffNotice({ handoff, availableDevices, onRefresh, refreshing, canPair, desktopHeartbeatFresh, readinessState, handoffError, retryAt = 0 }: { handoff: DesktopHandoff | null; availableDevices: { id: number; name: string }[]; onRefresh: (deviceId?: number) => void; refreshing: boolean; canPair: boolean; desktopHeartbeatFresh: boolean; readinessState?: string; handoffError?: string; retryAt?: number }) {
   const [deviceId, setDeviceId] = useState('');
   const [enrollment, setEnrollment] = useState<{ clientDeviceUuid: string; expiresAt: number; launchUrl: string } | null>(null);
   const [pairingMessage, setPairingMessage] = useState('');
@@ -570,9 +570,9 @@ function DesktopHandoffNotice({ handoff, onRefresh, refreshing, canPair, desktop
     {handoffError && <p className="inline-error" role="alert">{handoffError}</p>}
     {(!desktopHeartbeatFresh || (handoff.status === 'not_paired' && !desktopPairedHere)) && desktopDownloadUrl && <a className="desktop-launch" href={desktopDownloadUrl} onClick={rememberDesktopInstallerRequested}>Download EEV Workforce desktop installer</a>}
     {handoff.status === 'not_paired' && !desktopDownloadUrl && <small>The desktop installer has not been published to this portal yet.</small>}
-    {handoff.status === 'device_selection_required' && <div className="desktop-actions">
+    {(availableDevices.length > 1 || handoff.status === 'device_selection_required') && <div className="desktop-actions">
       <select aria-label="Paired desktop device" value={deviceId} onChange={(event) => setDeviceId(event.target.value)}>
-        <option value="">Select device</option>{handoff.devices?.map((device) => <option value={device.id} key={device.id}>{device.name}</option>)}
+        <option value="">Select device</option>{(availableDevices.length > 0 ? availableDevices : handoff.devices ?? []).map((device) => <option value={device.id} key={device.id}>{device.name}</option>)}
       </select><button type="button" disabled={refreshing || !deviceId} onClick={() => onRefresh(Number(deviceId))}>Prepare handoff</button>
     </div>}
     {launchUrl && <div className="desktop-actions"><a className="desktop-launch" href={launchUrl}>Open desktop companion</a><button type="button" onClick={() => void copyLink(launchUrl, 'Session link')}>Copy session link</button></div>}
@@ -650,7 +650,7 @@ export function App() {
   });
   const desktopReadinessQuery = useQuery({
     queryKey: ['desktop-readiness-status'],
-    queryFn: () => api<{ data?: { connected?: boolean; state?: string; code?: string | null; message?: string; last_heartbeat_at_utc?: string | null; device_id?: number | null } }>('/api/v1/desktop/status'),
+    queryFn: () => api<{ data?: { connected?: boolean; state?: string; code?: string | null; message?: string; last_heartbeat_at_utc?: string | null; device_id?: number | null; max_age_seconds?: number } }>('/api/v1/desktop/status'),
     enabled: Boolean(user && !user.initial_setup_required && role === 'Employee' && onboardingAllowed),
     staleTime: 5_000,
     refetchInterval: (query) => query.state.data?.data?.connected === true ? 15_000 : 2_500,
@@ -675,9 +675,9 @@ export function App() {
   );
   const livePresenceDevice = desktopPresenceQuery.data?.data?.[0];
   const readinessData = desktopReadinessQuery.data?.data;
-  const preferredDesktopDeviceId = activeDesktopDevices.length === 1
-    ? activeDesktopDevices[0].id
-    : activeDesktopDevices.find((device) => device.id === getLastDesktopDeviceId())?.id;
+  const preferredDesktopDeviceId = preferredLiveDesktopDeviceId(
+    activeDesktopDevices, getLastDesktopDeviceId(), readinessData?.max_age_seconds ?? 90,
+  );
   const connectedToDifferentDevice = readinessData?.connected === true && preferredDesktopDeviceId !== undefined
     && readinessData.device_id !== preferredDesktopDeviceId;
   const desktopOnline = readinessData?.connected === true && !connectedToDifferentDevice;
@@ -847,7 +847,8 @@ export function App() {
   useEffect(() => {
     if (!user || user.initial_setup_required || !role || !onboardingAllowed) return;
     if (desktopHandoffRetryAt > Date.now()) return;
-    const handoffNeedsRequest = connectedToDifferentDevice || !desktopHandoff || desktopHandoff.status === 'not_paired'
+    const handoffNeedsRequest = connectedToDifferentDevice || !desktopHandoff
+      || desktopHandoff.status === 'device_selection_required' || desktopHandoff.status === 'not_paired'
       || (desktopHandoff.status === 'unavailable' && !desktopHandoffError);
     if (!handoffNeedsRequest || desktopHeartbeatFresh
       || !desktopDevicesQuery.isSuccess || activeDesktopDevices.length === 0) return;
@@ -1171,7 +1172,7 @@ export function App() {
       </header>
       {(switchError || logoutError) && <p className="inline-error" role="alert">{switchError || logoutError}</p>}
       <main className="content-panel">
-        <DesktopHandoffNotice handoff={desktopHandoff ?? restoredDesktopHandoff} refreshing={refreshDesktop.isPending || desktopDevicesQuery.isFetching} onRefresh={requestDesktopHandoff} canPair={workspace!.permissions.includes('desktop.devices.manage-own')} desktopHeartbeatFresh={desktopHeartbeatFresh} readinessState={connectedToDifferentDevice ? 'device_mismatch' : readinessData?.state ?? (desktopReadinessQuery.isPending ? 'checking' : undefined)} handoffError={desktopHandoffError} retryAt={desktopHandoffRetryAt} />
+        <DesktopHandoffNotice handoff={desktopHandoff ?? restoredDesktopHandoff} availableDevices={activeDesktopDevices.map((device) => ({ id: device.id, name: `${device.device_name} (Device ${device.id})` }))} refreshing={refreshDesktop.isPending || desktopDevicesQuery.isFetching} onRefresh={requestDesktopHandoff} canPair={workspace!.permissions.includes('desktop.devices.manage-own')} desktopHeartbeatFresh={desktopHeartbeatFresh} readinessState={connectedToDifferentDevice ? 'device_mismatch' : readinessData?.state ?? (desktopReadinessQuery.isPending ? 'checking' : undefined)} handoffError={desktopHandoffError} retryAt={desktopHandoffRetryAt} />
         <Suspense fallback={<p role="status" className="status">Loading workspace page…</p>}>
           <Routes><Route path="/onboarding" element={role === 'HR' || role === 'Admin'
             ? <RoleWorkspacePage role={role} item={{ label: 'Onboarding review', path: '/onboarding' }} />

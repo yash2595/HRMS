@@ -36,6 +36,7 @@ export type DesktopDevice = {
   client_device_uuid: string;
   device_name: string;
   status: string;
+  last_heartbeat_at_utc?: string | null;
 };
 
 export type AuthenticationResponse = {
