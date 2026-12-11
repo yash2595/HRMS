@@ -617,15 +617,32 @@ function DataPanel({ panel, data, error, errorStatus, pending, retry, role }: { 
     {panel.description && <p>{panel.description}</p>}
     {pending ? <p role="status">Loading authorized records…</p> : error ? <><p role="alert" className="status error">{errorText}</p><button className="secondary-button" onClick={retry}>Retry</button></>
       : values.length === 0 ? <p className="status">No records found.</p>
-        : <div className="employee-table-wrap"><table><thead><tr><th>Record</th><th>Details</th>{showActions && <th>Action</th>}</tr></thead><tbody>{values.map((row) => {
+        : <div className="data-card-list">{values.map((row) => {
           const cleanFields = row.fields.filter(([key, value]) => !(key === 'Name' && value === row.title) && !(key === 'Title' && value === row.title));
+          const statusField = cleanFields.find(([key]) => key === 'Status');
+          const detailFields = cleanFields.filter(([key]) => key !== 'Status');
+          const statusSlug = statusField ? statusField[1].toLowerCase().replace(/[^a-z]+/g, '-') : '';
           const action = role ? notificationAction(role, row.eventKey) : null;
-          return <tr key={row.id}><td className="role-record-title">{row.title}</td><td>{cleanFields.length === 0 ? '—' : <div className="role-fields-wrap">{cleanFields.map(([key, value]) => {
-            const isStatus = key === 'Status';
-            const statusSlug = value.toLowerCase().replace(/[^a-z]+/g, '-');
-            return <span className={isStatus ? `role-field role-status-badge status-${statusSlug}` : 'role-field'} key={key}><b>{key}:</b> {isStatus ? formatEnumText(value) : value}</span>;
-          })}</div>}</td>{showActions && <td>{action ? <Link className="secondary-button" to={action.path}>{action.label}</Link> : '—'}</td>}</tr>;
-        })}</tbody></table></div>}
+          return <article className="data-card-item" key={row.id}>
+            <header className="data-card-head">
+              <strong className="data-card-title">{row.title}</strong>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                {statusField && <span className={`role-field role-status-badge status-${statusSlug}`}>{formatEnumText(statusField[1])}</span>}
+                {showActions && action ? <Link className="secondary-button" to={action.path}>{action.label}</Link> : null}
+              </div>
+            </header>
+            {detailFields.length > 0 && (
+              <dl className="data-card-grid">
+                {detailFields.map(([key, value]) => (
+                  <div className="data-card-kv" key={key}>
+                    <dt>{key}</dt>
+                    <dd>{value}</dd>
+                  </div>
+                ))}
+              </dl>
+            )}
+          </article>;
+        })}</div>}
   </section>;
 }
 
@@ -2647,7 +2664,7 @@ function ProjectAllocationManager({ projects, onChanged }: { projects: Row[]; on
   const createKpi = useMutation({ mutationFn: () => api(`/api/v1/projects/${encodeURIComponent(projectId)}/kpis`, { method: 'POST', body: JSON.stringify({ name: kpiName.trim(), metric_unit: kpiUnit.trim() || '%', target_value: Number(kpiTarget), actual_value: Number(kpiActual) || 0 }) }), onSuccess: () => { setNotice('Project KPI saved.'); setKpiName(''); setKpiTarget('100'); setKpiActual('0'); void client.invalidateQueries({ queryKey: ['project-kpis', projectId] }); }, onError: (error) => setNotice(error instanceof ApiError ? error.message : 'KPI was not saved.') });
   const memberRows = rows(members.data?.data); const eligibleRows = rows(eligible.data?.data); const milestoneRows = rows(milestones.data?.data); const deliverableRows = rows(deliverables.data?.data); const kpiRows = rows(kpis.data?.data);
   return <section className="glass-card employee-data-card"><h2>Project allocation, milestones, deliverables &amp; KPIs</h2><p>Employee choices come from the backend’s eligible team scope; capacity &gt;100%, inactive, and out-of-scope assignments are rejected server-side.</p>
-    <label>Project<select value={projectId} onChange={(event) => { setProjectId(event.target.value); setTeamId(''); setEmployeeId(''); setMembershipToReassign(''); }}><option value="">Choose an authorized project</option>{projects.map((project) => <option key={String(project.id)} value={String(project.id)}>{String(project.project_code ?? '')} · {String(project.name ?? project.id)} ({formatEnumText(String(project.status ?? 'planning'))})</option>)}</select></label>
+    <div className="role-form"><label>Project<select value={projectId} onChange={(event) => { setProjectId(event.target.value); setTeamId(''); setEmployeeId(''); setMembershipToReassign(''); }}><option value="">Choose an authorized project</option>{projects.map((project) => <option key={String(project.id)} value={String(project.id)}>{String(project.project_code ?? '')} · {String(project.name ?? project.id)} ({formatEnumText(String(project.status ?? 'planning'))})</option>)}</select></label></div>
     {projectId && <>
       {selectedProject && <div className="employee-actions"><span>Status: <strong>{formatEnumText(String(selectedProject.status ?? 'planning'))}</strong></span>{['active','on_hold','completed','cancelled'].map((st) => <button key={st} type="button" className="secondary-button" disabled={transitionProject.isPending || String(selectedProject.status) === st} onClick={() => transitionProject.mutate(st)}>Mark {formatEnumText(st)}</button>)}</div>}
       <div className="role-form"><label>Team<select value={teamId} onChange={(event) => { setTeamId(event.target.value); setEmployeeId(''); }} disabled={teams.isPending || teams.isError}><option value="">Choose active team</option>{rows(teams.data?.data).map((team) => <option key={String(team.id)} value={String(team.id)}>{String(team.name ?? team.team_name ?? team.id)}</option>)}</select></label><label>Eligible employee<select value={employeeId} onChange={(event) => setEmployeeId(event.target.value)} disabled={!teamId || eligible.isPending || eligible.isError}><option value="">Choose eligible employee</option>{eligibleRows.map((employee) => <option key={String(employee.id)} value={String(employee.id)}>{String(employee.employee_number ?? employee.name ?? employee.id)}</option>)}</select></label><label>Project role<input required maxLength={80} value={projectRole} onChange={(event) => setProjectRole(event.target.value)} /></label><label>Responsibilities<input maxLength={2000} placeholder="Key responsibilities on this project" value={responsibilities} onChange={(event) => setResponsibilities(event.target.value)} /></label><label>Allocation %<input required type="number" min="1" max="100" value={allocationPercent} onChange={(event) => setAllocationPercent(event.target.value)} /></label><label>Effective from<input required type="datetime-local" value={effectiveFrom} onChange={(event) => setEffectiveFrom(event.target.value)} /></label></div><button className="primary-button" disabled={!employeeId || !teamId || !effectiveFrom || assignment.isPending || eligible.isError} onClick={() => assignment.mutate({ employee: employeeId, ...(membershipToReassign ? { membershipId: membershipToReassign } : {}) })}>{membershipToReassign ? 'Reassign project member' : 'Add project member'}</button>
