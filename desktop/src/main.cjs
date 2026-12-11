@@ -544,6 +544,47 @@ async function handleDeepLink(url) {
   }
 }
 
+function pairingFailureMessage(result = {}) {
+  switch (result.reason) {
+    case 'link_expired_or_used':
+      return 'This one-time pairing link is expired, already used, or does not match this device. Generate a fresh link in the portal and connect once before it expires.';
+    case 'enrollment_rejected':
+      return 'The HRMS rejected this enrollment. Sign in to the correct employee account, then generate a fresh pairing link.';
+    case 'api_endpoint_missing':
+      return 'The desktop enrollment API was not found. Check the HRMS Server URL and update or restart the Laravel API.';
+    case 'pairing_conflict':
+      return 'An active or pending pairing already exists for this account or computer. Revoke the old device or let its pending link expire, then start a fresh pairing.';
+    case 'https_required': {
+      let localLoopback = false;
+      try { localLoopback = ['localhost', '127.0.0.1', '[::1]'].includes(new URL(resolveApiBaseUrl()).hostname); } catch {}
+      return localLoopback
+        ? 'Local API blocked pairing over HTTP. Set APP_ENV=local and EEV_DESKTOP_ALLOW_LOOPBACK_HTTP=true in the Laravel .env, run php artisan config:clear, and restart Laravel.'
+        : 'Pairing requires an HTTPS HRMS API URL. Set the HRMS Server URL to the secure https:// address.';
+    }
+    case 'rate_limited':
+      return `Too many pairing attempts. Wait ${Math.max(1, Number(result.retryAfterSeconds) || 60)} seconds, then generate and use one fresh link.`;
+    case 'server_error':
+      return 'The HRMS server could not complete pairing. Check that the API is running, then generate a fresh link and retry.';
+    case 'invalid_server_response':
+      return 'The API returned an invalid enrollment response. Update or restart the HRMS API, then create a fresh pairing link.';
+    case 'credential_storage_failed':
+      return 'Windows could not save the encrypted pairing credential. Check Windows credential storage, then create a fresh pairing link.';
+    case 'network_timeout':
+      return 'The HRMS API did not respond in time. Confirm the server is running and the HRMS Server URL is correct, then retry with a fresh link.';
+    case 'network_error': {
+      let apiUrl = 'the configured HRMS Server URL';
+      try { apiUrl = resolveApiBaseUrl(); } catch {}
+      return `Cannot reach the HRMS API at ${apiUrl}. Start the API or correct the HRMS Server URL, then create a fresh pairing link.`;
+    }
+    case 'invalid_link':
+      return 'This pairing link is malformed. Generate a new link from the HRMS portal and paste it once into EEV Desktop.';
+    case 'already_pairing':
+      return 'A pairing attempt is already in progress. Wait for it to finish before submitting the link again.';
+    default:
+      return 'Pairing could not be completed. Generate a fresh link in the HRMS portal and retry.';
+  }
+}
+
 async function pairFromDeepLink(intent) {
   const result = await pairingLifecycle.pair(intent.pairingCode, intent.clientDeviceUuid);
   if (result.status === 'paired') {
@@ -554,7 +595,7 @@ async function pairFromDeepLink(intent) {
   } else if (result.status === 'already_paired') lastMessage = 'This desktop is already paired. Revoke it before pairing another account.';
   else if (result.status === 'verification_unavailable') lastMessage = 'The server could not verify this desktop credential. Check the network and try pairing again; the saved credential was preserved.';
   else if (result.status === 'encryption_unavailable') lastMessage = 'Operating-system credential encryption is unavailable. Pairing was not completed.';
-  else lastMessage = 'Secure pairing failed or expired. Return to the HRMS and start a fresh pairing.';
+  else lastMessage = pairingFailureMessage(result);
   publish();
   return result;
 }
@@ -943,7 +984,9 @@ function registerIpc() {
       throw new Error('The HRMS could not verify this desktop right now. Check your connection and retry; saved credentials were kept.');
     }
     if (intent.type === 'pair' && result?.status !== 'paired') {
-      throw new Error('Pairing was not completed. Check the link expiry and your connection, then create a new link in the portal.');
+      throw new Error(result?.status === 'encryption_unavailable'
+        ? 'Operating-system credential encryption is unavailable. Pairing was not completed.'
+        : pairingFailureMessage(result));
     }
     return snapshot();
   });

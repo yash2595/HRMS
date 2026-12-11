@@ -309,7 +309,7 @@ export async function createDesktopEnrollment(clientDeviceUuid: string): Promise
       client_device_uuid: clientDeviceUuid,
       device_name: 'EEV Workforce Windows Desktop',
       platform: 'windows',
-      app_version: import.meta.env.VITE_EEV_DESKTOP_VERSION || '0.1.5',
+      app_version: import.meta.env.VITE_EEV_DESKTOP_VERSION || '0.1.6',
     }),
   })).data;
 }

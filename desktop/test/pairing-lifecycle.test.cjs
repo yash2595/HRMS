@@ -62,8 +62,36 @@ test('pairing rejects invalid, expired, repeated and unencrypted enrollment atte
   assert.deepEqual(await f.lifecycle.pair(pairingCode, deviceUuid), { status: 'already_paired' });
   assert.deepEqual(f.calls.me, ['already-paired']);
   const expired = fixture({ response: { device_id: 9, access_token: accessToken, expires_at_utc: '2026-12-04T11:59:59Z' } });
-  assert.deepEqual(await expired.lifecycle.pair(pairingCode, deviceUuid), { status: 'failed' });
+  assert.deepEqual(await expired.lifecycle.pair(pairingCode, deviceUuid), { status: 'failed', reason: 'invalid_server_response' });
   assert.deepEqual(expired.calls.revoke, [accessToken]);
+});
+
+test('pairing failures preserve safe reason codes for expired, TLS, throttled, and server errors', async () => {
+  for (const [status, expectedReason] of [
+    [422, 'link_expired_or_used'],
+    [426, 'https_required'],
+    [500, 'server_error'],
+  ]) {
+    const failure = Object.assign(new Error('private API response text'), { status });
+    const f = fixture({ consume: async () => { throw failure; } });
+    assert.deepEqual(await f.lifecycle.pair(pairingCode, deviceUuid), { status: 'failed', reason: expectedReason });
+  }
+
+  const throttled = Object.assign(new Error('Too many requests'), { status: 429, retryAfterSeconds: 47 });
+  const limited = fixture({ consume: async () => { throw throttled; } });
+  assert.deepEqual(await limited.lifecycle.pair(pairingCode, deviceUuid), {
+    status: 'failed', reason: 'rate_limited', retryAfterSeconds: 47,
+  });
+});
+
+test('pairing distinguishes API network errors from encrypted credential storage errors', async () => {
+  const unreachable = fixture({ consume: async () => { throw new TypeError('fetch failed'); } });
+  assert.deepEqual(await unreachable.lifecycle.pair(pairingCode, deviceUuid), { status: 'failed', reason: 'network_error' });
+
+  const storage = fixture({ saveError: new Error('store unavailable') });
+  assert.deepEqual(await storage.lifecycle.pair(pairingCode, deviceUuid), { status: 'failed', reason: 'credential_storage_failed' });
+  assert.deepEqual(storage.calls.revoke, [accessToken]);
+  assert.equal(storage.credentials, null);
 });
 
 test('a server-revoked saved credential is cleared and a fresh pairing link can be consumed', async () => {
@@ -113,7 +141,7 @@ test('a credential that has expired locally is cleared before consuming a fresh 
 
 test('storage failure revokes a newly issued credential and leaves no local token', async () => {
   const f = fixture({ saveError: new Error('store unavailable') });
-  assert.deepEqual(await f.lifecycle.pair(pairingCode, deviceUuid), { status: 'failed' });
+  assert.deepEqual(await f.lifecycle.pair(pairingCode, deviceUuid), { status: 'failed', reason: 'credential_storage_failed' });
   assert.deepEqual(f.calls.revoke, [accessToken]);
   assert.equal(f.credentials, null);
 });

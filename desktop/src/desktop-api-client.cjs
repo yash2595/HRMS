@@ -78,6 +78,10 @@ class DesktopApiClient {
     if (!response.ok) {
       const error = new Error(typeof payload?.message === 'string' ? payload.message : 'The HRMS request was rejected.');
       error.status = response.status;
+      const retryAfterSeconds = Number(response.headers?.get?.('Retry-After'));
+      if (Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0) {
+        error.retryAfterSeconds = Math.min(3600, Math.ceil(retryAfterSeconds));
+      }
       throw error;
     }
     return payload?.data ?? null;

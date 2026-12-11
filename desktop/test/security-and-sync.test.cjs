@@ -86,6 +86,23 @@ test('API requests require HTTPS and refuse redirects while keeping bearer token
   assert.ok(request.options.signal);
 });
 
+test('API throttle responses expose a bounded Retry-After value to pairing diagnostics', async () => {
+  const client = new DesktopApiClient('https://hrms.example.test', {
+    fetchImpl: async () => ({
+      ok: false,
+      status: 429,
+      headers: { get: (name) => name.toLowerCase() === 'retry-after' ? '47' : null },
+      json: async () => ({ message: 'Too many requests.' }),
+    }),
+  });
+
+  await assert.rejects(client.consumeEnrollment('a'.repeat(64), '2f01ed5d-83b0-4d97-9ecf-60afcc6be6da'), (error) => {
+    assert.equal(error.status, 429);
+    assert.equal(error.retryAfterSeconds, 47);
+    return true;
+  });
+});
+
 test('desktop heartbeat sends office location only after explicit sharing is enabled', async () => {
   let request;
   const client = new DesktopApiClient('https://hrms.example.test', {

@@ -1,5 +1,20 @@
 const { DEVICE_UUID } = require('./deep-link.cjs');
 
+function classifyPairingFailure(error, phase) {
+  const status = Number(error?.status);
+  if (status === 400 || status === 422) return 'link_expired_or_used';
+  if (status === 401 || status === 403) return 'enrollment_rejected';
+  if (status === 404) return 'api_endpoint_missing';
+  if (status === 409) return 'pairing_conflict';
+  if (status === 426) return 'https_required';
+  if (status === 429) return 'rate_limited';
+  if (status >= 500) return 'server_error';
+  if (phase === 'response') return 'invalid_server_response';
+  if (phase === 'storage') return 'credential_storage_failed';
+  if (error?.name === 'TimeoutError' || error?.name === 'AbortError') return 'network_timeout';
+  return 'network_error';
+}
+
 class DesktopPairingLifecycle {
   constructor({ api, getCredentials, setCredentials, clearCredentials, credentialStore, saveCredentials, persistDeviceUuid, now = Date.now }) {
     this.api = api;
@@ -53,15 +68,18 @@ class DesktopPairingLifecycle {
       if (!this.credentialStore?.available()) return { status: 'encryption_unavailable' };
 
       let issuedToken;
+      let phase = 'request';
       try {
         const clientUuid = clientDeviceUuid.toLowerCase();
         const result = await this.api.consumeEnrollment(pairingCode.toLowerCase(), clientUuid);
         if (typeof result?.access_token === 'string') issuedToken = result.access_token;
+        phase = 'response';
         const expiresAt = Date.parse(result?.expires_at_utc ?? '');
         if (typeof result?.access_token !== 'string' || !/^\d+\|[\x21-\x7E]{32,512}$/.test(result.access_token)
           || !Number.isInteger(Number(result?.device_id)) || Number(result.device_id) < 1
           || !Number.isFinite(expiresAt) || expiresAt <= this.now()) throw new Error('Invalid enrollment response.');
 
+        phase = 'storage';
         const persistedUuid = this.persistDeviceUuid(clientUuid);
         if (persistedUuid !== clientUuid) throw new Error('Device identity persistence failed.');
         this.setCredentials({
@@ -74,12 +92,17 @@ class DesktopPairingLifecycle {
         });
         this.saveCredentials();
         return { status: 'paired', deviceId: Number(result.device_id) };
-      } catch {
+      } catch (error) {
         this.setCredentials(null);
         if (issuedToken) {
           try { await this.api.revoke(issuedToken); } catch {}
         }
-        return { status: 'failed' };
+        return {
+          status: 'failed',
+          reason: classifyPairingFailure(error, phase),
+          ...(Number.isInteger(error?.retryAfterSeconds) && error.retryAfterSeconds > 0
+            ? { retryAfterSeconds: error.retryAfterSeconds } : {}),
+        };
       }
     } finally {
       this.inFlight = false;
@@ -87,4 +110,4 @@ class DesktopPairingLifecycle {
   }
 }
 
-module.exports = { DesktopPairingLifecycle };
+module.exports = { DesktopPairingLifecycle, classifyPairingFailure };
