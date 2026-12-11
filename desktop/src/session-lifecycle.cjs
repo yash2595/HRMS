@@ -4,6 +4,7 @@ const { isRetryableRequestFailure } = require('./request-failure.cjs');
 
 function startupAuthorizationIntent(links) {
   if (!Array.isArray(links)) return 'awaiting_start';
+  if (links.length === 0) return 'resume_if_authorized';
   for (const link of links) {
     const intent = parseDeepLink(link);
     if (intent?.type === 'start') return 'explicit_start';

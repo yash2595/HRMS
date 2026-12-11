@@ -151,7 +151,7 @@ test('paired desktop can send an online pre-session heartbeat without collection
   assert.equal(response.authorized_for_collection, false);
 });
 
-test('heartbeat and session handoff tolerate a slow server without extending activity batch uploads', async () => {
+test('heartbeat, session handoff, and activity uploads tolerate a slow server', async () => {
   const originalTimeout = AbortSignal.timeout;
   const durations = [];
   AbortSignal.timeout = (milliseconds) => {
@@ -165,7 +165,7 @@ test('heartbeat and session handoff tolerate a slow server without extending act
     await client.heartbeat('device-token', 'unknown', '2026-12-10T10:00:00.000Z', null);
     await client.consumeSessionHandoff('device-token', 'a'.repeat(64));
     await client.syncBatch('device-token', { intervals: [] });
-    assert.deepEqual(durations, [75000, 75000, 15000]);
+    assert.deepEqual(durations, [75000, 75000, 75000]);
   } finally {
     AbortSignal.timeout = originalTimeout;
   }

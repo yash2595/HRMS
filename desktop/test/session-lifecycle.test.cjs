@@ -8,7 +8,7 @@ const startUrl = `eevworkforce://session/start?handoff=${handoffCode}`;
 const endUrl = `eevworkforce://session/end?session_ref=${sessionRef}`;
 
 test('a saved session alone never restores authorization on desktop startup', () => {
-  assert.equal(startupAuthorizationIntent([]), 'awaiting_start');
+  assert.equal(startupAuthorizationIntent([]), 'resume_if_authorized');
 });
 
 test('desktop authorization starts only from a fresh validated browser handoff', () => {

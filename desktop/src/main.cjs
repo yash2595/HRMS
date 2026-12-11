@@ -38,8 +38,11 @@ const INITIAL_HEARTBEAT_RETRY_MS = 5000;
 const MAX_HEARTBEAT_RETRY_MS = 120000;
 const INITIAL_SYNC_RETRY_MS = 30000;
 const MAX_SYNC_RETRY_MS = 300000;
-const MAX_LEASE_BATCH_SIZE = 50;
+// Each interval invokes attendance policy evaluation on the server. Keep
+// uploads small so a slow Render worker can acknowledge them before timeout.
+const MAX_LEASE_BATCH_SIZE = 3;
 const MAX_BATCHES_PER_SYNC = 10;
+const ACTIVITY_SYNC_TIMEOUT_MS = 75000;
 let windowRef;
 let trayRef;
 let store;
@@ -607,7 +610,7 @@ function normalizeServerState(state) {
   return 'unknown';
 }
 
-async function flushPending({ maxBatches = MAX_BATCHES_PER_SYNC, timeoutMs = 15000 } = {}) {
+async function flushPending({ maxBatches = MAX_BATCHES_PER_SYNC, timeoutMs = ACTIVITY_SYNC_TIMEOUT_MS } = {}) {
   if (!credentials?.accessToken) return 0;
   if (syncInFlight) return syncInFlight;
   syncInFlight = (async () => {
@@ -837,7 +840,6 @@ function scheduleSync(delayMs = INITIAL_SYNC_RETRY_MS) {
         void requestQuit('desktop_authorization_revoked', { clearSession: true });
         return;
       }
-      networkState = 'offline';
       const delay = jitteredBackoff(syncRetryCapMs, INITIAL_SYNC_RETRY_MS, MAX_SYNC_RETRY_MS);
       syncRetryCapMs = nextBackoffCap(syncRetryCapMs, INITIAL_SYNC_RETRY_MS, MAX_SYNC_RETRY_MS);
       publish();
@@ -1013,7 +1015,6 @@ function registerIpc() {
         lastMessage = 'The HRMS rejected this desktop authorization. Pair the desktop again to resume syncing.';
       } else {
         lastMessage = `Sync could not finish because ${requestFailureReason(error)}. Saved activity stays on this computer and will retry automatically.`;
-        if (!Number.isInteger(error?.status) || error.status >= 500) networkState = 'offline';
         scheduleHeartbeat(INITIAL_HEARTBEAT_RETRY_MS);
         scheduleSync(INITIAL_SYNC_RETRY_MS);
       }
@@ -1137,7 +1138,7 @@ if (protocolRegistration.primary) {
       clearBoundSession();
       lastMessage = 'The desktop is not tracking a work session. Open the HRMS and start a new session to continue.';
       publish();
-    } else if (initialLinks.length === 0 && credentials?.accessToken) {
+    } else if (startupIntent === 'resume_if_authorized' && credentials?.accessToken) {
       void restoreSessionAuthorization();
     }
   });

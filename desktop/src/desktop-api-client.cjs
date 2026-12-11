@@ -46,7 +46,7 @@ class DesktopApiClient {
     });
   }
 
-  syncBatch(accessToken, batch, timeoutMs = 15000) {
+  syncBatch(accessToken, batch, timeoutMs = 75000) {
     return this.request('/api/v1/desktop/activity-batches', { method: 'POST', accessToken, body: batch, timeoutMs });
   }
 
