@@ -258,29 +258,6 @@ export function AdminOrganizationDashboard({ name }: { name: string }) {
       </div>
     </div>
 
-    <section className="c admin-dashboard-filter">
-      <form className="role-form" onSubmit={applyFilters}>
-        <label>From date<input type="date" value={draft.from ?? String(activeFilters.from ?? '')} onChange={(event) => setDraft((current) => ({ ...current, from: event.target.value }))} /></label>
-        <label>To date<input type="date" value={draft.to ?? String(activeFilters.to ?? '')} onChange={(event) => setDraft((current) => ({ ...current, to: event.target.value }))} /></label>
-        <label>Department<select value={draft.department_id ?? String(activeFilters.department_id ?? '')} onChange={(event) => setDraft((current) => ({ ...current, department_id: event.target.value }))}>
-          <option value="">All departments</option>{departments.map((item) => <option key={String(item.id)} value={String(item.id)}>{String(item.name ?? '')}</option>)}
-        </select></label>
-        <label>Project<select value={draft.project_id ?? String(activeFilters.project_id ?? '')} onChange={(event) => setDraft((current) => ({ ...current, project_id: event.target.value }))}>
-          <option value="">All visible projects</option>{projectOptions.map((item) => <option key={String(item.id)} value={String(item.id)}>{`${String(item.code ?? '')} · ${String(item.name ?? '')}`}</option>)}
-        </select></label>
-        <label>Project status<select value={draft.project_status ?? String(activeFilters.project_status ?? '')} onChange={(event) => setDraft((current) => ({ ...current, project_status: event.target.value }))}>
-          <option value="">All statuses</option>{statusOptions.map((item) => <option key={String(item.value)} value={String(item.value)}>{String(item.label ?? formatEnumText(String(item.value)))}</option>)}
-        </select></label>
-        <label>Client or partner<input maxLength={120} value={draft.client ?? String(activeFilters.client ?? '')} onChange={(event) => setDraft((current) => ({ ...current, client: event.target.value }))} /></label>
-        <label>Sort projects by<select value={draft.sort_by ?? String(activeFilters.sort_by ?? 'project_code')} onChange={(event) => setDraft((current) => ({ ...current, sort_by: event.target.value }))}>
-          {sortOptions.map((item) => <option key={String(item.value)} value={String(item.value)}>{String(item.label ?? formatEnumText(String(item.value)))}</option>)}
-        </select></label>
-        <label>Sort order<select value={draft.sort_direction ?? String(activeFilters.sort_direction ?? 'asc')} onChange={(event) => setDraft((current) => ({ ...current, sort_direction: event.target.value }))}><option value="asc">Ascending</option><option value="desc">Descending</option></select></label>
-        <label>Rows per page<select value={draft.per_page ?? String(activeFilters.per_page ?? pageOptions[0] ?? 20)} onChange={(event) => setDraft((current) => ({ ...current, per_page: event.target.value }))}>{pageOptions.map((value) => <option key={value}>{value}</option>)}</select></label>
-        <div className="bt"><button type="submit" className="bk">Apply filters</button><button type="button" className="gh" onClick={() => { setDraft({}); setApplied({}); }}>Reset</button></div>
-      </form>
-    </section>
-
     <div className="r r4">
       <MetricCard label="Total employee records" value={headcount ? String(count(headcount.total_employee_records)) : null} note="Includes every stored employee status; definition awaits management confirmation." />
       <MetricCard label="Active employees" value={headcount ? String(count(headcount.active_employees)) : null} note={`As of ${String(headcount?.as_of ?? 'selected end date')}`} />
@@ -302,6 +279,29 @@ export function AdminOrganizationDashboard({ name }: { name: string }) {
         <Link className="qa" to="/approvals"><span><b>Approvals</b><small>Leave, WFH &amp; overtime</small></span><i>›</i></Link>
         <Link className="qa" to="/offices"><span><b>Offices</b><small>Locations &amp; geofence</small></span><i>›</i></Link>
       </div>
+    </section>
+
+    <section className="c admin-dashboard-filter">
+      <form className="role-form" onSubmit={applyFilters}>
+        <label>From date<input type="date" value={draft.from ?? String(activeFilters.from ?? '')} onChange={(event) => setDraft((current) => ({ ...current, from: event.target.value }))} /></label>
+        <label>To date<input type="date" value={draft.to ?? String(activeFilters.to ?? '')} onChange={(event) => setDraft((current) => ({ ...current, to: event.target.value }))} /></label>
+        <label>Department<select value={draft.department_id ?? String(activeFilters.department_id ?? '')} onChange={(event) => setDraft((current) => ({ ...current, department_id: event.target.value }))}>
+          <option value="">All departments</option>{departments.map((item) => <option key={String(item.id)} value={String(item.id)}>{String(item.name ?? '')}</option>)}
+        </select></label>
+        <label>Project<select value={draft.project_id ?? String(activeFilters.project_id ?? '')} onChange={(event) => setDraft((current) => ({ ...current, project_id: event.target.value }))}>
+          <option value="">All visible projects</option>{projectOptions.map((item) => <option key={String(item.id)} value={String(item.id)}>{`${String(item.code ?? '')} · ${String(item.name ?? '')}`}</option>)}
+        </select></label>
+        <label>Project status<select value={draft.project_status ?? String(activeFilters.project_status ?? '')} onChange={(event) => setDraft((current) => ({ ...current, project_status: event.target.value }))}>
+          <option value="">All statuses</option>{statusOptions.map((item) => <option key={String(item.value)} value={String(item.value)}>{String(item.label ?? formatEnumText(String(item.value)))}</option>)}
+        </select></label>
+        <label>Client or partner<input maxLength={120} value={draft.client ?? String(activeFilters.client ?? '')} onChange={(event) => setDraft((current) => ({ ...current, client: event.target.value }))} /></label>
+        <label>Sort projects by<select value={draft.sort_by ?? String(activeFilters.sort_by ?? 'project_code')} onChange={(event) => setDraft((current) => ({ ...current, sort_by: event.target.value }))}>
+          {sortOptions.map((item) => <option key={String(item.value)} value={String(item.value)}>{String(item.label ?? formatEnumText(String(item.value)))}</option>)}
+        </select></label>
+        <label>Sort order<select value={draft.sort_direction ?? String(activeFilters.sort_direction ?? 'asc')} onChange={(event) => setDraft((current) => ({ ...current, sort_direction: event.target.value }))}><option value="asc">Ascending</option><option value="desc">Descending</option></select></label>
+        <label>Rows per page<select value={draft.per_page ?? String(activeFilters.per_page ?? pageOptions[0] ?? 20)} onChange={(event) => setDraft((current) => ({ ...current, per_page: event.target.value }))}>{pageOptions.map((value) => <option key={value}>{value}</option>)}</select></label>
+        <div className="bt"><button type="submit" className="bk">Apply filters</button><button type="button" className="gh" onClick={() => { setDraft({}); setApplied({}); }}>Reset</button></div>
+      </form>
     </section>
 
     <div className="cl" style={{ '--w': '1fr 1fr' } as CSSProperties}>
