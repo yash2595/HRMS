@@ -342,10 +342,7 @@ export function AdminOrganizationDashboard({ name }: { name: string }) {
         <FinanceBars title="Project-wise Revenue (Earned)" chart={chartData('project_revenue')} currency={currency} />
         <FinanceBars title="Project-wise Expenses (Total Cost)" chart={chartData('project_expenses')} currency={currency} />
         <FinanceBars title="Project Profitability" chart={chartData('project_profitability')} currency={currency} />
-        <DefinitionNeeded title="Employee Salary Cost" text={String(record(finance.employee_cost_chart).reason ?? 'Confirm whether this means payroll salary or approved-TCR project employee cost.')} />
         <FinanceBars title="Vendor Payments" chart={chartData('vendor_payments')} currency={currency} />
-        <DefinitionNeeded title="Monthly Revenue" text={String(record(finance.monthly_revenue).reason ?? 'Choose the date basis before displaying monthly revenue.')} />
-        <DefinitionNeeded title="Monthly Expenditure" text={String(record(finance.monthly_expenditure).reason ?? 'Choose the included costs and date basis before displaying monthly expenditure.')} />
         <FinanceBars title="Outstanding Invoices" chart={chartData('outstanding_invoices')} currency={currency} />
         <UtilisationBars chart={chartData('budget_utilisation')} />
       </div>
