@@ -35,10 +35,50 @@ class AttendancePolicyContextResolver
         $approvedLeave = $leaveStatus === 'on_leave';
         $approvedHalfDayLeave = $leaveStatus === 'half_day_leave';
         $weeklyOff = ($context['is_weekly_off'] ?? false) === true;
+        $workingDay = ! $weeklyOff && ! $holiday && ! $approvedLeave;
         $shift = $context['shift'] ?? null;
         $start = $context['start_at_utc'] ?? null;
         $end = $context['end_at_utc'] ?? null;
         $timeZone = (string) ($context['work_timezone'] ?? $context['schedule']['timezone'] ?? config('app.business_timezone', 'Asia/Kolkata'));
+
+        // The policy engine returns NO_SHIFT_ASSIGNED immediately for a working day
+        // without complete shift bounds. Resolving next/previous shifts, WFH and
+        // overtime totals in that case only adds many database round trips to every
+        // desktop activity upload and cannot change the decision.
+        if ($workingDay && (! is_string($start) || ! is_string($end))) {
+            return [
+                'server_time_utc' => $now->toIso8601String(),
+                'shift_instance' => [
+                    'start_at_utc' => null,
+                    'end_at_utc' => null,
+                    'previous_shift_start_at_utc' => null,
+                    'previous_shift_end_at_utc' => null,
+                    'previous_overtime_cutoff_at_utc' => null,
+                    'overtime_cutoff_at_utc' => null,
+                ],
+                'working_day_info' => [
+                    'is_working_day' => true,
+                    'is_holiday' => false,
+                    'approved_leave' => false,
+                    'approved_half_day_leave' => $approvedHalfDayLeave,
+                ],
+                'evidence' => ['location_status' => $locationStatus],
+                'wfh_active' => false,
+                'outing_active' => $outingApprovalId !== null,
+                'outing_approval_id' => $outingApprovalId,
+                'base_shift_status' => [
+                    'required_minutes' => 0,
+                    'countable_minutes' => 0,
+                    'approved_leave' => false,
+                    'approved_half_day_leave' => $approvedHalfDayLeave,
+                ],
+                'overtime_standing' => ['approved' => false],
+                'device_info' => ['session_active' => false],
+                'session_state' => ['outside_confirmation_complete' => false],
+                'wfh_approval_id' => null,
+            ];
+        }
+
         $minutesBeforeNextShift = (int) config('attendance_policy.ot_autoclose_minutes_before_next_shift', 60);
         $nextShiftStart = $this->nextShiftStart($employee, $workDate, $timeZone);
         $overtimeCutoff = $nextShiftStart?->subMinutes($minutesBeforeNextShift)->toIso8601String();
@@ -69,7 +109,7 @@ class AttendancePolicyContextResolver
                 'overtime_cutoff_at_utc' => $overtimeCutoff,
             ],
             'working_day_info' => [
-                'is_working_day' => ! $weeklyOff && ! $holiday && ! $approvedLeave,
+                'is_working_day' => $workingDay,
                 'is_holiday' => $holiday,
                 'approved_leave' => $approvedLeave,
                 'approved_half_day_leave' => $approvedHalfDayLeave,
