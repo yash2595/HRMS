@@ -421,7 +421,7 @@ class DesktopSessionHandoffService
             ->orderBy('id')
             ->get(['id', 'device_name']);
 
-        if ($deviceId === null && $devices->isEmpty()) {
+        if ($devices->isEmpty()) {
             return ['status' => 'not_paired', 'devices' => []];
         }
         if ($deviceId === null && $devices->count() > 1) {
@@ -439,10 +439,24 @@ class DesktopSessionHandoffService
             ];
         }
 
-        $device = $deviceId === null
-            ? $devices->first()
-            : $devices->firstWhere('id', $deviceId);
-        abort_if($device === null, 404);
+        $device = $deviceId === null ? $devices->first() : $devices->firstWhere('id', $deviceId);
+        if ($device === null) {
+            // A browser may remember a device that has since been revoked. Treat
+            // that stale selection as a recovery state instead of returning 404
+            // and leaving the portal stuck in an endless reconnect loop.
+            $cache = Cache::store('database');
+            $cache->lock($this->employeeLockKey((int) $employee->getKey()), 30)->block(5, function () use ($employee): void {
+                $this->clearEmployeeHandoffs((int) $employee->getKey());
+            });
+
+            return [
+                'status' => 'device_selection_required',
+                'devices' => $devices->map(static fn (DesktopDevice $activeDevice): array => [
+                    'id' => (int) $activeDevice->getKey(),
+                    'name' => $activeDevice->device_name.' (Device '.$activeDevice->getKey().')',
+                ])->all(),
+            ];
+        }
 
         $ttl = max(30, (int) config('desktop.session_handoff_ttl_seconds', 90));
         $now = CarbonImmutable::now('UTC');

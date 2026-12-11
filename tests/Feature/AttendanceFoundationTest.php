@@ -3391,6 +3391,42 @@ class AttendanceFoundationTest extends TestCase
         );
     }
 
+    public function test_revoked_remembered_desktop_returns_pairing_recovery_instead_of_404(): void
+    {
+        $context = $this->createContext();
+        $context['user']->forceFill([
+            'email_verified_at' => CarbonImmutable::now('UTC'),
+            'password_changed_at' => CarbonImmutable::now('UTC'),
+        ])->save();
+        $this->grantWorkspace($context['user'], ['desktop.devices.manage-own']);
+
+        $browserRequest = $this->newBrowserSessionRequest();
+        app(SystemAccessSessionService::class)->recordLogin($context['user'], $browserRequest, null);
+        $this->persistSessionRecordForTest((int) $context['user']->getKey(), $browserRequest->session()->getId());
+
+        $deviceUuid = (string) Str::uuid();
+        $enrollment = app(DesktopDeviceService::class)->createEnrollment($context['user'], [
+            'client_device_uuid' => $deviceUuid,
+            'device_name' => 'Revoked handoff recovery test',
+            'platform' => 'windows',
+            'app_version' => 'test',
+        ]);
+        $credential = app(DesktopDeviceService::class)->consumeEnrollment($enrollment['pairing_code'], $deviceUuid);
+        $deviceId = (int) $credential['device_id'];
+        $tokenId = (int) explode('|', $credential['access_token'], 2)[0];
+
+        app(DesktopDeviceService::class)->revokeCurrentDevice(
+            $context['user'],
+            \App\Models\DesktopDevice::query()->findOrFail($deviceId),
+            $tokenId,
+        );
+
+        $result = app(DesktopSessionHandoffService::class)->issue($context['user'], $browserRequest, $deviceId);
+
+        $this->assertSame('not_paired', $result['status']);
+        $this->assertSame([], $result['devices']);
+    }
+
     public function test_desktop_handoff_requires_approved_onboarding_and_an_effective_joining_date(): void
     {
         $context = $this->createContext();

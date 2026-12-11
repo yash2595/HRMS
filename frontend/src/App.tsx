@@ -20,11 +20,11 @@ const InitialOrganizationSetup = lazy(() => import('./RoleWorkspacePages').then(
 import { onboardingDashboardAllowed } from './onboarding';
 import { backgrounds, defaultTheme, glass, isFlatDarkTheme, loadTheme, saveTheme, type ThemeChoice } from './theme';
 import { canSwitchWorkspace, roleFromWorkspace, type Role } from './workspace';
+import { clearRememberedDesktopDeviceId, LAST_DESKTOP_DEVICE_ID_KEY } from './desktopHandoffRecovery';
 
 type NavItem = { label: string; path: string; icon: PortalIconName; endpoint?: string; group?: string };
 
 const DESKTOP_PAIRED_ON_THIS_BROWSER = 'eev.desktop.companion.paired.v1';
-const DESKTOP_LAST_DEVICE_ID = 'eev.desktop.companion.last_device_id.v1';
 const DESKTOP_INSTALLER_REQUESTED_ON_THIS_BROWSER = 'eev.desktop.installer.requested.v1';
 // Do not silently ship the unsigned review build. A production installer must be
 // explicitly published and configured after it has been signed.
@@ -42,7 +42,7 @@ function rememberDesktopPairedOnThisBrowser(): void {
 
 function getLastDesktopDeviceId(): number | undefined {
   try {
-    const raw = window.localStorage.getItem(DESKTOP_LAST_DEVICE_ID);
+    const raw = window.localStorage.getItem(LAST_DESKTOP_DEVICE_ID_KEY);
     const parsed = raw ? Number(raw) : NaN;
     return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;
   } catch {
@@ -52,7 +52,7 @@ function getLastDesktopDeviceId(): number | undefined {
 
 function rememberLastDesktopDeviceId(deviceId?: number | null): void {
   if (typeof deviceId !== 'number' || !Number.isInteger(deviceId) || deviceId <= 0) return;
-  try { window.localStorage.setItem(DESKTOP_LAST_DEVICE_ID, String(deviceId)); }
+  try { window.localStorage.setItem(LAST_DESKTOP_DEVICE_ID_KEY, String(deviceId)); }
   catch { /* Handoff still succeeds when browser storage is unavailable. */ }
 }
 
@@ -746,7 +746,7 @@ export function App() {
   const autoHandoffKeyRef = useRef<string | null>(null);
   const autoHandoffRetryCountRef = useRef(0);
   const refreshDesktop = useMutation({
-    mutationFn: (deviceId?: number) => issueDesktopHandoff(deviceId ?? getLastDesktopDeviceId()),
+    mutationFn: (deviceId?: number) => issueDesktopHandoff(deviceId),
     retry: (failureCount, error) => failureCount < 2 && (!(error instanceof ApiError) || error.status >= 500),
     retryDelay: (attempt) => Math.min(1000 * 2 ** attempt, 4000),
     onSuccess: (handoff, requestedDeviceId) => {
@@ -759,7 +759,19 @@ export function App() {
       void queryClient.invalidateQueries({ queryKey: ['desktop-readiness-status'] });
       void queryClient.invalidateQueries({ queryKey: ['employee-dashboard-desktop-presence'] });
     },
-    onError: (error) => {
+    onError: async (error, requestedDeviceId) => {
+      if (error instanceof ApiError && error.status === 404 && requestedDeviceId !== undefined) {
+        try { clearRememberedDesktopDeviceId(window.localStorage, requestedDeviceId); } catch { /* Keep recovery available when browser storage is blocked. */ }
+        autoHandoffKeyRef.current = null;
+        setDesktopHandoffError('');
+        await Promise.allSettled([
+          queryClient.invalidateQueries({ queryKey: ['desktop-devices', user?.id, workspace?.id] }),
+          queryClient.invalidateQueries({ queryKey: ['desktop-readiness-status'] }),
+          queryClient.invalidateQueries({ queryKey: ['employee-dashboard-desktop-presence'] }),
+        ]);
+        setDesktopHandoff(null);
+        return;
+      }
       setDesktopHandoff({ status: 'unavailable' });
       if (error instanceof ApiError && error.status === 429) {
         const retryAfterSeconds = Math.max(1, Math.min(300, error.retryAfterSeconds ?? 60));
@@ -790,7 +802,7 @@ export function App() {
     setDesktopHandoffError('');
     setDesktopHandoff({ status: 'checking' });
     desktopHandoffRequestInFlightRef.current = true;
-    refreshDesktopMutate(deviceId);
+    refreshDesktopMutate(resolvedDeviceId);
   }, [activeDesktopDevices, refreshDesktopMutate, user, workspace?.id]);
   useEffect(() => {
     if (!desktopHandoffRetryAt) return;
