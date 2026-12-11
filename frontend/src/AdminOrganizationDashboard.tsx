@@ -292,6 +292,18 @@ export function AdminOrganizationDashboard({ name }: { name: string }) {
       <MetricCard label="Employees on approved leave" value={leave ? String(count(leave.employees_on_leave_as_of_end_date)) : null} note="As of selected end date; unpaid leave is reported separately." />
     </div>
 
+    <section className="c" style={{ marginBottom: 14 }}>
+      <div className="hd"><div><h3>Quick Actions</h3><div className="s">Jump directly to key organization workflows</div></div></div>
+      <div className="r" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', margin: 0 }}>
+        <Link className="qa" to="/employees"><span><b>Add Employee</b><small>Directory &amp; invites</small></span><i>›</i></Link>
+        <Link className="qa" to="/organization"><span><b>Manage Teams</b><small>Departments &amp; roles</small></span><i>›</i></Link>
+        <Link className="qa" to="/projects"><span><b>Assign Project</b><small>Projects &amp; tasks</small></span><i>›</i></Link>
+        <Link className="qa" to="/attendance"><span><b>Attendance</b><small>Records &amp; biometric</small></span><i>›</i></Link>
+        <Link className="qa" to="/approvals"><span><b>Approvals</b><small>Leave, WFH &amp; overtime</small></span><i>›</i></Link>
+        <Link className="qa" to="/offices"><span><b>Offices</b><small>Locations &amp; geofence</small></span><i>›</i></Link>
+      </div>
+    </section>
+
     <div className="cl" style={{ '--w': '1fr 1fr' } as CSSProperties}>
       {!headcount ? <DataUnavailable name="Headcount" message={String(record(overview.headcount).message ?? '')} /> : <section className="c">
         <div className="hd"><h3>Department Headcount</h3><Link className="vd-link" to="/employees">Employee directory</Link></div>
