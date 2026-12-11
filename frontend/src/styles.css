@@ -6353,3 +6353,64 @@ details.role-lifecycle-row[open] > summary {
   color: var(--mu);
   line-height: 1.45;
 }
+
+/* Unify form controls, buttons, and tables inside .employee-data-card */
+.employee-data-card input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+.employee-data-card select,
+.employee-data-card textarea {
+  min-height: 36px;
+  padding: 7px 11px;
+  border: 1px solid var(--ln);
+  border-radius: 10px;
+  color: var(--ink);
+  background: var(--cd);
+  font: inherit;
+}
+
+.employee-data-card textarea {
+  min-height: 68px;
+  resize: vertical;
+  width: 100%;
+  max-width: 520px;
+}
+
+.employee-data-card button:not(.primary-button):not(.secondary-button):not(.text-button):not(.qa) {
+  min-height: 34px;
+  padding: 6px 12px;
+  border: 1px solid var(--ln);
+  border-radius: 10px;
+  background: var(--cd);
+  color: var(--ink);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.employee-data-card button:not(.primary-button):not(.secondary-button):not(.text-button):not(.qa):hover:not(:disabled) {
+  border-color: var(--a);
+}
+
+.employee-data-card button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.employee-data-card table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.employee-data-card th {
+  text-align: left;
+  font-size: 11.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--mu);
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--ln);
+}
+
+.employee-data-card td {
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--ln);
+  vertical-align: middle;
+}
