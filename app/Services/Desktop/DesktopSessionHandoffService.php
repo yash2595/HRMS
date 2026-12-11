@@ -16,6 +16,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
@@ -632,6 +633,14 @@ class DesktopSessionHandoffService
                 || ! $this->isEligibleForDesktopAccess($actor, CarbonImmutable::now('UTC'))
                 || CarbonImmutable::parse((string) ($handoff['expires_at_utc'] ?? ''), 'UTC')->lessThanOrEqualTo(CarbonImmutable::now('UTC'))
             ) {
+                Log::warning('desktop.session_handoff.rejected', [
+                    'stage' => 'token',
+                    'handoff_missing' => ! is_array($handoff),
+                    'current_hash_missing' => ! is_string($currentHash),
+                    'current_hash_mismatch' => is_string($currentHash) && ! hash_equals($currentHash, $handoffHash),
+                    'device_mismatch' => is_array($handoff) && (int) ($handoff['device_id'] ?? 0) !== (int) $device->getKey(),
+                    'token_mismatch' => (int) $device->access_token_id !== $accessTokenId,
+                ]);
                 return null;
             }
 
@@ -673,6 +682,16 @@ class DesktopSessionHandoffService
                     $this->accessSessions->sessionReference((int) $employee->getKey(), $accessSessionId),
                     $handoff['session_ref'],
                 )) {
+                Log::warning('desktop.session_handoff.rejected', [
+                    'stage' => 'session',
+                    'employee_missing' => $employee === null,
+                    'access_session_missing' => $accessSession === null,
+                    'binding_missing' => ! is_array($activeBinding),
+                    'binding_session_mismatch' => is_array($activeBinding) && (int) ($activeBinding['system_access_session_id'] ?? 0) !== $accessSessionId,
+                    'mfa_mismatch' => $currentMfaConfirmedAt !== ($handoff['mfa_confirmed_at_utc'] ?? null),
+                    'browser_session_inactive' => $accessSession !== null && ! $this->isLiveBrowserSession((int) ($currentUser?->getKey() ?? 0), (string) $accessSession->session_fingerprint, CarbonImmutable::now('UTC')),
+                    'max_session_duration' => $accessSession !== null && ! $this->withinMaximumSessionDuration($accessSession->logged_in_at_utc, CarbonImmutable::now('UTC')),
+                ]);
                 return null;
             }
 
