@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ApiError, api } from './api';
+import { ApiError, api, apiBlob } from './api';
 import { policyContentPath } from './onboarding';
 
 type PolicyRecord = {
@@ -160,7 +160,15 @@ export function EmployeePolicyLibrary() {
         <span>Version {policy.version} · {policy.media_type.toUpperCase()} · {policy.mandatory ? 'Required' : 'Optional'} · {policy.accepted ? 'Accepted' : 'Review required'}</span>
         {path && policy.media_type === 'mp4'
           ? <video className="orientation-video" src={path} controls playsInline preload="metadata" aria-label={`${policy.title} policy video`} />
-          : path && <a className="secondary-button" href={path} target="_blank" rel="noreferrer">Open private policy PDF</a>}
+          : path && <button type="button" className="secondary-button" onClick={() => {
+            void apiBlob(path).then((blob) => {
+              const url = URL.createObjectURL(blob);
+              window.open(url, '_blank', 'noopener,noreferrer');
+              window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+            }).catch((err) => {
+              window.alert(err instanceof ApiError ? err.message : 'Unable to open policy PDF.');
+            });
+          }}>Open private policy PDF</button>}
         {!path && <p className="status error" role="alert">The policy returned an invalid private content path.</p>}
       </article>;
     })}
