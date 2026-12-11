@@ -326,11 +326,20 @@ class DesktopDeviceService
             }
 
             $context = $this->currentWorkContext($employee, $now);
+            $officeCheckInVerified = $context['session'] instanceof AttendanceSession
+                && $context['session']->work_mode === 'office'
+                && DB::table('attendance_location_records')
+                    ->where('employee_id', $employee->getKey())
+                    ->where('attendance_session_id', $context['session']->getKey())
+                    ->where('event_type', 'attendance_checkin')
+                    ->where('verification_status', 'verified')
+                    ->exists();
             $locationSampleRequired = $context['work_state'] === 'system_work'
                 && $context['session'] instanceof AttendanceSession
-                && $context['session']->work_mode === 'office';
+                && $context['session']->work_mode === 'office'
+                && ! $officeCheckInVerified;
             $locationSharingEnabled = $locationSampleRequired && ($data['location_sharing_enabled'] ?? false) === true;
-            $locationStatus = 'not_required';
+            $locationStatus = $officeCheckInVerified ? 'verified' : 'not_required';
             if ($locationSampleRequired) {
                 $locationStatus = $locationSharingEnabled
                     ? $this->recordOfficeLocationSample(

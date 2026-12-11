@@ -137,6 +137,13 @@ class DesktopActivitySyncService
             }
 
             $locationSamples = $newIntervals === [] ? [] : $this->locationSamples($employee, $session, $newIntervals, $now);
+            $officeCheckInVerified = $session->work_mode === 'office'
+                && DB::table('attendance_location_records')
+                    ->where('employee_id', $employee->getKey())
+                    ->where('attendance_session_id', $session->getKey())
+                    ->where('event_type', 'attendance_checkin')
+                    ->where('verification_status', 'verified')
+                    ->exists();
             $sharedPolicyInput = $newIntervals === [] ? [] : app(\App\Services\Attendance\AttendancePolicyContextResolver::class)
                 ->forLogin($employee, $newIntervals[0]['started_at_utc'], 'UNVERIFIABLE');
 
@@ -213,8 +220,13 @@ class DesktopActivitySyncService
                 $policyInput['interval_end_at_utc'] = $end->toIso8601String();
                 $policyInput['interval_policy_boundary_crossed'] = false;
                 if ($session->work_mode === 'office') {
-                    [$locationStatus, $outsideConfirmed] = $this->locationState($locationSamples, $start);
-                    $policyInput['interval_policy_boundary_crossed'] = $this->locationPolicyChangedWithin($locationSamples, $start, $end);
+                    if ($officeCheckInVerified && $locationSamples === []) {
+                        $locationStatus = 'INSIDE';
+                        $outsideConfirmed = false;
+                    } else {
+                        [$locationStatus, $outsideConfirmed] = $this->locationState($locationSamples, $start);
+                        $policyInput['interval_policy_boundary_crossed'] = $this->locationPolicyChangedWithin($locationSamples, $start, $end);
+                    }
                 } elseif ($session->work_mode === 'remote') {
                     $locationStatus = $wfhApproval === null ? 'UNVERIFIABLE' : 'OUTSIDE';
                     $outsideConfirmed = false;
