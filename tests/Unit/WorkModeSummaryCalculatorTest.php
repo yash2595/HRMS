@@ -178,6 +178,69 @@ class WorkModeSummaryCalculatorTest extends TestCase
         self::assertSame(301, $result['observed_system_idle_seconds']);
     }
 
+    public function test_threshold_backfill_bridges_small_checkpoint_gaps_from_electron(): void
+    {
+        $result = (new WorkModeSummaryCalculator)->calculateActivity(
+            [['started_at_utc' => '2026-12-01T09:00:00Z', 'ended_at_utc' => '2026-12-01T10:00:00Z']],
+            [],
+            [['mode' => 'SYSTEM_WORK', 'started_at_utc' => '2026-12-01T09:00:00Z', 'ended_at_utc' => '2026-12-01T10:00:00Z']],
+            [
+                ['activity_state' => 'system_active', 'connection_state' => 'connected', 'policy_countable' => true,
+                    'started_at_utc' => '2026-12-01T09:00:00Z', 'ended_at_utc' => '2026-12-01T09:01:40Z', 'client_end_reason' => 'heartbeat_checkpoint'],
+                ['activity_state' => 'system_active', 'connection_state' => 'connected', 'policy_countable' => true,
+                    'started_at_utc' => '2026-12-01T09:01:42Z', 'ended_at_utc' => '2026-12-01T09:03:20Z', 'client_end_reason' => 'authorization_renewal_checkpoint'],
+                ['activity_state' => 'system_active', 'connection_state' => 'connected', 'policy_countable' => true,
+                    'started_at_utc' => '2026-12-01T09:03:22Z', 'ended_at_utc' => '2026-12-01T09:05:00Z', 'client_end_reason' => 'classification_changed'],
+                ['activity_state' => 'system_idle', 'connection_state' => 'connected', 'policy_countable' => true,
+                    'started_at_utc' => '2026-12-01T09:05:00Z', 'ended_at_utc' => '2026-12-01T09:05:01Z'],
+            ],
+            null,
+            null,
+            0,
+            300,
+        );
+
+        self::assertSame(0, $result['system_active_seconds']);
+        self::assertSame(297, $result['system_idle_seconds']);
+        self::assertSame(301, $result['observed_system_idle_seconds']);
+    }
+
+    public function test_threshold_backfill_does_not_bridge_offline_or_oversized_gaps(): void
+    {
+        $session = [['started_at_utc' => '2026-12-01T09:00:00Z', 'ended_at_utc' => '2026-12-01T10:00:00Z']];
+        $modes = [['mode' => 'SYSTEM_WORK', 'started_at_utc' => '2026-12-01T09:00:00Z', 'ended_at_utc' => '2026-12-01T10:00:00Z']];
+        $activePrefix = [
+            ['activity_state' => 'system_active', 'connection_state' => 'connected', 'policy_countable' => true,
+                'started_at_utc' => '2026-12-01T09:00:00Z', 'ended_at_utc' => '2026-12-01T09:01:40Z', 'client_end_reason' => 'heartbeat_checkpoint'],
+        ];
+        $activeSuffix = [
+            ['activity_state' => 'system_active', 'connection_state' => 'connected', 'policy_countable' => true,
+                'started_at_utc' => '2026-12-01T09:01:42Z', 'ended_at_utc' => '2026-12-01T09:05:00Z', 'client_end_reason' => 'classification_changed'],
+            ['activity_state' => 'system_idle', 'connection_state' => 'connected', 'policy_countable' => true,
+                'started_at_utc' => '2026-12-01T09:05:00Z', 'ended_at_utc' => '2026-12-01T09:05:01Z'],
+        ];
+        $offlineGap = [
+            ...$activePrefix,
+            ['activity_state' => 'system_active', 'connection_state' => 'offline', 'policy_countable' => true,
+                'started_at_utc' => '2026-12-01T09:01:40Z', 'ended_at_utc' => '2026-12-01T09:01:42Z'],
+            ...$activeSuffix,
+        ];
+        $largeGap = [
+            ...$activePrefix,
+            ['activity_state' => 'system_active', 'connection_state' => 'connected', 'policy_countable' => true,
+                'started_at_utc' => '2026-12-01T09:01:47Z', 'ended_at_utc' => '2026-12-01T09:05:00Z', 'client_end_reason' => 'classification_changed'],
+            $activeSuffix[1],
+        ];
+        $calculator = new WorkModeSummaryCalculator;
+        $offlineResult = $calculator->calculateActivity($session, [], $modes, $offlineGap, null, null, 0, 300);
+        $largeGapResult = $calculator->calculateActivity($session, [], $modes, $largeGap, null, null, 0, 300);
+
+        self::assertSame(1, $offlineResult['system_idle_seconds']);
+        self::assertSame(1, $largeGapResult['system_idle_seconds']);
+        self::assertSame(1, $offlineResult['observed_system_idle_seconds']);
+        self::assertSame(1, $largeGapResult['observed_system_idle_seconds']);
+    }
+
     public function test_observed_activity_remains_visible_when_hrms_policy_does_not_count_it(): void
     {
         $result = (new WorkModeSummaryCalculator)->calculateActivity(

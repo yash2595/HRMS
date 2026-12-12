@@ -31,6 +31,14 @@ function fixture() {
 
 function time(second) { return new Date(Date.UTC(2026, 0, 1, 9, 0, second)); }
 
+function recordInterval(store, sessionRef, state, startSecond, endSecond, endReason, connectivityState = 'connected') {
+  store.start({
+    sessionRef, state, connectivityState,
+    startedAt: time(startSecond).toISOString(),
+  });
+  store.end(sessionRef, time(endSecond).toISOString(), endReason);
+}
+
 function authorize(engine, sessionId, workMode = 'SYSTEM_WORK', connected = true, leaseDurationMs = 5 * 60 * 1000) {
   if (workMode !== 'SYSTEM_WORK' || !connected) {
     engine.setEligibility({ authorized: false, connected, sessionId, workMode });
@@ -121,6 +129,53 @@ test('301 seconds without input counts the full 301 seconds as idle in the live 
     assert.equal(summary.activeSeconds, 0);
     assert.equal(summary.idleSeconds, 301);
     assert.equal(summary.productivityPercent, 0);
+  } finally { cleanup(); }
+});
+
+test('retroactive idle totals bridge routine heartbeat gaps and count each idle run once', () => {
+  const { store, cleanup } = fixture();
+  try {
+    recordInterval(store, 'gapped-session', 'active', 0, 100, 'heartbeat_checkpoint');
+    recordInterval(store, 'gapped-session', 'active', 102, 200, 'authorization_renewal_checkpoint');
+    recordInterval(store, 'gapped-session', 'active', 202, 300, 'classification_changed');
+    recordInterval(store, 'gapped-session', 'idle', 300, 301, 'heartbeat_checkpoint');
+    recordInterval(store, 'gapped-session', 'idle', 303, 310, 'classification_changed');
+
+    const summary = store.todaySummary(time(0).toISOString(), time(311).toISOString(), 300, 2);
+    assert.equal(summary.activeSeconds, 0);
+    assert.equal(summary.idleSeconds, 310);
+    assert.equal(summary.unverifiedSeconds, 0);
+    assert.equal(summary.pendingCount, 5);
+    assert.equal(summary.productivityPercent, 0);
+  } finally { cleanup(); }
+});
+
+test('retroactive idle totals do not bridge an offline gap, even when it is shorter than one sample window', () => {
+  const { store, cleanup } = fixture();
+  try {
+    recordInterval(store, 'offline-gap', 'active', 0, 100, 'heartbeat_checkpoint');
+    recordInterval(store, 'offline-gap', 'active', 100, 102, 'telemetry_unavailable', 'offline');
+    recordInterval(store, 'offline-gap', 'active', 102, 300, 'classification_changed');
+    recordInterval(store, 'offline-gap', 'idle', 300, 301, 'heartbeat_checkpoint');
+
+    const summary = store.todaySummary(time(0).toISOString(), time(302).toISOString(), 300, 2);
+    assert.equal(summary.activeSeconds, 298);
+    assert.equal(summary.idleSeconds, 1);
+    assert.equal(summary.unverifiedSeconds, 2);
+  } finally { cleanup(); }
+});
+
+test('retroactive idle totals do not bridge gaps larger than the sampler tolerance', () => {
+  const { store, cleanup } = fixture();
+  try {
+    recordInterval(store, 'long-gap', 'active', 0, 100, 'heartbeat_checkpoint');
+    recordInterval(store, 'long-gap', 'active', 104, 300, 'classification_changed');
+    recordInterval(store, 'long-gap', 'idle', 300, 301, 'heartbeat_checkpoint');
+
+    const summary = store.todaySummary(time(0).toISOString(), time(302).toISOString(), 300, 2);
+    assert.equal(summary.activeSeconds, 296);
+    assert.equal(summary.idleSeconds, 1);
+    assert.equal(summary.unverifiedSeconds, 0);
   } finally { cleanup(); }
 });
 

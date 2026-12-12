@@ -449,7 +449,7 @@ class WorkModeService
             ->addSelect(['policy_count_reason' => DB::table('attendance_policy_decisions as decisions')
                 ->select('count_reason')->whereColumn('decisions.desktop_activity_interval_id', 'desktop_activity_intervals.id')
                 ->orderByDesc('evaluated_at_utc')->orderByDesc('id')->limit(1)])
-            ->get(['activity_state', 'connectivity_state', 'started_at_utc', 'ended_at_utc']);
+            ->get(['activity_state', 'connectivity_state', 'started_at_utc', 'ended_at_utc', 'client_end_reason']);
         $sessionRanges = $sessions->map(fn ($row) => ['started_at_utc' => $row->check_in_at_utc, 'ended_at_utc' => $row->check_out_at_utc])->all();
         $breakRanges = $breaks->map(fn ($row) => ['started_at_utc' => $row->started_at_utc, 'ended_at_utc' => $row->ended_at_utc])->all();
         $modeRanges = $intervals->map(fn ($row) => ['mode' => $row->mode, 'started_at_utc' => $row->started_at_utc, 'ended_at_utc' => $row->ended_at_utc])->all();
@@ -474,6 +474,7 @@ class WorkModeService
                 'policy_count_reason' => $row->policy_count_reason,
                 'started_at_utc' => $row->started_at_utc,
                 'ended_at_utc' => $row->ended_at_utc,
+                'client_end_reason' => $row->client_end_reason,
             ])->all(),
             is_string($schedule['start_at_utc'] ?? null) ? $schedule['start_at_utc'] : null,
             is_string($schedule['end_at_utc'] ?? null) ? $schedule['end_at_utc'] : null,
@@ -503,7 +504,7 @@ class WorkModeService
             ->addSelect(['policy_count_reason' => DB::table('attendance_policy_decisions as decisions')
                 ->select('count_reason')->whereColumn('decisions.desktop_activity_interval_id', 'desktop_activity_intervals.id')
                 ->orderByDesc('evaluated_at_utc')->orderByDesc('id')->limit(1)])
-            ->get(['activity_state', 'connectivity_state', 'started_at_utc', 'ended_at_utc']);
+            ->get(['activity_state', 'connectivity_state', 'started_at_utc', 'ended_at_utc', 'client_end_reason']);
         $liveActivityTotals = $liveSessionRanges === [] ? [
             'gross_recorded_seconds' => 0, 'net_recorded_seconds' => 0, 'break_seconds' => 0,
             'system_work_seconds' => 0, 'system_active_seconds' => 0, 'system_idle_seconds' => 0,
@@ -523,6 +524,7 @@ class WorkModeService
                 'policy_count_reason' => $r->policy_count_reason,
                 'started_at_utc' => $r->started_at_utc,
                 'ended_at_utc' => $r->ended_at_utc,
+                'client_end_reason' => $r->client_end_reason,
             ])->all(),
             is_string($schedule['start_at_utc'] ?? null) ? $schedule['start_at_utc'] : null,
             is_string($schedule['end_at_utc'] ?? null) ? $schedule['end_at_utc'] : null,

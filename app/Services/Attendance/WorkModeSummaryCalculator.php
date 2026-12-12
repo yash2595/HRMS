@@ -12,7 +12,7 @@ class WorkModeSummaryCalculator
      * @param  list<array{started_at_utc: DateTimeInterface|string, ended_at_utc: DateTimeInterface|string}>  $sessions
      * @param  list<array{started_at_utc: DateTimeInterface|string, ended_at_utc: DateTimeInterface|string}>  $breaks
      * @param  list<array{mode: string, started_at_utc: DateTimeInterface|string, ended_at_utc: DateTimeInterface|string}>  $modes
-     * @param  list<array{activity_state: string, started_at_utc: DateTimeInterface|string, ended_at_utc: DateTimeInterface|string}>  $activity
+     * @param  list<array{activity_state: string, started_at_utc: DateTimeInterface|string, ended_at_utc: DateTimeInterface|string, client_end_reason?: string|null}>  $activity
      * @return array<string, mixed>
      */
     public function calculateActivity(
@@ -30,7 +30,7 @@ class WorkModeSummaryCalculator
             throw new InvalidArgumentException('Activity summary inputs are invalid.');
         }
 
-        $convert = static function (array $rows, ?string $stateKey = null): array {
+        $convert = static function (array $rows, ?string $stateKey = null, ?string $endReasonKey = null): array {
             $ranges = [];
             foreach ($rows as $row) {
                 $start = CarbonImmutable::parse($row['started_at_utc'])->utc()->getPreciseTimestamp(6);
@@ -38,7 +38,12 @@ class WorkModeSummaryCalculator
                 if ($end <= $start) {
                     throw new InvalidArgumentException('An activity interval has invalid boundaries.');
                 }
-                $ranges[] = [$start, $end, $stateKey === null ? null : (string) ($row[$stateKey] ?? 'unknown')];
+                $ranges[] = [
+                    $start,
+                    $end,
+                    $stateKey === null ? null : (string) ($row[$stateKey] ?? 'unknown'),
+                    $endReasonKey === null ? null : (string) ($row[$endReasonKey] ?? ''),
+                ];
             }
 
             return $ranges;
@@ -67,10 +72,19 @@ class WorkModeSummaryCalculator
         // confirmed. Never infer across a session/mode/break, connectivity gap,
         // or ambiguous activity overlap.
         $connectedActive = $convert(array_values(array_filter($activity, static fn (array $row): bool =>
-            ($row['activity_state'] ?? null) === 'system_active' && ($row['connection_state'] ?? null) === 'connected')));
+            ($row['activity_state'] ?? null) === 'system_active' && ($row['connection_state'] ?? null) === 'connected')), null, 'client_end_reason');
         $connectedIdle = $convert(array_values(array_filter($activity, static fn (array $row): bool =>
-            ($row['activity_state'] ?? null) === 'system_idle' && ($row['connection_state'] ?? null) === 'connected')));
-        $retroactiveIdle = $this->retroactiveIdleRanges($connectedActive, $connectedIdle, $work, $rest, $workModes, $idleThresholdSeconds);
+            ($row['activity_state'] ?? null) === 'system_idle' && ($row['connection_state'] ?? null) === 'connected')), null, 'client_end_reason');
+        $retroactiveIdle = $this->retroactiveIdleRanges(
+            $connectedActive,
+            $connectedIdle,
+            $computer,
+            $connectivity,
+            $work,
+            $rest,
+            $workModes,
+            $idleThresholdSeconds,
+        );
         $boundaries = [];
         foreach ([$work, $rest, $workModes, $computer, $connectivity, $countableActivity, $policyReasonRanges, $schedule, $retroactiveIdle] as $ranges) {
             foreach ($ranges as [$start, $end]) {
@@ -125,6 +139,7 @@ class WorkModeSummaryCalculator
                 $nonSystem += $duration;
             } elseif ($mode === ['SYSTEM_WORK']) {
                 $connection = $states($connectivity, $start, $end);
+                $isIdleBackfill = $covers($retroactiveIdle, $start, $end);
                 if ($connection === ['offline']) {
                     $observedOffline += $duration;
                     if ($covers($countableActivity, $start, $end)) {
@@ -134,10 +149,9 @@ class WorkModeSummaryCalculator
                         $policyUnverified += $duration;
                         $this->addPolicyExclusionReason($policyExclusionReasons, $states($policyReasonRanges, $start, $end), $duration);
                     }
-                } elseif ($connection === ['connected']) {
+                } elseif ($connection === ['connected'] || ($connection === [] && $isIdleBackfill)) {
                     $telemetry = $states($computer, $start, $end);
-                    if ($telemetry === ['system_active']) {
-                        $isIdleBackfill = $covers($retroactiveIdle, $start, $end);
+                    if ($telemetry === ['system_active'] || ($telemetry === [] && $isIdleBackfill)) {
                         if ($isIdleBackfill) {
                             $observedIdle += $duration;
                         } else {
@@ -193,23 +207,58 @@ class WorkModeSummaryCalculator
         ];
     }
 
-    /** @param list<array{0: int, 1: int}> $connectedActive
-     *  @param list<array{0: int, 1: int}> $connectedIdle
+    /** @param list<array{0: int, 1: int, 2: string|null, 3: string|null}> $connectedActive
+     *  @param list<array{0: int, 1: int, 2: string|null, 3: string|null}> $connectedIdle
+     *  @param list<array{0: int, 1: int, 2: string|null}> $computer
+     *  @param list<array{0: int, 1: int, 2: string|null}> $connectivity
      *  @param list<array{0: int, 1: int}> $sessions
      *  @param list<array{0: int, 1: int}> $breaks
      *  @param list<array{0: int, 1: int, 2: string|null}> $modes
      *  @return list<array{0: int, 1: int}>
      */
-    private function retroactiveIdleRanges(array $connectedActive, array $connectedIdle, array $sessions, array $breaks, array $modes, int $idleThresholdSeconds): array
-    {
+    private function retroactiveIdleRanges(
+        array $connectedActive,
+        array $connectedIdle,
+        array $computer,
+        array $connectivity,
+        array $sessions,
+        array $breaks,
+        array $modes,
+        int $idleThresholdSeconds,
+    ): array {
         $thresholdMicros = $idleThresholdSeconds * 1_000_000;
+        $continuityGapMicros = 6_000_000;
+        $checkpointReasons = [
+            'authorization_renewal_checkpoint',
+            'authorization_renewed',
+            'classification_changed',
+            'heartbeat_checkpoint',
+            'segment_limit',
+            'synchronization_checkpoint',
+        ];
         $ranges = [];
         foreach ($connectedIdle as [$idleStart]) {
             $candidateStart = $idleStart - $thresholdMicros;
+            $hasActivityBarrier = false;
+            foreach ($computer as [$from, $to, $state]) {
+                if ($state !== 'system_active' && $from < $idleStart && $to > $candidateStart) {
+                    $hasActivityBarrier = true;
+                    break;
+                }
+            }
+            if (! $hasActivityBarrier) {
+                foreach ($connectivity as [$from, $to, $state]) {
+                    if ($state !== 'connected' && $from < $idleStart && $to > $candidateStart) {
+                        $hasActivityBarrier = true;
+                        break;
+                    }
+                }
+            }
             if (! $this->containedByRange($candidateStart, $idleStart, $sessions)
                 || ! $this->containedByMode($candidateStart, $idleStart, $modes, 'SYSTEM_WORK')
                 || $this->overlapsAnyRange($candidateStart, $idleStart, $breaks)
-                || ! $this->continuouslyCoveredBy($candidateStart, $idleStart, $connectedActive)) {
+                || $hasActivityBarrier
+                || ! $this->continuouslyCoveredBy($candidateStart, $idleStart, $connectedActive, $continuityGapMicros, $checkpointReasons)) {
                 continue;
             }
             $ranges[] = [$candidateStart, $idleStart];
@@ -254,22 +303,29 @@ class WorkModeSummaryCalculator
         return false;
     }
 
-    /** @param list<array{0: int, 1: int}> $ranges */
-    private function continuouslyCoveredBy(int $start, int $end, array $ranges): bool
+    /** @param list<array{0: int, 1: int, 2: string|null, 3: string|null}> $ranges
+     *  @param list<string> $checkpointReasons
+     */
+    private function continuouslyCoveredBy(int $start, int $end, array $ranges, int $continuityGapMicros, array $checkpointReasons): bool
     {
         $clipped = [];
-        foreach ($ranges as [$from, $to]) {
+        foreach ($ranges as [$from, $to, , $endReason]) {
             if ($from < $end && $to > $start) {
-                $clipped[] = [max($from, $start), min($to, $end)];
+                $clipped[] = [max($from, $start), min($to, $end), $endReason];
             }
         }
         usort($clipped, static fn (array $left, array $right): int => $left[0] <=> $right[0]);
         $coveredUntil = $start;
-        foreach ($clipped as [$from, $to]) {
+        $previousEndReason = null;
+        foreach ($clipped as [$from, $to, $endReason]) {
             if ($from > $coveredUntil) {
-                return false;
+                $gap = $from - $coveredUntil;
+                if ($gap > $continuityGapMicros || ! in_array($previousEndReason, $checkpointReasons, true)) {
+                    return false;
+                }
             }
             $coveredUntil = max($coveredUntil, $to);
+            $previousEndReason = $endReason;
             if ($coveredUntil >= $end) {
                 return true;
             }

@@ -513,6 +513,11 @@ class SystemWorkDesktopEnforcementTest extends TestCase
             $table->mediumText('value');
             $table->integer('expiration');
         });
+        Schema::create('cache_locks', function (Blueprint $table): void {
+            $table->string('key')->primary();
+            $table->string('owner');
+            $table->bigInteger('expiration')->index();
+        });
         Schema::create('system_settings', function (Blueprint $table): void {
             $table->id();
             $table->string('setting_key')->unique();

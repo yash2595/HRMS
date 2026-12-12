@@ -191,7 +191,7 @@ function snapshot() {
     apiBaseUrl: resolvedUrl,
     portalUrl: resolveEmployeePortalUrl(),
     isPackaged: app.isPackaged,
-    stats: store?.todaySummary(currentBusinessDayBounds.startUtc, currentBusinessDayBounds.endUtc, idleThresholdSeconds) ?? {
+    stats: store?.todaySummary(currentBusinessDayBounds.startUtc, currentBusinessDayBounds.endUtc, idleThresholdSeconds, sampleIntervalSeconds) ?? {
       activeSeconds: 0,
       idleSeconds: 0,
       unverifiedSeconds: 0,

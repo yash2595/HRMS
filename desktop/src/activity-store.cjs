@@ -1,6 +1,15 @@
 const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 
+const CONTINUITY_CHECKPOINT_REASONS = new Set([
+  'authorization_renewal_checkpoint',
+  'authorization_renewed',
+  'classification_changed',
+  'heartbeat_checkpoint',
+  'segment_limit',
+  'synchronization_checkpoint',
+]);
+
 class ActivityStore {
   constructor(filePath) {
     this.database = new DatabaseSync(filePath);
@@ -139,9 +148,9 @@ class ActivityStore {
     `).all(Math.max(1, Math.min(100, Math.trunc(limit))));
   }
 
-  todaySummary(sinceUtcIso, untilUtcIso = new Date().toISOString(), idleThresholdSeconds = 300) {
+  todaySummary(sinceUtcIso, untilUtcIso = new Date().toISOString(), idleThresholdSeconds = 300, sampleIntervalSeconds = 2) {
     const rows = this.database.prepare(`
-      SELECT session_ref, state, connectivity_state, started_at_utc, last_sampled_at_utc, ended_at_utc, duration_seconds, sync_state, sync_rejection, offline_lease_id, server_session_id
+      SELECT session_ref, state, connectivity_state, started_at_utc, last_sampled_at_utc, ended_at_utc, duration_seconds, end_reason, sync_state, sync_rejection, offline_lease_id, server_session_id
       FROM activity_intervals
       WHERE started_at_utc < ?
         AND COALESCE(ended_at_utc, last_sampled_at_utc) > ?
@@ -150,30 +159,89 @@ class ActivityStore {
     const dayEndMs = Date.parse(untilUtcIso);
     const thresholdMs = Number.isInteger(idleThresholdSeconds) && idleThresholdSeconds > 0
       ? idleThresholdSeconds * 1000 : 300_000;
+    const sampleInterval = Number.isInteger(sampleIntervalSeconds) && sampleIntervalSeconds >= 2 && sampleIntervalSeconds <= 5
+      ? sampleIntervalSeconds : 5;
+    // Heartbeat and lease checkpoints can leave a small timestamp gap even
+    // though sampling continues in the same authorized session. Allow one
+    // sample plus a second of scheduling jitter; explicit breaks, lock,
+    // suspension, lost authorization, and offline intervals remain barriers.
+    const continuityGapMs = sampleInterval * 1000 + 1000;
+    const canBridgeGap = (gapMs, endReason) => gapMs <= 0
+      || (gapMs <= continuityGapMs && CONTINUITY_CHECKPOINT_REASONS.has(endReason));
     const intervalRange = (row) => ({
       start: Date.parse(row.started_at_utc),
       end: Date.parse(row.ended_at_utc || row.last_sampled_at_utc),
+      endReason: row.end_reason,
     });
     const connectedActive = rows.filter((row) => row.state === 'active' && row.connectivity_state === 'connected');
+    const connectedIdle = rows.filter((row) => row.state === 'idle' && row.connectivity_state === 'connected');
+    const idleRuns = [];
+    for (const sessionRef of new Set(connectedIdle.map((row) => row.session_ref))) {
+      const sessionRows = rows
+        .filter((row) => row.session_ref === sessionRef)
+        .sort((left, right) => Date.parse(left.started_at_utc) - Date.parse(right.started_at_utc));
+      let currentRun = null;
+      for (const row of sessionRows) {
+        if (row.state !== 'idle' || row.connectivity_state !== 'connected') {
+          currentRun = null;
+          continue;
+        }
+        const range = intervalRange(row);
+        const gapMs = currentRun ? range.start - currentRun.end : Number.POSITIVE_INFINITY;
+        if (currentRun && canBridgeGap(gapMs, currentRun.endReason)) {
+          currentRun.end = Math.max(currentRun.end, range.end);
+          currentRun.endReason = range.endReason;
+        } else {
+          currentRun = { sessionRef, ...range };
+          idleRuns.push(currentRun);
+        }
+      }
+    }
+
     const retroactiveIdleRanges = [];
-    for (const idle of rows) {
-      if (idle.state !== 'idle' || idle.connectivity_state !== 'connected') continue;
-      const { start: idleStart } = intervalRange(idle);
+    for (const idleRun of idleRuns) {
+      const idleStart = idleRun.start;
       const candidateStart = idleStart - thresholdMs;
+      const hasBarrier = rows.some((row) => {
+        if (row.session_ref !== idleRun.sessionRef
+          || (row.state === 'active' && row.connectivity_state === 'connected')) return false;
+        const range = intervalRange(row);
+        return range.start < idleStart && range.end > candidateStart;
+      });
+      if (hasBarrier) continue;
+
       const priorActive = connectedActive
-        .filter((row) => row.session_ref === idle.session_ref)
+        .filter((row) => row.session_ref === idleRun.sessionRef)
         .map(intervalRange)
         .filter((range) => range.start < idleStart && range.end > candidateStart)
-        .map((range) => ({ start: Math.max(candidateStart, range.start), end: Math.min(idleStart, range.end) }))
+        .map((range) => ({
+          start: Math.max(candidateStart, range.start),
+          end: Math.min(idleStart, range.end),
+          endReason: range.endReason,
+        }))
         .sort((left, right) => left.start - right.start);
       let coveredUntil = candidateStart;
+      let previousEndReason = null;
       for (const range of priorActive) {
-        if (range.start > coveredUntil) break;
+        if (range.start > coveredUntil) {
+          if (!canBridgeGap(range.start - coveredUntil, previousEndReason)) break;
+          coveredUntil = range.start;
+        }
         coveredUntil = Math.max(coveredUntil, range.end);
+        previousEndReason = range.endReason;
         if (coveredUntil >= idleStart) break;
       }
-      if (coveredUntil >= idleStart) retroactiveIdleRanges.push({ start: candidateStart, end: idleStart, sessionRef: idle.session_ref });
+      if (coveredUntil >= idleStart) retroactiveIdleRanges.push({ start: candidateStart, end: idleStart, sessionRef: idleRun.sessionRef });
     }
+
+    retroactiveIdleRanges.sort((left, right) => left.sessionRef.localeCompare(right.sessionRef) || left.start - right.start);
+    const mergedRetroactiveIdleRanges = [];
+    for (const range of retroactiveIdleRanges) {
+      const previous = mergedRetroactiveIdleRanges[mergedRetroactiveIdleRanges.length - 1];
+      if (previous?.sessionRef === range.sessionRef && range.start <= previous.end) previous.end = Math.max(previous.end, range.end);
+      else mergedRetroactiveIdleRanges.push({ ...range });
+    }
+
     let activeMilliseconds = 0;
     let idleMilliseconds = 0;
     let unverifiedMilliseconds = 0;
@@ -187,19 +255,26 @@ class ActivityStore {
       const durationMs = Math.max(0, Math.min(intervalEndMs, dayEndMs) - Math.max(intervalStartMs, dayStartMs));
       if (row.connectivity_state !== 'connected') unverifiedMilliseconds += durationMs;
       else if (row.state === 'active') {
-        const retroactiveIdleMs = retroactiveIdleRanges
+        const retroactiveIdleMs = mergedRetroactiveIdleRanges
           .filter((range) => range.sessionRef === row.session_ref)
           .reduce((total, range) => total + Math.max(0,
             Math.min(intervalEndMs, range.end) - Math.max(intervalStartMs, range.start)), 0);
-        idleMilliseconds += retroactiveIdleMs;
         activeMilliseconds += Math.max(0, durationMs - retroactiveIdleMs);
-      } else if (row.state === 'idle') idleMilliseconds += durationMs;
+      }
       const endedAtMs = Date.parse(row.ended_at_utc || '');
       if (row.ended_at_utc && endedAtMs >= dayStartMs && endedAtMs <= dayEndMs) {
         if (row.sync_state === 'synced') syncedCount += 1;
         else if (row.sync_rejection) rejectedCount += 1;
         else if (durationMs >= 1000) pendingCount += 1;
       }
+    }
+    for (const idleRun of idleRuns) {
+      idleMilliseconds += Math.max(0,
+        Math.min(idleRun.end, dayEndMs) - Math.max(idleRun.start, dayStartMs));
+    }
+    for (const range of mergedRetroactiveIdleRanges) {
+      idleMilliseconds += Math.max(0,
+        Math.min(range.end, dayEndMs) - Math.max(range.start, dayStartMs));
     }
     const activeSeconds = Math.floor(activeMilliseconds / 1000);
     const idleSeconds = Math.floor(idleMilliseconds / 1000);
