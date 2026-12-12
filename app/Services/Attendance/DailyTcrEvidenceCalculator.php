@@ -84,6 +84,7 @@ class DailyTcrEvidenceCalculator
             $evidence['schedule_start_at_utc'] ?? null,
             $evidence['schedule_end_at_utc'] ?? null,
             0,
+            max(1, (int) ($evidence['idle_threshold_seconds'] ?? 300)),
         );
         $declaredRegular = $declaredAfterHours = 0;
         foreach ($summaries as $summary) {

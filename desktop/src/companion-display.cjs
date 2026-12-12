@@ -45,7 +45,7 @@ function idleTelemetryPresentation(seconds, thresholdSeconds) {
   const threshold = Number.isInteger(thresholdSeconds) && thresholdSeconds > 0 ? thresholdSeconds : null;
   return {
     label: seconds < 2 ? 'Just now (0s)' : `${Math.floor(seconds)}s ago`,
-    color: threshold !== null && seconds >= threshold ? '#ffd089' : '#5ee0a0',
+    color: threshold !== null && seconds > threshold ? '#ffd089' : '#5ee0a0',
   };
 }
 

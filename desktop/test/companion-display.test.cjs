@@ -57,5 +57,6 @@ test('missing Windows idle telemetry is shown as unavailable instead of false re
 test('idle display reflects whole-second input telemetry and the HRMS threshold', () => {
   assert.deepEqual(idleTelemetryPresentation(0, 300), { label: 'Just now (0s)', color: '#5ee0a0' });
   assert.deepEqual(idleTelemetryPresentation(299.8, 300), { label: '299s ago', color: '#5ee0a0' });
-  assert.deepEqual(idleTelemetryPresentation(300, 300), { label: '300s ago', color: '#ffd089' });
+  assert.deepEqual(idleTelemetryPresentation(300, 300), { label: '300s ago', color: '#5ee0a0' });
+  assert.deepEqual(idleTelemetryPresentation(301, 300), { label: '301s ago', color: '#ffd089' });
 });

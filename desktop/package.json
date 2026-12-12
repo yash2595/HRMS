@@ -1,6 +1,6 @@
 {
   "name": "eev-workforce-desktop",
-  "version": "0.1.12",
+  "version": "0.1.13",
   "private": true,
   "description": "Local Windows feasibility companion for work-mode activity intervals",
   "main": "src/main.cjs",

@@ -57,9 +57,11 @@ function authorize(engine, sessionId, workMode = 'SYSTEM_WORK', connected = true
 test('idle threshold separates active, idle, locked, suspended and unknown telemetry', () => {
   assert.equal(DEFAULT_IDLE_THRESHOLD_SECONDS, 300);
   assert.equal(classifyInactivity(299), 'active');
-  assert.equal(classifyInactivity(300), 'idle');
+  assert.equal(classifyInactivity(300), 'active');
+  assert.equal(classifyInactivity(301), 'idle');
   assert.equal(classifyInactivity(299, 300), 'active');
-  assert.equal(classifyInactivity(300, 300), 'idle');
+  assert.equal(classifyInactivity(300, 300), 'active');
+  assert.equal(classifyInactivity(301, 300), 'idle');
   assert.equal(classifyInactivity(0, 300, { screenLocked: true }), 'unknown');
   assert.equal(classifyInactivity(900, 300, { suspended: true }), 'unknown');
   assert.equal(classifyInactivity(Number.NaN, 300), 'unknown');
@@ -92,8 +94,8 @@ test('delayed idle samples store threshold-accurate boundaries and current total
     assert.equal(active.ended_at_utc, time(310).toISOString());
     assert.equal(idle.started_at_utc, time(310).toISOString());
     assert.deepEqual(store.todaySummary(time(0).toISOString(), time(313).toISOString()), {
-      activeSeconds: 310, idleSeconds: 2, unverifiedSeconds: 0,
-      pendingCount: 1, syncedCount: 0, rejectedCount: 0, productivityPercent: 99,
+      activeSeconds: 10, idleSeconds: 302, unverifiedSeconds: 0,
+      pendingCount: 1, syncedCount: 0, rejectedCount: 0, productivityPercent: 3,
     });
 
     engine.sample('active', time(322), 322_000, time(320));
@@ -101,9 +103,24 @@ test('delayed idle samples store threshold-accurate boundaries and current total
     assert.equal(idle.ended_at_utc, time(320).toISOString());
     assert.equal(active.started_at_utc, time(320).toISOString());
     assert.deepEqual(store.todaySummary(time(0).toISOString(), time(323).toISOString()), {
-      activeSeconds: 312, idleSeconds: 10, unverifiedSeconds: 0,
-      pendingCount: 2, syncedCount: 0, rejectedCount: 0, productivityPercent: 97,
+      activeSeconds: 12, idleSeconds: 310, unverifiedSeconds: 0,
+      pendingCount: 2, syncedCount: 0, rejectedCount: 0, productivityPercent: 4,
     });
+  } finally { cleanup(); }
+});
+
+test('301 seconds without input counts the full 301 seconds as idle in the live companion totals', () => {
+  const { store, cleanup } = fixture();
+  try {
+    store.start({ sessionRef: 'one-session', state: 'active', connectivityState: 'connected', startedAt: time(0).toISOString() });
+    store.end('one-session', time(300).toISOString(), 'idle_transition');
+    store.start({ sessionRef: 'one-session', state: 'idle', connectivityState: 'connected', startedAt: time(300).toISOString() });
+    store.end('one-session', time(301).toISOString(), 'test_checkpoint');
+
+    const summary = store.todaySummary(time(0).toISOString(), time(302).toISOString(), 300);
+    assert.equal(summary.activeSeconds, 0);
+    assert.equal(summary.idleSeconds, 301);
+    assert.equal(summary.productivityPercent, 0);
   } finally { cleanup(); }
 });
 

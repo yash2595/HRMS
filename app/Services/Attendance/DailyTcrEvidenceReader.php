@@ -192,6 +192,7 @@ class DailyTcrEvidenceReader
                 'attendance_day_status' => $day?->status,
                 'schedule_start_at_utc' => $schedule['start_at_utc'] ?? null,
                 'schedule_end_at_utc' => $schedule['end_at_utc'] ?? null,
+                'idle_threshold_seconds' => (int) config('desktop.idle_threshold_seconds', 300),
                 'sessions' => $sessions,
                 'breaks' => $breaks,
                 'modes' => $modes,

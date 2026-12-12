@@ -446,6 +446,9 @@ class WorkModeService
             ->addSelect(['policy_countable' => DB::table('attendance_policy_decisions as decisions')
                 ->select('countable')->whereColumn('decisions.desktop_activity_interval_id', 'desktop_activity_intervals.id')
                 ->orderByDesc('evaluated_at_utc')->orderByDesc('id')->limit(1)])
+            ->addSelect(['policy_count_reason' => DB::table('attendance_policy_decisions as decisions')
+                ->select('count_reason')->whereColumn('decisions.desktop_activity_interval_id', 'desktop_activity_intervals.id')
+                ->orderByDesc('evaluated_at_utc')->orderByDesc('id')->limit(1)])
             ->get(['activity_state', 'connectivity_state', 'started_at_utc', 'ended_at_utc']);
         $sessionRanges = $sessions->map(fn ($row) => ['started_at_utc' => $row->check_in_at_utc, 'ended_at_utc' => $row->check_out_at_utc])->all();
         $breakRanges = $breaks->map(fn ($row) => ['started_at_utc' => $row->started_at_utc, 'ended_at_utc' => $row->ended_at_utc])->all();
@@ -468,12 +471,14 @@ class WorkModeService
                 'activity_state' => $row->activity_state,
                 'connection_state' => $row->connectivity_state,
                 'policy_countable' => $row->policy_countable !== null && (bool) $row->policy_countable,
+                'policy_count_reason' => $row->policy_count_reason,
                 'started_at_utc' => $row->started_at_utc,
                 'ended_at_utc' => $row->ended_at_utc,
             ])->all(),
             is_string($schedule['start_at_utc'] ?? null) ? $schedule['start_at_utc'] : null,
             is_string($schedule['end_at_utc'] ?? null) ? $schedule['end_at_utc'] : null,
             $approvedMinutes,
+            (int) config('desktop.idle_threshold_seconds', 300),
         );
 
         $nowUtc = CarbonImmutable::now('UTC');
@@ -495,11 +500,16 @@ class WorkModeService
             ->addSelect(['policy_countable' => DB::table('attendance_policy_decisions as decisions')
                 ->select('countable')->whereColumn('decisions.desktop_activity_interval_id', 'desktop_activity_intervals.id')
                 ->orderByDesc('evaluated_at_utc')->orderByDesc('id')->limit(1)])
+            ->addSelect(['policy_count_reason' => DB::table('attendance_policy_decisions as decisions')
+                ->select('count_reason')->whereColumn('decisions.desktop_activity_interval_id', 'desktop_activity_intervals.id')
+                ->orderByDesc('evaluated_at_utc')->orderByDesc('id')->limit(1)])
             ->get(['activity_state', 'connectivity_state', 'started_at_utc', 'ended_at_utc']);
         $liveActivityTotals = $liveSessionRanges === [] ? [
             'gross_recorded_seconds' => 0, 'net_recorded_seconds' => 0, 'break_seconds' => 0,
             'system_work_seconds' => 0, 'system_active_seconds' => 0, 'system_idle_seconds' => 0,
-            'offline_seconds' => 0, 'declared_non_system_seconds' => 0, 'unknown_or_unverified_seconds' => 0,
+            'offline_seconds' => 0, 'observed_system_active_seconds' => 0, 'observed_system_idle_seconds' => 0,
+            'observed_offline_seconds' => 0, 'observed_unclassified_seconds' => 0, 'policy_unverified_seconds' => 0,
+            'policy_exclusion_reasons' => [], 'declared_non_system_seconds' => 0, 'unknown_or_unverified_seconds' => 0,
         ] : $this->summaryCalculator->calculateActivity(
             $liveSessionRanges,
             $liveBreaks->map(fn ($r) => ['started_at_utc' => $r->started_at_utc, 'ended_at_utc' => $r->ended_at_utc ?? $nowUtc])
@@ -510,15 +520,17 @@ class WorkModeService
                 'activity_state' => $r->activity_state,
                 'connection_state' => $r->connectivity_state,
                 'policy_countable' => $r->policy_countable !== null && (bool) $r->policy_countable,
+                'policy_count_reason' => $r->policy_count_reason,
                 'started_at_utc' => $r->started_at_utc,
                 'ended_at_utc' => $r->ended_at_utc,
             ])->all(),
             is_string($schedule['start_at_utc'] ?? null) ? $schedule['start_at_utc'] : null,
             is_string($schedule['end_at_utc'] ?? null) ? $schedule['end_at_utc'] : null,
             $approvedMinutes,
+            (int) config('desktop.idle_threshold_seconds', 300),
         );
-        $liveActiveSec = (int) ($liveActivityTotals['system_active_seconds'] ?? 0);
-        $liveIdleSec = (int) ($liveActivityTotals['system_idle_seconds'] ?? 0);
+        $liveActiveSec = (int) ($liveActivityTotals['observed_system_active_seconds'] ?? $liveActivityTotals['system_active_seconds'] ?? 0);
+        $liveIdleSec = (int) ($liveActivityTotals['observed_system_idle_seconds'] ?? $liveActivityTotals['system_idle_seconds'] ?? 0);
         $liveProductivityPct = ($liveActiveSec + $liveIdleSec) > 0
             ? (int) round(($liveActiveSec / ($liveActiveSec + $liveIdleSec)) * 100)
             : null;
@@ -570,6 +582,9 @@ class WorkModeService
             ->addSelect(['policy_countable' => DB::table('attendance_policy_decisions as decisions')
                 ->select('countable')->whereColumn('decisions.desktop_activity_interval_id', 'desktop_activity_intervals.id')
                 ->orderByDesc('evaluated_at_utc')->orderByDesc('id')->limit(1)])
+            ->addSelect(['policy_count_reason' => DB::table('attendance_policy_decisions as decisions')
+                ->select('count_reason')->whereColumn('decisions.desktop_activity_interval_id', 'desktop_activity_intervals.id')
+                ->orderByDesc('evaluated_at_utc')->orderByDesc('id')->limit(1)])
             ->get(['attendance_session_id', 'activity_state', 'connectivity_state', 'started_at_utc', 'ended_at_utc'])->groupBy('attendance_session_id');
         $approved = DB::table('overtime_requests')->whereIn('attendance_day_id', $dayIds)->where('status', 'approved')
             ->groupBy('attendance_day_id')->select('attendance_day_id')->selectRaw('SUM(approved_minutes) AS minutes')
@@ -596,6 +611,7 @@ class WorkModeService
                     'activity_state' => $interval->activity_state,
                     'connection_state' => $interval->connectivity_state,
                     'policy_countable' => $interval->policy_countable !== null && (bool) $interval->policy_countable,
+                    'policy_count_reason' => $interval->policy_count_reason,
                     'started_at_utc' => $interval->started_at_utc,
                     'ended_at_utc' => $interval->ended_at_utc,
                 ])->all();
@@ -614,6 +630,7 @@ class WorkModeService
                     is_string($schedule['start_at_utc'] ?? null) ? $schedule['start_at_utc'] : null,
                     is_string($schedule['end_at_utc'] ?? null) ? $schedule['end_at_utc'] : null,
                     (int) ($approved->get($day->getKey()) ?? 0),
+                    (int) config('desktop.idle_threshold_seconds', 300),
                 ),
                 'work_summary_status' => $status ?? 'not_ready',
                 'pending_summary_exception' => $status === 'pending',

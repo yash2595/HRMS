@@ -196,8 +196,8 @@ export function EmployeeWorkspaceDashboard({
   const dailyActivityQuery = useQuery({
     queryKey: ['employee-daily-activity', userId, todayStr],
     queryFn: () => api<DailyActivityPayload>(`/api/v1/attendance/me/days/${todayStr}/work-mode-summary`),
-    staleTime: 20_000,
-    refetchInterval: activeSession ? 30_000 : 120_000,
+    staleTime: activeSession ? 5_000 : 20_000,
+    refetchInterval: activeSession ? 10_000 : 120_000,
     refetchIntervalInBackground: false,
     retry: false,
   });
@@ -583,9 +583,6 @@ export function EmployeeWorkspaceDashboard({
   const completedAct = asRecord(activitySummary.activity);
   const liveAct = asRecord(activitySummary.live_activity);
   const actSource = Object.keys(liveAct).length > 0 ? liveAct : completedAct;
-  const presenceDevice = presenceQuery.data?.data?.[0];
-  const hasLivePresenceTotals = typeof presenceDevice?.today_active_seconds === 'number'
-    && typeof presenceDevice?.today_idle_seconds === 'number';
   const liveBreakSeconds = Number(actSource.break_seconds);
   const displayBreakSeconds = workdayBreakSeconds > 0
     ? workdayBreakSeconds
@@ -596,23 +593,32 @@ export function EmployeeWorkspaceDashboard({
   const breakAllowed = Number(breakSummary.scheduled_allowance_minutes ?? 45) || 45;
   const breakPercent = Math.min(100, Math.round((displayBreakSeconds / (breakAllowed * 60)) * 100));
 
-  const sysSec = hasLivePresenceTotals
-    ? Number(presenceDevice?.today_active_seconds)
-    : Number(actSource.system_active_seconds ?? (Number(actSource.active_minutes ?? 0) * 60));
-  const idleSec = hasLivePresenceTotals
-    ? Number(presenceDevice?.today_idle_seconds)
-    : Number(actSource.system_idle_seconds ?? (Number(actSource.idle_minutes ?? 0) * 60));
+  // Electron-observed time is evidence, while system_active/idle_seconds are
+  // policy-countable work. Showing the latter as device activity hid all valid
+  // telemetry whenever a shift or office-location policy still needed review.
+  const sysSec = Number(actSource.observed_system_active_seconds
+    ?? actSource.system_active_seconds ?? (Number(actSource.active_minutes ?? 0) * 60));
+  const idleSec = Number(actSource.observed_system_idle_seconds
+    ?? actSource.system_idle_seconds ?? (Number(actSource.idle_minutes ?? 0) * 60));
   const nonSysSec = Number(actSource.declared_non_system_seconds ?? (Number(classification.non_system_work_minutes ?? 0) * 60));
   const brkSec = Number(actSource.break_seconds ?? (Number(classification.break_minutes ?? breakRecorded ?? 0) * 60));
-  const offSec = Number(actSource.offline_seconds ?? 0) + Number(actSource.unknown_or_unverified_seconds ?? 0);
+  const observedOffline = actSource.observed_offline_seconds;
+  const observedUnclassified = actSource.observed_unclassified_seconds;
+  const offSec = observedOffline !== undefined && observedUnclassified !== undefined
+    ? Number(observedOffline) + Number(observedUnclassified)
+    : Number(actSource.offline_seconds ?? 0) + Number(actSource.unknown_or_unverified_seconds ?? 0);
+  const policyUnverifiedSec = Number(actSource.policy_unverified_seconds ?? 0);
+  const policyExclusionReasons = asRecord(actSource.policy_exclusion_reasons);
+  const policyExclusionReasonLabels = Object.entries(policyExclusionReasons)
+    .filter(([, seconds]) => Number(seconds) > 0)
+    .map(([reason]) => formatEnumText(reason.toLowerCase()));
   const totalBreakDownSec = sysSec + idleSec + nonSysSec + brkSec + offSec;
   const pctOf = (v: number) => (totalBreakDownSec > 0 ? Math.round((v / totalBreakDownSec) * 100) : 0);
-  const fmtSecOrMin = (s: number) => (s > 0 && s < 60 ? `${s}s` : formatMinutesCompact(Math.round(s / 60)));
-  const liveProductivityPct = hasLivePresenceTotals
-    ? (presenceDevice?.today_productivity_percent ?? null)
-    : (sysSec + idleSec) > 0
-      ? Math.round((sysSec / (sysSec + idleSec)) * 100)
-      : null;
+  const fmtSecOrMin = (s: number) => formatSecondsClock(Math.floor(Math.max(0, s)));
+  const liveProductivityPct = (sysSec + idleSec) > 0
+    ? Math.round((sysSec / (sysSec + idleSec)) * 100)
+    : null;
+  const presenceDevice = presenceQuery.data?.data?.[0];
 
   // Weekly attendance bar data from real /api/v1/attendance/me/days
   const weeklyBars = useMemo(() => {
@@ -1031,7 +1037,7 @@ export function EmployeeWorkspaceDashboard({
                   <span>Activity Breakdown</span>
                 </span>
               </h3>
-              <small>Today&apos;s desktop &amp; session breakdown</small>
+              <small>Electron observed activity; attendance-policy status is shown separately</small>
             </div>
             {liveProductivityPct !== null && (
               <span className="pill" style={{ '--c': liveProductivityPct >= 75 ? '#1f9d63' : '#d98a1f' } as CSSProperties}>
@@ -1051,6 +1057,12 @@ export function EmployeeWorkspaceDashboard({
               { label: 'Offline/Unverified', value: offSec, color: '#7d8f89', displayValue: `${pctOf(offSec)}% · ${fmtSecOrMin(offSec)}` },
             ]}
           />
+          {policyUnverifiedSec > 0 && (
+            <p role="status" style={{ margin: '10px 4px 0', color: '#a66a13', fontSize: 12, lineHeight: 1.5 }}>
+              EEV observed {fmtSecOrMin(sysSec)} active and {fmtSecOrMin(idleSec)} idle. HRMS has not counted {fmtSecOrMin(policyUnverifiedSec)} under attendance policy
+              {policyExclusionReasonLabels.length > 0 ? ` (${policyExclusionReasonLabels.join(', ')}).` : '.'}
+            </p>
+          )}
         </section>
 
         <section className="c">

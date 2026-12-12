@@ -30,6 +30,23 @@ function mockApiFetch(desktopStatusData: Record<string, unknown>) {
     if (url.includes('/api/v1/dashboard')) {
       return okJson({ data: { meetings: [], tasks: [] } });
     }
+    if (url.includes('/work-mode-summary')) {
+      const workDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
+      return okJson({ data: {
+        work_date: workDate,
+        activity: { system_active_seconds: 0, system_idle_seconds: 0 },
+        live_activity: {
+          observed_system_active_seconds: 2,
+          observed_system_idle_seconds: 301,
+          observed_offline_seconds: 0,
+          observed_unclassified_seconds: 0,
+          policy_unverified_seconds: 301,
+          policy_exclusion_reasons: { NO_SHIFT_ASSIGNED: 301 },
+          break_seconds: 0,
+          declared_non_system_seconds: 0,
+        },
+      } });
+    }
     if (url.includes('/api/v1/attendance/me/days')) {
       return okJson({ data: { data: [] } });
     }
@@ -96,6 +113,22 @@ describe('EmployeeWorkspaceDashboard Clock in desktop guard', () => {
     await waitFor(() => {
       expect((screen.getByRole('button', { name: 'Clock in' }) as HTMLButtonElement).disabled).toBe(false);
     });
+  });
+
+  it('shows Electron-observed seconds and explains why policy excluded telemetry', async () => {
+    mockApiFetch({ connected: true, state: 'connected' });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <EmployeeWorkspaceDashboard name="Bhardwaj" userId={7} officeId={1} />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText(/EEV observed 00:00:02 active and 00:05:01 idle/i)).toBeTruthy();
+    expect(screen.getByRole('status').textContent).toContain('No shift assigned');
   });
 
   it('checks attendance state and retries once after a Render 502 restart', async () => {

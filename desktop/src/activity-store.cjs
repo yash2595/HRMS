@@ -139,15 +139,41 @@ class ActivityStore {
     `).all(Math.max(1, Math.min(100, Math.trunc(limit))));
   }
 
-  todaySummary(sinceUtcIso, untilUtcIso = new Date().toISOString()) {
+  todaySummary(sinceUtcIso, untilUtcIso = new Date().toISOString(), idleThresholdSeconds = 300) {
     const rows = this.database.prepare(`
-      SELECT state, connectivity_state, started_at_utc, last_sampled_at_utc, ended_at_utc, duration_seconds, sync_state, sync_rejection, offline_lease_id, server_session_id
+      SELECT session_ref, state, connectivity_state, started_at_utc, last_sampled_at_utc, ended_at_utc, duration_seconds, sync_state, sync_rejection, offline_lease_id, server_session_id
       FROM activity_intervals
       WHERE started_at_utc < ?
         AND COALESCE(ended_at_utc, last_sampled_at_utc) > ?
     `).all(untilUtcIso, sinceUtcIso);
     const dayStartMs = Date.parse(sinceUtcIso);
     const dayEndMs = Date.parse(untilUtcIso);
+    const thresholdMs = Number.isInteger(idleThresholdSeconds) && idleThresholdSeconds > 0
+      ? idleThresholdSeconds * 1000 : 300_000;
+    const intervalRange = (row) => ({
+      start: Date.parse(row.started_at_utc),
+      end: Date.parse(row.ended_at_utc || row.last_sampled_at_utc),
+    });
+    const connectedActive = rows.filter((row) => row.state === 'active' && row.connectivity_state === 'connected');
+    const retroactiveIdleRanges = [];
+    for (const idle of rows) {
+      if (idle.state !== 'idle' || idle.connectivity_state !== 'connected') continue;
+      const { start: idleStart } = intervalRange(idle);
+      const candidateStart = idleStart - thresholdMs;
+      const priorActive = connectedActive
+        .filter((row) => row.session_ref === idle.session_ref)
+        .map(intervalRange)
+        .filter((range) => range.start < idleStart && range.end > candidateStart)
+        .map((range) => ({ start: Math.max(candidateStart, range.start), end: Math.min(idleStart, range.end) }))
+        .sort((left, right) => left.start - right.start);
+      let coveredUntil = candidateStart;
+      for (const range of priorActive) {
+        if (range.start > coveredUntil) break;
+        coveredUntil = Math.max(coveredUntil, range.end);
+        if (coveredUntil >= idleStart) break;
+      }
+      if (coveredUntil >= idleStart) retroactiveIdleRanges.push({ start: candidateStart, end: idleStart, sessionRef: idle.session_ref });
+    }
     let activeMilliseconds = 0;
     let idleMilliseconds = 0;
     let unverifiedMilliseconds = 0;
@@ -160,8 +186,14 @@ class ActivityStore {
       if (!Number.isFinite(intervalStartMs) || !Number.isFinite(intervalEndMs)) continue;
       const durationMs = Math.max(0, Math.min(intervalEndMs, dayEndMs) - Math.max(intervalStartMs, dayStartMs));
       if (row.connectivity_state !== 'connected') unverifiedMilliseconds += durationMs;
-      else if (row.state === 'active') activeMilliseconds += durationMs;
-      else if (row.state === 'idle') idleMilliseconds += durationMs;
+      else if (row.state === 'active') {
+        const retroactiveIdleMs = retroactiveIdleRanges
+          .filter((range) => range.sessionRef === row.session_ref)
+          .reduce((total, range) => total + Math.max(0,
+            Math.min(intervalEndMs, range.end) - Math.max(intervalStartMs, range.start)), 0);
+        idleMilliseconds += retroactiveIdleMs;
+        activeMilliseconds += Math.max(0, durationMs - retroactiveIdleMs);
+      } else if (row.state === 'idle') idleMilliseconds += durationMs;
       const endedAtMs = Date.parse(row.ended_at_utc || '');
       if (row.ended_at_utc && endedAtMs >= dayStartMs && endedAtMs <= dayEndMs) {
         if (row.sync_state === 'synced') syncedCount += 1;

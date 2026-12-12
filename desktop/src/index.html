@@ -107,7 +107,7 @@
           <strong id="idle-threshold-value">Waiting for HRMS policy…</strong>
         </div>
         <label>Sampling interval (seconds)<input id="sample-interval" type="number" min="2" max="5" step="1" value="2"></label>
-        <p class="hint full-span">Live status refreshes every 2–5 seconds. Windows reports the last-input age in whole seconds; idle/active changes are timestamped at the estimated HRMS threshold or input time.</p>
+        <p class="hint full-span">Live status refreshes every 2–5 seconds. Windows reports the last-input age in whole seconds; once it exceeds the HRMS idle threshold, live totals count the uninterrupted no-input window from its start as idle. Interval records remain unchanged for audit.</p>
         <label id="api-url-wrap" class="full-span">HRMS Server URL<input id="api-base-url" type="url" placeholder="http://127.0.0.1:8000"></label>
       </div>
       <div class="controls">

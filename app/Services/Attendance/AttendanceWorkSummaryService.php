@@ -127,6 +127,7 @@ class AttendanceWorkSummaryService
                 is_string($schedule['start_at_utc'] ?? null) ? $schedule['start_at_utc'] : null,
                 is_string($schedule['end_at_utc'] ?? null) ? $schedule['end_at_utc'] : null,
                 0,
+                (int) config('desktop.idle_threshold_seconds', 300),
             );
             $netLimit = intdiv((int) $durations['net_recorded_seconds'], 60);
             // Without a historical schedule, allocations remain employee-declared, never inferred as overtime.
@@ -360,6 +361,7 @@ class AttendanceWorkSummaryService
             is_string($schedule['start_at_utc'] ?? null) ? $schedule['start_at_utc'] : null,
             is_string($schedule['end_at_utc'] ?? null) ? $schedule['end_at_utc'] : null,
             0,
+            (int) config('desktop.idle_threshold_seconds', 300),
         );
     }
 

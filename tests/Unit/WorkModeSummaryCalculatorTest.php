@@ -42,8 +42,8 @@ class WorkModeSummaryCalculatorTest extends TestCase
 
             self::assertSame($hours * 3600, $result['gross_recorded_seconds']);
             self::assertSame($hours * 300, $result['break_seconds']);
-            self::assertSame($hours * 900, $result['system_active_seconds']);
-            self::assertSame($hours * 480, $result['system_idle_seconds']);
+            self::assertSame($hours * 300, $result['system_active_seconds']);
+            self::assertSame($hours * 1080, $result['system_idle_seconds']);
             self::assertSame($hours * 300, $result['offline_seconds']);
             self::assertSame($hours * 1200, $result['declared_non_system_seconds']);
             self::assertSame($hours * 420, $result['unknown_or_unverified_seconds']);
@@ -79,8 +79,8 @@ class WorkModeSummaryCalculatorTest extends TestCase
         self::assertSame(18000, $result['gross_recorded_seconds']);
         self::assertSame(16200, $result['net_recorded_seconds']);
         self::assertSame(1800, $result['break_seconds']);
-        self::assertSame(3600, $result['system_active_seconds']);
-        self::assertSame(1800, $result['system_idle_seconds']);
+        self::assertSame(3300, $result['system_active_seconds']);
+        self::assertSame(2100, $result['system_idle_seconds']);
         self::assertSame(3600, $result['declared_non_system_seconds']);
         self::assertSame(7200, $result['unknown_or_unverified_seconds']);
         self::assertSame(12600, $result['regular_work_seconds']);
@@ -104,8 +104,8 @@ class WorkModeSummaryCalculatorTest extends TestCase
             0,
         );
 
-        self::assertSame(900, $result['system_active_seconds']);
-        self::assertSame(900, $result['system_idle_seconds']);
+        self::assertSame(600, $result['system_active_seconds']);
+        self::assertSame(1200, $result['system_idle_seconds']);
         self::assertSame(1800, $result['unknown_or_unverified_seconds']);
         self::assertNull($result['regular_work_seconds']);
         self::assertNull($result['recorded_outside_schedule_seconds']);
@@ -152,6 +152,80 @@ class WorkModeSummaryCalculatorTest extends TestCase
         self::assertSame(1800, $result['system_work_seconds']);
         self::assertSame(1800, $result['system_active_seconds']);
         self::assertSame(1800, $result['unknown_or_unverified_seconds']);
+    }
+
+    public function test_threshold_crossing_backfills_the_full_no_input_window_into_idle_time(): void
+    {
+        $result = (new WorkModeSummaryCalculator)->calculateActivity(
+            [['started_at_utc' => '2026-12-01T09:00:00Z', 'ended_at_utc' => '2026-12-01T10:00:00Z']],
+            [],
+            [['mode' => 'SYSTEM_WORK', 'started_at_utc' => '2026-12-01T09:00:00Z', 'ended_at_utc' => '2026-12-01T10:00:00Z']],
+            [
+                ['activity_state' => 'system_active', 'connection_state' => 'connected', 'policy_countable' => true,
+                    'started_at_utc' => '2026-12-01T09:00:00Z', 'ended_at_utc' => '2026-12-01T09:05:00Z'],
+                ['activity_state' => 'system_idle', 'connection_state' => 'connected', 'policy_countable' => true,
+                    'started_at_utc' => '2026-12-01T09:05:00Z', 'ended_at_utc' => '2026-12-01T09:05:01Z'],
+            ],
+            null,
+            null,
+            0,
+            300,
+        );
+
+        self::assertSame(0, $result['system_active_seconds']);
+        self::assertSame(301, $result['system_idle_seconds']);
+        self::assertSame(0, $result['observed_system_active_seconds']);
+        self::assertSame(301, $result['observed_system_idle_seconds']);
+    }
+
+    public function test_observed_activity_remains_visible_when_hrms_policy_does_not_count_it(): void
+    {
+        $result = (new WorkModeSummaryCalculator)->calculateActivity(
+            [['started_at_utc' => '2026-12-01T09:00:00Z', 'ended_at_utc' => '2026-12-01T10:00:00Z']],
+            [],
+            [['mode' => 'SYSTEM_WORK', 'started_at_utc' => '2026-12-01T09:00:00Z', 'ended_at_utc' => '2026-12-01T10:00:00Z']],
+            [
+                ['activity_state' => 'system_active', 'connection_state' => 'connected', 'policy_countable' => false,
+                    'policy_count_reason' => 'NO_SHIFT_ASSIGNED', 'started_at_utc' => '2026-12-01T09:00:00Z', 'ended_at_utc' => '2026-12-01T09:05:00Z'],
+                ['activity_state' => 'system_idle', 'connection_state' => 'connected', 'policy_countable' => false,
+                    'policy_count_reason' => 'NO_SHIFT_ASSIGNED', 'started_at_utc' => '2026-12-01T09:05:00Z', 'ended_at_utc' => '2026-12-01T09:10:00Z'],
+            ],
+            null,
+            null,
+            0,
+            300,
+        );
+
+        self::assertSame(0, $result['system_active_seconds']);
+        self::assertSame(0, $result['system_idle_seconds']);
+        self::assertSame(0, $result['system_work_seconds']);
+        self::assertSame(600, $result['observed_system_idle_seconds']);
+        self::assertSame(600, $result['policy_unverified_seconds']);
+        self::assertSame(600, $result['policy_exclusion_reasons']['NO_SHIFT_ASSIGNED']);
+    }
+
+    public function test_threshold_backfill_does_not_cross_a_break_or_activity_gap(): void
+    {
+        $calculator = new WorkModeSummaryCalculator;
+        $sessions = [['started_at_utc' => '2026-12-01T09:00:00Z', 'ended_at_utc' => '2026-12-01T10:00:00Z']];
+        $modes = [['mode' => 'SYSTEM_WORK', 'started_at_utc' => '2026-12-01T09:00:00Z', 'ended_at_utc' => '2026-12-01T10:00:00Z']];
+        $activity = [
+            ['activity_state' => 'system_active', 'connection_state' => 'connected', 'policy_countable' => true,
+                'started_at_utc' => '2026-12-01T09:00:00Z', 'ended_at_utc' => '2026-12-01T09:04:00Z'],
+            ['activity_state' => 'system_idle', 'connection_state' => 'connected', 'policy_countable' => true,
+                'started_at_utc' => '2026-12-01T09:05:00Z', 'ended_at_utc' => '2026-12-01T09:06:00Z'],
+        ];
+        $withGap = $calculator->calculateActivity($sessions, [], $modes, $activity, null, null, 0, 300);
+        $withBreak = $calculator->calculateActivity($sessions, [
+            ['started_at_utc' => '2026-12-01T09:02:00Z', 'ended_at_utc' => '2026-12-01T09:03:00Z'],
+        ], $modes, [
+            ...$activity,
+            ['activity_state' => 'system_active', 'connection_state' => 'connected', 'policy_countable' => true,
+                'started_at_utc' => '2026-12-01T09:04:00Z', 'ended_at_utc' => '2026-12-01T09:05:00Z'],
+        ], null, null, 0, 300);
+
+        self::assertSame(60, $withGap['observed_system_idle_seconds']);
+        self::assertSame(60, $withBreak['observed_system_idle_seconds']);
     }
 
     public function test_activity_without_a_policy_decision_is_not_countable(): void
