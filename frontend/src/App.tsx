@@ -739,7 +739,6 @@ export function App() {
   const changeWorkspace = useMutation({ mutationFn: switchWorkspace, onSuccess: async (active) => {
     setDesktopHandoff(null);
     autoHandoffKeyRef.current = null;
-    autoHandoffRetryCountRef.current = 0;
     queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== 'me' });
     queryClient.setQueryData<CurrentUser>(['me'], (previous) => previous ? { ...previous, active_workspace: active } : previous);
     await queryClient.invalidateQueries({ queryKey: ['me'] }); navigate('/'); setSwitchError(''); setMenuOpen(false);
@@ -751,7 +750,6 @@ export function App() {
     }
   }, [user, role, changeWorkspace.isIdle, mutateWorkspace]);
   const autoHandoffKeyRef = useRef<string | null>(null);
-  const autoHandoffRetryCountRef = useRef(0);
   const refreshDesktop = useMutation({
     mutationFn: (deviceId?: number) => issueDesktopHandoff(deviceId),
     retry: (failureCount, error) => failureCount < 2 && (!(error instanceof ApiError) || error.status >= 500),
@@ -835,11 +833,10 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [desktopHandoffRetryAt]);
   useEffect(() => {
-    if (desktopHeartbeatFresh || desktopHandoff?.status !== 'launch_ready' || autoHandoffRetryCountRef.current >= 1) return;
+    if (desktopHeartbeatFresh || desktopHandoff?.status !== 'launch_ready') return;
     const expiresAt = Date.parse(desktopHandoff.expires_at_utc ?? '');
     if (!Number.isFinite(expiresAt)) return;
     const timer = window.setTimeout(() => {
-      autoHandoffRetryCountRef.current += 1;
       autoHandoffKeyRef.current = null;
       setDesktopHandoff((current) => current === desktopHandoff ? null : current);
     }, Math.max(0, expiresAt - Date.now() + 100));
@@ -882,7 +879,6 @@ export function App() {
     desktopHandoffRetryAtRef.current = 0;
     setDesktopHandoffRetryAt(0);
     autoHandoffKeyRef.current = null;
-    autoHandoffRetryCountRef.current = 0;
     const authenticatedUser = await currentUser();
     queryClient.setQueryData(['me'], authenticatedUser);
     if (roleFromWorkspace(authenticatedUser.active_workspace) === 'Employee') requestFirstDesktopInstallerDownload();
