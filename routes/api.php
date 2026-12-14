@@ -1,16 +1,15 @@
 <?php
 
+use App\Http\Controllers\Api\V1\AdminAttendanceController;
 use App\Http\Controllers\Api\V1\AdminConfigurationController;
+use App\Http\Controllers\Api\V1\AdminDashboardController;
 use App\Http\Controllers\Api\V1\AiAssistantController;
 use App\Http\Controllers\Api\V1\AssetController;
-use App\Http\Controllers\Api\V1\AdminAttendanceController;
 use App\Http\Controllers\Api\V1\AttendanceCorrectionController;
 use App\Http\Controllers\Api\V1\AttendanceDiscrepancyController;
 use App\Http\Controllers\Api\V1\AttendanceQueryController;
 use App\Http\Controllers\Api\V1\AttendanceReconciliationController;
-use App\Http\Controllers\Api\V1\AdminDashboardController;
 use App\Http\Controllers\Api\V1\AttendanceSessionController;
-use App\Http\Controllers\Api\V1\DesktopClockInExemptionController;
 use App\Http\Controllers\Api\V1\AttendanceWorkSummaryController;
 use App\Http\Controllers\Api\V1\BiometricDeviceIngestionController;
 use App\Http\Controllers\Api\V1\BiometricManagementController;
@@ -18,6 +17,7 @@ use App\Http\Controllers\Api\V1\CalendarController;
 use App\Http\Controllers\Api\V1\CentralApprovalController;
 use App\Http\Controllers\Api\V1\CompensationController;
 use App\Http\Controllers\Api\V1\DesktopActivityController;
+use App\Http\Controllers\Api\V1\DesktopClockInExemptionController;
 use App\Http\Controllers\Api\V1\DesktopDeviceController;
 use App\Http\Controllers\Api\V1\DesktopPresenceController;
 use App\Http\Controllers\Api\V1\DesktopSessionLifecycleController;
@@ -33,8 +33,8 @@ use App\Http\Controllers\Api\V1\EmployeeProvisioningController;
 use App\Http\Controllers\Api\V1\EmployeeWfhRequestController;
 use App\Http\Controllers\Api\V1\HolidayManagementController;
 use App\Http\Controllers\Api\V1\LeaveManagementController;
-use App\Http\Controllers\Api\V1\LoginGeofenceExemptionController;
 use App\Http\Controllers\Api\V1\LegacyAttendanceSessionController;
+use App\Http\Controllers\Api\V1\LoginGeofenceExemptionController;
 use App\Http\Controllers\Api\V1\MeController;
 use App\Http\Controllers\Api\V1\MeetingController;
 use App\Http\Controllers\Api\V1\MfaController;
@@ -538,6 +538,8 @@ Route::prefix('v1')
 
         Route::get('/biometric/devices/{device}/employee-mappings', [BiometricManagementController::class, 'mappingHistory'])
             ->whereNumber('device')->name('api.v1.biometric.devices.mappings.index');
+        Route::get('/biometric/devices/{device}/unmapped-identifiers', [BiometricManagementController::class, 'unmappedIdentifiers'])
+            ->whereNumber('device')->middleware('throttle:60,1')->name('api.v1.biometric.devices.unmapped-identifiers');
         Route::post('/biometric/devices/{device}/employee-mappings', [BiometricManagementController::class, 'assignMapping'])
             ->whereNumber('device')->middleware('throttle:20,1')->name('api.v1.biometric.devices.mappings.store');
         Route::post('/biometric/employee-mappings/{mapping}/cancel', [BiometricManagementController::class, 'cancelMapping'])
@@ -546,6 +548,18 @@ Route::prefix('v1')
             ->whereNumber('device')->middleware('throttle:10,1')->name('api.v1.biometric.imports.preview');
         Route::post('/biometric/devices/{device}/attendance-imports/confirm', [BiometricManagementController::class, 'confirmImport'])
             ->whereNumber('device')->middleware('throttle:10,1')->name('api.v1.biometric.imports.confirm');
+        Route::post('/biometric/devices/{device}/historical-imports', [BiometricManagementController::class, 'uploadHistoricalImport'])
+            ->whereNumber('device')->middleware('throttle:5,1')->name('api.v1.biometric.historical-imports.store');
+        Route::post('/biometric/historical-imports/{import}/confirm', [BiometricManagementController::class, 'confirmHistoricalImport'])
+            ->whereNumber('import')->middleware('throttle:10,1')->name('api.v1.biometric.historical-imports.confirm');
+        Route::post('/biometric/historical-imports/{import}/resume', [BiometricManagementController::class, 'resumeHistoricalImport'])
+            ->whereNumber('import')->middleware('throttle:10,1')->name('api.v1.biometric.historical-imports.resume');
+        Route::get('/biometric/historical-imports/{import}', [BiometricManagementController::class, 'showHistoricalImport'])
+            ->whereNumber('import')->middleware('throttle:60,1')->name('api.v1.biometric.historical-imports.show');
+        Route::get('/biometric/historical-imports/{import}/records', [BiometricManagementController::class, 'historicalImportRecords'])
+            ->whereNumber('import')->middleware('throttle:60,1')->name('api.v1.biometric.historical-imports.records');
+        Route::get('/biometric/historical-imports/{import}/source', [BiometricManagementController::class, 'downloadHistoricalImportSource'])
+            ->whereNumber('import')->middleware('throttle:10,1')->name('api.v1.biometric.historical-imports.source');
         Route::get('/biometric/devices/{device}/ingestion-batches', [BiometricManagementController::class, 'indexBatches'])
             ->whereNumber('device')->name('api.v1.biometric.batches.index');
         Route::get('/biometric/ingestion-batches/{batch}', [BiometricManagementController::class, 'showBatch'])

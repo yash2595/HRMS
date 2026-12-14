@@ -16,6 +16,7 @@ use App\Services\Biometrics\BiometricMappingService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class BiometricManagementController extends Controller
 {
@@ -94,6 +95,17 @@ class BiometricManagementController extends Controller
         ]);
     }
 
+    public function unmappedIdentifiers(Request $request, int $device, BiometricMappingService $mappings): JsonResponse
+    {
+        $filters = $request->validate(['per_page' => ['sometimes', 'integer', 'min:1', 'max:100']]);
+        $page = $mappings->unmappedIdentifiers($this->user($request), $device, (int) ($filters['per_page'] ?? 50));
+
+        return response()->json([
+            'data' => $page->items(),
+            'meta' => $this->paginationMeta($page),
+        ])->header('Cache-Control', 'no-store');
+    }
+
     public function assignMapping(Request $request, int $device, BiometricMappingService $mappings): JsonResponse
     {
         $data = $request->validate([
@@ -146,13 +158,66 @@ class BiometricManagementController extends Controller
         return response()->json(['data' => $this->batchData($batch)]);
     }
 
+    public function uploadHistoricalImport(Request $request, int $device, BiometricAttendanceImportService $imports): JsonResponse
+    {
+        $maxKilobytes = (int) ceil((int) config('biometric-historical-import.max_file_bytes', 52428800) / 1024);
+        $data = $request->validate(['file' => ['required', 'file', 'max:'.$maxKilobytes]]);
+        $file = $data['file'];
+        abort_unless($file instanceof UploadedFile, 422);
+
+        return response()->json(['data' => $imports->uploadHistorical($this->user($request), $device, $file)], 201)
+            ->header('Cache-Control', 'no-store');
+    }
+
+    public function confirmHistoricalImport(Request $request, int $import, BiometricAttendanceImportService $imports): JsonResponse
+    {
+        $result = $imports->confirmHistorical($this->user($request), $import, $this->workspaceRoleId($request));
+
+        return response()->json(['data' => $imports->historicalImportData($result)])->header('Cache-Control', 'no-store');
+    }
+
+    public function resumeHistoricalImport(Request $request, int $import, BiometricAttendanceImportService $imports): JsonResponse
+    {
+        $result = $imports->resumeHistorical($this->user($request), $import, $this->workspaceRoleId($request));
+
+        return response()->json(['data' => $imports->historicalImportData($result)])->header('Cache-Control', 'no-store');
+    }
+
+    public function showHistoricalImport(Request $request, int $import, BiometricAttendanceImportService $imports): JsonResponse
+    {
+        return response()->json(['data' => $imports->historicalImportData($imports->historicalImport($this->user($request), $import))])
+            ->header('Cache-Control', 'no-store');
+    }
+
+    public function historicalImportRecords(Request $request, int $import, BiometricAttendanceImportService $imports): JsonResponse
+    {
+        $filters = $request->validate(['per_page' => ['sometimes', 'integer', 'min:1', 'max:100']]);
+        $page = $imports->historicalRecords($this->user($request), $import, (int) ($filters['per_page'] ?? 50));
+
+        return response()->json([
+            'data' => $page->items(),
+            'meta' => $this->paginationMeta($page),
+        ])->header('Cache-Control', 'no-store');
+    }
+
+    public function downloadHistoricalImportSource(Request $request, int $import, BiometricAttendanceImportService $imports): StreamedResponse
+    {
+        return $imports->historicalSource($this->user($request), $import);
+    }
+
     public function indexBatches(Request $request, int $device, BiometricIngestionService $ingestion): JsonResponse
     {
         $filters = $request->validate(['per_page' => ['sometimes', 'integer', 'min:1', 'max:100']]);
         $page = $ingestion->batches($this->user($request), $device, (int) ($filters['per_page'] ?? 20));
+        $historicalImports = app(BiometricAttendanceImportService::class)
+            ->historicalImportsForDevice($this->user($request), $device, 30);
 
         return response()->json([
             'data' => array_map(fn (BiometricIngestionBatch $batch): array => $this->batchData($batch), $page->items()),
+            'historical_imports' => array_map(
+                fn ($import): array => app(BiometricAttendanceImportService::class)->historicalImportData($import),
+                $historicalImports->items(),
+            ),
             'meta' => $this->paginationMeta($page),
         ]);
     }
@@ -173,6 +238,14 @@ class BiometricManagementController extends Controller
         abort_unless($user instanceof User, 401);
 
         return $user;
+    }
+
+    private function workspaceRoleId(Request $request): int
+    {
+        $roleId = $request->attributes->get('workspace.role_id');
+        abort_unless(is_numeric($roleId) && (int) $roleId > 0, 403, 'An active workspace is required.');
+
+        return (int) $roleId;
     }
 
     private function deviceData(BiometricDevice $device): array

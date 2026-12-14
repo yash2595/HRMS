@@ -30,14 +30,31 @@ class BiometricAttendanceFileParser
     /** @return list<array<string, mixed>> */
     public function parse(UploadedFile $file): array
     {
-        if (! $file->isValid() || $file->getSize() === false || $file->getSize() > self::MAX_FILE_BYTES) {
-            throw ValidationException::withMessages(['file' => 'The attendance file is invalid or exceeds the 5 MB size limit.']);
+        return $this->parseWithLimits($file, self::MAX_ROWS, self::MAX_SCANNED_ROWS, self::MAX_FILE_BYTES);
+    }
+
+    /** @return list<array<string, mixed>> */
+    public function parseHistorical(UploadedFile $file): array
+    {
+        return $this->parseWithLimits(
+            $file,
+            (int) config('biometric-historical-import.max_records', 20000),
+            (int) config('biometric-historical-import.max_scanned_rows', 30000),
+            (int) config('biometric-historical-import.max_file_bytes', 52428800),
+        );
+    }
+
+    /** @return list<array<string, mixed>> */
+    private function parseWithLimits(UploadedFile $file, int $maxRows, int $maxScannedRows, int $maxFileBytes): array
+    {
+        if (! $file->isValid() || $file->getSize() === false || $file->getSize() > $maxFileBytes) {
+            throw ValidationException::withMessages(['file' => 'The attendance file is invalid or exceeds the configured size limit.']);
         }
 
         $extension = strtolower($file->getClientOriginalExtension());
         $rows = match ($extension) {
-            'csv' => $this->parseCsv($file->getRealPath()),
-            'xlsx' => $this->parseXlsx($file->getRealPath()),
+            'csv' => $this->parseCsv($file->getRealPath(), $maxRows, $maxScannedRows),
+            'xlsx' => $this->parseXlsx($file->getRealPath(), $maxRows, $maxScannedRows),
             default => throw ValidationException::withMessages(['file' => 'Only CSV and XLSX attendance files are supported.']),
         };
 
@@ -49,7 +66,7 @@ class BiometricAttendanceFileParser
     }
 
     /** @return list<array<string, mixed>> */
-    private function parseCsv(string|false $path): array
+    private function parseCsv(string|false $path, int $maxRows, int $maxScannedRows): array
     {
         if (! is_string($path) || ! is_file($path)) {
             throw ValidationException::withMessages(['file' => 'The CSV file could not be read.']);
@@ -74,14 +91,14 @@ class BiometricAttendanceFileParser
 
             while (($cells = fgetcsv($handle, null, ',', '"', '')) !== false) {
                 $sourceRow++;
-                if ($sourceRow > self::MAX_SCANNED_ROWS) {
+                if ($sourceRow > $maxScannedRows) {
                     throw ValidationException::withMessages(['file' => 'The attendance file exceeds the supported row scan limit.']);
                 }
                 if ($this->isEmptyRow($cells)) {
                     continue;
                 }
-                if (count($rows) >= self::MAX_ROWS) {
-                    throw ValidationException::withMessages(['file' => 'The attendance file exceeds the 500 data row limit.']);
+                if (count($rows) >= $maxRows) {
+                    throw ValidationException::withMessages(['file' => 'The attendance file exceeds the configured data row limit.']);
                 }
 
                 $fileError = count($cells) > count($header) ? 'unexpected_column_count' : null;
@@ -105,7 +122,7 @@ class BiometricAttendanceFileParser
     }
 
     /** @return list<array<string, mixed>> */
-    private function parseXlsx(string|false $path): array
+    private function parseXlsx(string|false $path, int $maxRows, int $maxScannedRows): array
     {
         if (! is_string($path) || ! class_exists(ZipArchive::class)) {
             throw ValidationException::withMessages(['file' => 'XLSX reading is unavailable in this PHP runtime.']);
@@ -186,15 +203,15 @@ class BiometricAttendanceFileParser
                 }
                 $sourceRow = filter_var((string) $sheetRow->attributes()['r'], FILTER_VALIDATE_INT);
                 $sourceRow = $sourceRow === false ? count($rows) + 2 : (int) $sourceRow;
-                if ($sourceRow > self::MAX_SCANNED_ROWS) {
+                if ($sourceRow > $maxScannedRows) {
                     throw ValidationException::withMessages(['file' => 'The attendance file exceeds the supported row scan limit.']);
                 }
                 $cells = $this->readXlsxCells($sheetRow, $sharedStrings);
                 if ($this->isEmptyRow($cells)) {
                     continue;
                 }
-                if (count($rows) >= self::MAX_ROWS) {
-                    throw ValidationException::withMessages(['file' => 'The attendance file exceeds the 500 data row limit.']);
+                if (count($rows) >= $maxRows) {
+                    throw ValidationException::withMessages(['file' => 'The attendance file exceeds the configured data row limit.']);
                 }
                 $row = $this->mapCells($headerMap, $cells, $sourceRow);
                 if ($cells['__file_error'] ?? null) {

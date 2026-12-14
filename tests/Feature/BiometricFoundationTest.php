@@ -2,9 +2,11 @@
 
 namespace Tests\Feature;
 
+use App\Jobs\ProcessHistoricalAttendanceImport;
 use App\Models\BiometricAttendancePunch;
 use App\Models\BiometricDevice;
 use App\Models\BiometricDeviceEmployeeMapping;
+use App\Models\BiometricHistoricalImport;
 use App\Models\Department;
 use App\Models\Designation;
 use App\Models\Employee;
@@ -12,21 +14,30 @@ use App\Models\Office;
 use App\Models\Team;
 use App\Models\TeamMember;
 use App\Models\User;
+use App\Services\Biometrics\BiometricAttendanceFileParser;
 use App\Services\Biometrics\BiometricAttendanceImportService;
+use App\Services\Biometrics\BiometricAuthorizationService;
 use App\Services\Biometrics\BiometricDeviceCredentialService;
 use App\Services\Biometrics\BiometricDeviceService;
 use App\Services\Biometrics\BiometricIngestionService;
 use App\Services\Biometrics\BiometricMappingService;
+use App\Services\Biometrics\BiometricTimestampNormalizer;
+use App\Services\Employees\DocumentMalwareScanner;
 use Carbon\CarbonImmutable;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
+use Laravel\Sanctum\Sanctum;
 use PDO;
 use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
 use Spatie\Permission\PermissionRegistrar;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 use Tests\TestCase;
 
 class BiometricFoundationTest extends TestCase
@@ -99,15 +110,17 @@ class BiometricFoundationTest extends TestCase
             'biometric_ingestion_batches',
             'biometric_ingestion_records',
             'biometric_attendance_punches',
+            'biometric_historical_imports',
+            'biometric_historical_import_chunks',
         ] as $table) {
             $this->assertTrue(Schema::connection('biometric_test')->hasTable($table));
         }
 
         $metadata = $this->testConnection->select(
-            'SELECT table_name, ENGINE AS storage_engine, TABLE_COLLATION AS charset_collation FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name IN (?, ?, ?, ?, ?)',
-            ['biometric_devices', 'biometric_device_employee_mappings', 'biometric_ingestion_batches', 'biometric_ingestion_records', 'biometric_attendance_punches'],
+            'SELECT table_name, ENGINE AS storage_engine, TABLE_COLLATION AS charset_collation FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name IN (?, ?, ?, ?, ?, ?, ?)',
+            ['biometric_devices', 'biometric_device_employee_mappings', 'biometric_ingestion_batches', 'biometric_ingestion_records', 'biometric_attendance_punches', 'biometric_historical_imports', 'biometric_historical_import_chunks'],
         );
-        $this->assertCount(5, $metadata);
+        $this->assertCount(7, $metadata);
         foreach ($metadata as $table) {
             $this->assertSame('InnoDB', $table->storage_engine);
             $this->assertSame('utf8mb4_unicode_ci', $table->charset_collation);
@@ -118,6 +131,9 @@ class BiometricFoundationTest extends TestCase
         $this->assertDoesNotMatchRegularExpression('/GRANT\s+(?!USAGE\b)[^;]+\sON\s\*\.\*/i', $grantText);
         $this->assertStringNotContainsString('GRANT OPTION', $grantText);
 
+        foreach (['Employee', 'Team Leader', 'Manager', 'HR', 'Admin'] as $roleName) {
+            Role::query()->firstOrCreate(['name' => $roleName, 'guard_name' => 'web']);
+        }
         $this->testConnection->beginTransaction();
     }
 
@@ -214,17 +230,18 @@ class BiometricFoundationTest extends TestCase
         $manual = $ingestion->ingestManualBatch($context['actor'], $context['device']->id, hash('sha256', 'manual-one'), [$sourceEvent]);
         $this->assertSame('completed', $manual->status, 'Manual ingestion failed with safe code: '.$manual->last_error_code);
         $this->assertSame(1, $manual->records_accepted);
-        $this->assertSame($context['target']->id, BiometricAttendancePunch::query()->firstOrFail()->employee_id);
-        $this->assertSame('2026-11-29 03:30:00.123456', BiometricAttendancePunch::query()->firstOrFail()->occurred_at_utc->format('Y-m-d H:i:s.u'));
+        $punch = BiometricAttendancePunch::query()->where('device_id', $context['device']->id)->firstOrFail();
+        $this->assertSame($context['target']->id, $punch->employee_id);
+        $this->assertSame('2026-11-29 03:30:00.123456', $punch->occurred_at_utc->format('Y-m-d H:i:s.u'));
 
         $replay = $ingestion->ingestManualBatch($context['actor'], $context['device']->id, hash('sha256', 'manual-one'), [$sourceEvent]);
         $this->assertSame($manual->id, $replay->id);
-        $this->assertSame(1, BiometricAttendancePunch::query()->count());
+        $this->assertSame(1, BiometricAttendancePunch::query()->where('device_id', $context['device']->id)->count());
 
         $automaticDuplicate = $ingestion->ingestAutomaticBatch($context['device']->id, hash('sha256', 'automatic-duplicate'), [$sourceEvent]);
         $this->assertSame('completed', $automaticDuplicate->status);
         $this->assertSame(1, $automaticDuplicate->records_duplicate);
-        $this->assertSame(1, BiometricAttendancePunch::query()->count());
+        $this->assertSame(1, BiometricAttendancePunch::query()->where('device_id', $context['device']->id)->count());
 
         $ambiguousEvent = [
             'employee_identifier' => $context['target']->employee_number,
@@ -237,8 +254,8 @@ class BiometricFoundationTest extends TestCase
 
         $this->assertSame(1, $firstWithoutReliableId->records_accepted);
         $this->assertSame(1, $secondWithoutReliableId->records_ambiguous);
-        $this->assertSame(3, BiometricAttendancePunch::query()->count());
-        $this->assertSame(1, BiometricAttendancePunch::query()->where('classification', 'ambiguous_duplicate')->count());
+        $this->assertSame(3, BiometricAttendancePunch::query()->where('device_id', $context['device']->id)->count());
+        $this->assertSame(1, BiometricAttendancePunch::query()->where('device_id', $context['device']->id)->where('classification', 'ambiguous_duplicate')->count());
         $this->assertSame('2026-11-29 09:00:00.123456', $manual->records()->firstOrFail()->original_timestamp);
         $this->assertSame('Asia/Kolkata', $manual->records()->firstOrFail()->source_timezone);
 
@@ -251,6 +268,281 @@ class BiometricFoundationTest extends TestCase
         $unmappedPunch = $unmapped->records()->firstOrFail()->attendancePunch;
         $this->assertSame('unmapped', $unmappedPunch->classification);
         $this->assertNull($unmappedPunch->employee_id);
+    }
+
+    public function test_authorized_hr_can_review_and_map_preserved_unmatched_device_punches(): void
+    {
+        $context = $this->createContext('office');
+        $batch = app(BiometricIngestionService::class)->ingestManualBatch(
+            $context['actor'],
+            $context['device']->id,
+            hash('sha256', 'unmatched-device-pin-review'),
+            [[
+                'source_record_id' => 'UNMAPPED-K45-001',
+                'employee_identifier' => 'DEVICE-PIN-001',
+                'timestamp' => '2026-11-28 10:00:00',
+                'timezone' => 'Asia/Kolkata',
+                'event_type' => '0',
+            ]],
+        );
+        $this->assertSame(1, $batch->records_unmapped);
+        $sourceRecord = $batch->records()->firstOrFail();
+        $originalPunch = $sourceRecord->attendancePunch;
+        $this->assertSame('unmapped', $sourceRecord->result);
+        $this->assertSame('unmapped', $originalPunch->classification);
+        $this->assertNull($originalPunch->employee_id);
+
+        $context['actor']->forceFill(['email_verified_at' => CarbonImmutable::now('UTC')])->save();
+        Sanctum::actingAs($context['actor'], [], 'web');
+        $unmappedResponse = $this->getJson('/api/v1/biometric/devices/'.$context['device']->id.'/unmapped-identifiers')
+            ->assertOk()
+            ->assertJsonPath('data.0.external_employee_identifier', 'DEVICE-PIN-001')
+            ->assertJsonPath('data.0.unmatched_punch_count', 1)
+            ->assertJsonPath('data.0.suggested_effective_from', '2026-11-28 04:30:00')
+            ->assertJsonPath('data.0.suggested_effective_to', '2026-11-28 04:30:01');
+
+        DB::table('biometric_device_employee_mappings')
+            ->where('device_id', $context['device']->id)
+            ->where('employee_id', $context['target']->id)
+            ->where('external_employee_identifier', $context['target']->employee_number)
+            ->update(['effective_to' => '2026-11-28 00:00:00']);
+
+        app(BiometricMappingService::class)->assign(
+            $context['actor'],
+            $context['device']->id,
+            $context['target']->id,
+            'DEVICE-PIN-001',
+            '2026-11-28 00:00:00',
+            '2026-11-29 00:00:00',
+        );
+
+        $this->getJson('/api/v1/biometric/devices/'.$context['device']->id.'/unmapped-identifiers')
+            ->assertOk()
+            ->assertJsonCount(0, 'data');
+        $this->assertSame('unmapped', $sourceRecord->fresh()->result);
+        $this->assertSame('unmapped', $originalPunch->fresh()->classification);
+        $this->assertNull($originalPunch->fresh()->employee_id);
+    }
+
+    public function test_historical_import_preserves_source_recovers_checkpoint_and_replays_across_batch_boundaries(): void
+    {
+        $this->mock(DocumentMalwareScanner::class)->shouldReceive('assertClean')->times(5)->andReturnNull();
+        Queue::fake();
+        config(['biometric-historical-import.batch_size' => 2]);
+        $context = $this->createContext('office');
+        $employeeIdentifier = $context['target']->employee_number;
+        $contents = "employee_identifier,timestamp,timezone,event_type,source_record_id\n"
+            .$employeeIdentifier.',2026-11-20 09:00:00,Asia/Kolkata,0,HIST-ID-001'."\n"
+            .$employeeIdentifier.',2026-11-20 09:00:00,Asia/Kolkata,0,HIST-ID-001'."\n"
+            .$employeeIdentifier.',2026-11-20 10:00:00,Asia/Kolkata,0,'."\n"
+            .$employeeIdentifier.',2026-11-20 10:00:00,Asia/Kolkata,0,'."\n"
+            .$employeeIdentifier.',2026-11-20 11:00:00,Asia/Kolkata,0,HIST-ID-002'."\n";
+        $imports = app(BiometricAttendanceImportService::class);
+        $upload = UploadedFile::fake()->createWithContent('approved-attendance-backup.csv', $contents);
+        $preview = $imports->uploadHistorical($context['actor'], (int) $context['device']->id, $upload);
+
+        $this->assertSame(5, $preview['total_records']);
+        $this->assertSame(0, $preview['rows_invalid']);
+        $this->assertSame([], $preview['mapping_requirements']);
+        $storedImport = BiometricHistoricalImport::query()->findOrFail($preview['import_id']);
+        $this->assertSame(hash('sha256', $contents), $storedImport->source_sha256);
+        $encryptedChunks = DB::table('biometric_historical_import_chunks')
+            ->where('historical_import_id', $storedImport->id)->orderBy('chunk_index')->get();
+        $this->assertNotEmpty($encryptedChunks);
+        $restoredSource = '';
+        foreach ($encryptedChunks as $chunk) {
+            $this->assertStringNotContainsString('HIST-ID-001', (string) $chunk->encrypted_payload);
+            $restoredSource .= Crypt::decryptString((string) $chunk->encrypted_payload);
+        }
+        $this->assertSame($contents, $restoredSource);
+
+        $roleId = (int) $context['actor']->roles()->firstOrFail()->id;
+        $queued = $imports->confirmHistorical($context['actor'], (int) $storedImport->id, $roleId);
+        $this->assertSame('queued', $queued->status);
+        $imports->confirmHistorical($context['actor'], (int) $storedImport->id, $roleId);
+        Queue::assertPushed(ProcessHistoricalAttendanceImport::class, 1);
+
+        $calls = 0;
+        $actualIngestion = app(BiometricIngestionService::class);
+        $failingIngestion = \Mockery::mock($actualIngestion)->makePartial();
+        $failingIngestion->shouldReceive('ingestHistoricalImportBatch')->twice()->andReturnUsing(
+            function (...$arguments) use (&$calls, $actualIngestion) {
+                if (++$calls === 2) {
+                    throw new \RuntimeException('Synthetic worker interruption.');
+                }
+
+                return $actualIngestion->ingestHistoricalImportBatch(...$arguments);
+            },
+        );
+        $interruptedImports = new BiometricAttendanceImportService(
+            app(BiometricAttendanceFileParser::class),
+            app(BiometricAuthorizationService::class),
+            $failingIngestion,
+            app(BiometricTimestampNormalizer::class),
+            app(DocumentMalwareScanner::class),
+        );
+
+        try {
+            $interruptedImports->processHistoricalImport((int) $storedImport->id, $roleId);
+            $this->fail('The synthetic second-batch interruption should be rethrown.');
+        } catch (\RuntimeException $exception) {
+            $this->assertSame('Synthetic worker interruption.', $exception->getMessage());
+        }
+
+        $storedImport->refresh();
+        $this->assertSame('failed', $storedImport->status);
+        $this->assertSame(2, $storedImport->records_processed);
+        $this->assertSame(1, $storedImport->records_accepted);
+        $this->assertSame(1, $storedImport->records_duplicate);
+
+        $imports->resumeHistorical($context['actor'], (int) $storedImport->id, $roleId);
+        Queue::assertPushed(ProcessHistoricalAttendanceImport::class, 2);
+        $imports->processHistoricalImport((int) $storedImport->id, $roleId);
+
+        $completed = $storedImport->refresh();
+        $this->assertSame('completed_with_errors', $completed->status);
+        $this->assertSame(5, $completed->records_processed);
+        $this->assertSame(3, $completed->records_accepted);
+        $this->assertSame(1, $completed->records_duplicate);
+        $this->assertSame(1, $completed->records_ambiguous);
+        $this->assertSame(5, DB::table('biometric_ingestion_records')->whereIn(
+            'batch_id', DB::table('biometric_ingestion_batches')->select('id')->where('historical_import_id', $storedImport->id),
+        )->count());
+        $ambiguousRecord = DB::table('biometric_ingestion_records')
+            ->whereIn('batch_id', DB::table('biometric_ingestion_batches')->select('id')->where('historical_import_id', $storedImport->id))
+            ->where('result', 'ambiguous_duplicate')->first();
+        $this->assertNotNull($ambiguousRecord?->duplicate_of_record_id);
+        $ambiguousPunch = DB::table('biometric_attendance_punches')->where('ingestion_record_id', $ambiguousRecord->id)->first();
+        $this->assertNotNull($ambiguousPunch?->possible_duplicate_of_punch_id);
+        $this->assertSame(0, DB::table('attendance_sessions')->where('employee_id', $context['target']->id)->count());
+        $this->assertSame(0, DB::table('attendance_days')->where('employee_id', $context['target']->id)->count());
+
+        $unrelated = $this->createContext('department');
+        try {
+            $imports->historicalImport($unrelated['actor'], (int) $storedImport->id, false);
+            $this->fail('An unrelated office actor must not read another device import.');
+        } catch (AuthorizationException) {
+            $this->addToAssertionCount(1);
+        }
+        try {
+            $imports->historicalSource($unrelated['actor'], (int) $storedImport->id);
+            $this->fail('An unrelated office actor must not download the preserved source.');
+        } catch (AuthorizationException) {
+            $this->addToAssertionCount(1);
+        }
+
+        $this->selectWorkspaceForTest($context['actor'], 'HR');
+        config(['biometric-historical-import.batch_size' => 1]);
+        $secondPreview = $imports->uploadHistorical(
+            $context['actor'],
+            (int) $context['device']->id,
+            UploadedFile::fake()->createWithContent('same-backup-different-batches.csv', $contents),
+        );
+        $this->assertSame($storedImport->source_sha256, $secondPreview['source']['sha256']);
+        $secondImport = $imports->confirmHistorical($context['actor'], (int) $secondPreview['import_id'], $roleId);
+        $imports->processHistoricalImport((int) $secondImport->id, $roleId);
+        $secondImport->refresh();
+        $this->assertSame('completed_with_errors', $secondImport->status);
+        $this->assertSame(3, $secondImport->records_duplicate);
+        $this->assertSame(2, $secondImport->records_ambiguous);
+        $this->assertSame(6, BiometricAttendancePunch::query()->where('device_id', $context['device']->id)->count());
+        $this->assertSame(0, DB::table('attendance_sessions')->where('employee_id', $context['target']->id)->count());
+        $this->assertSame(0, DB::table('attendance_days')->where('employee_id', $context['target']->id)->count());
+    }
+
+    public function test_expired_completed_backup_source_is_purged_without_deleting_attendance_evidence(): void
+    {
+        $this->mock(DocumentMalwareScanner::class)->shouldReceive('assertClean')->twice()->andReturnNull();
+        Queue::fake();
+        $context = $this->createContext('office');
+        $contents = "employee_identifier,timestamp,timezone,event_type,source_record_id\n"
+            .$context['target']->employee_number.',2026-11-20 09:00:00,Asia/Kolkata,0,RETENTION-ID-001'."\n";
+        $imports = app(BiometricAttendanceImportService::class);
+        $preview = $imports->uploadHistorical(
+            $context['actor'],
+            (int) $context['device']->id,
+            UploadedFile::fake()->createWithContent('retention-test.csv', $contents),
+        );
+        $importId = (int) $preview['import_id'];
+        $roleId = (int) $context['actor']->roles()->firstOrFail()->id;
+        $imports->confirmHistorical($context['actor'], $importId, $roleId);
+        $imports->processHistoricalImport($importId, $roleId);
+
+        $import = BiometricHistoricalImport::query()->findOrFail($importId);
+        $this->assertSame('completed', $import->status);
+        $this->assertGreaterThan(0, DB::table('biometric_historical_import_chunks')->where('historical_import_id', $importId)->count());
+        $this->assertSame(1, DB::table('biometric_attendance_punches')->where('device_id', $context['device']->id)->count());
+
+        DB::table('biometric_historical_imports')->where('id', $importId)
+            ->update(['source_retention_until' => CarbonImmutable::now('UTC')->subSecond()->format('Y-m-d H:i:s.u')]);
+        $this->artisan('biometric:purge-expired-historical-import-sources')->assertExitCode(0);
+
+        $this->assertSame(0, DB::table('biometric_historical_import_chunks')->where('historical_import_id', $importId)->count());
+        $this->assertDatabaseHas('biometric_historical_imports', ['id' => $importId, 'status' => 'completed'], 'biometric_test');
+        $this->assertSame(1, DB::table('biometric_attendance_punches')->where('device_id', $context['device']->id)->count());
+
+        try {
+            $imports->historicalSource($context['actor'], $importId);
+            $this->fail('An expired source file must not be downloadable.');
+        } catch (HttpException $exception) {
+            $this->assertSame(410, $exception->getStatusCode());
+        }
+    }
+
+    public function test_all_historical_import_api_routes_require_auth_and_scope_each_operation(): void
+    {
+        $context = $this->createContext('office');
+        $context['actor']->forceFill(['email_verified_at' => CarbonImmutable::now('UTC'), 'must_change_password' => false])->save();
+        $deviceId = (int) $context['device']->id;
+        $importId = 9_999_999;
+
+        $this->postJson("/api/v1/biometric/devices/{$deviceId}/historical-imports")->assertUnauthorized();
+        $this->postJson("/api/v1/biometric/historical-imports/{$importId}/confirm")->assertUnauthorized();
+        $this->postJson("/api/v1/biometric/historical-imports/{$importId}/resume")->assertUnauthorized();
+        $this->getJson("/api/v1/biometric/historical-imports/{$importId}")->assertUnauthorized();
+        $this->getJson("/api/v1/biometric/historical-imports/{$importId}/records")->assertUnauthorized();
+        $this->get("/api/v1/biometric/historical-imports/{$importId}/source", ['Accept' => 'application/json'])->assertUnauthorized();
+
+        Auth::forgetGuards();
+        $this->mock(DocumentMalwareScanner::class)->shouldReceive('assertClean')->once()->andReturnNull();
+        Queue::fake();
+        $roleId = (int) $context['actor']->roles()->firstOrFail()->id;
+        $this->withSession(['auth.active_workspace_role_id' => [
+            'user_id' => (int) $context['actor']->id,
+            'role_id' => $roleId,
+        ]]);
+        Sanctum::actingAs($context['actor'], [], 'web');
+
+        $contents = "employee_identifier,timestamp,timezone,event_type,source_record_id\n"
+            .$context['target']->employee_number.',2026-11-20 09:00:00,Asia/Kolkata,0,API-HIST-001'."\n";
+        $uploadResponse = $this->post("/api/v1/biometric/devices/{$deviceId}/historical-imports", [
+            'file' => UploadedFile::fake()->createWithContent('api-attendance.csv', $contents),
+        ], ['Accept' => 'application/json'])->assertCreated();
+        $importId = (int) $uploadResponse->json('data.import_id');
+        $this->assertGreaterThan(0, $importId);
+
+        $this->postJson("/api/v1/biometric/historical-imports/{$importId}/confirm")
+            ->assertOk()->assertJsonPath('data.status', 'queued');
+        $this->postJson("/api/v1/biometric/historical-imports/{$importId}/resume")
+            ->assertOk()->assertJsonPath('data.status', 'queued');
+        $this->getJson("/api/v1/biometric/historical-imports/{$importId}")
+            ->assertOk()->assertJsonPath('data.total_records', 1);
+        $this->getJson("/api/v1/biometric/historical-imports/{$importId}/records")
+            ->assertOk()->assertJsonCount(0, 'data')->assertJsonPath('meta.per_page', 50);
+        $download = $this->get("/api/v1/biometric/historical-imports/{$importId}/source");
+        $download->assertOk();
+        $this->assertSame($contents, $download->streamedContent());
+
+        $unrelated = $this->createContext('department');
+        $unrelated['actor']->forceFill(['email_verified_at' => CarbonImmutable::now('UTC'), 'must_change_password' => false])->save();
+        Auth::forgetGuards();
+        $this->withSession(['auth.active_workspace_role_id' => [
+            'user_id' => (int) $unrelated['actor']->id,
+            'role_id' => (int) $unrelated['actor']->roles()->firstOrFail()->id,
+        ]]);
+        Sanctum::actingAs($unrelated['actor'], [], 'web');
+        $this->getJson("/api/v1/biometric/historical-imports/{$importId}")->assertForbidden();
+        $this->get("/api/v1/biometric/historical-imports/{$importId}/source", ['Accept' => 'application/json'])->assertForbidden();
     }
 
     public function test_adms_attlog_route_persists_a_synthetic_punch_and_acknowledges_replays_once(): void
@@ -316,7 +608,7 @@ class BiometricFoundationTest extends TestCase
 
         $this->assertSame('completed_with_errors', $batch->status);
         $this->assertSame(2, $batch->records_rejected);
-        $this->assertSame(0, BiometricAttendancePunch::query()->count());
+        $this->assertSame(0, BiometricAttendancePunch::query()->where('device_id', $context['device']->id)->count());
         $this->assertSame(
             ['invalid_source_timestamp', 'unexpected_record_fields'],
             $batch->records()->orderBy('row_number')->pluck('safe_error_code')->all(),
@@ -326,6 +618,7 @@ class BiometricFoundationTest extends TestCase
 
     public function test_file_import_preview_is_scoped_bound_to_the_file_and_idempotently_confirmed(): void
     {
+        $this->mock(DocumentMalwareScanner::class)->shouldReceive('assertClean')->times(4)->andReturnNull();
         $context = $this->createContext('office');
         $contents = "employee_identifier,timestamp,timezone,event_type,source_record_id\n"
             .$context['target']->employee_number.',2026-11-29 09:00:00,Asia/Kolkata,0,FILE-IMPORT-001'."\n";
@@ -359,6 +652,7 @@ class BiometricFoundationTest extends TestCase
 
     public function test_manual_file_import_records_safe_errors_and_does_not_create_a_punch_for_invalid_time(): void
     {
+        $this->mock(DocumentMalwareScanner::class)->shouldReceive('assertClean')->twice()->andReturnNull();
         $context = $this->createContext('office');
         $contents = "employee_identifier,timestamp,timezone\n"
             .$context['target']->employee_number.',2025-03-09 02:30:00,America/New_York'."\n";
@@ -373,11 +667,12 @@ class BiometricFoundationTest extends TestCase
         $this->assertSame('rejected', $record->result);
         $this->assertSame('invalid_source_timestamp', $record->safe_error_code);
         $this->assertSame($context['target']->employee_number, $record->external_employee_identifier);
-        $this->assertSame(0, BiometricAttendancePunch::query()->count());
+        $this->assertSame(0, BiometricAttendancePunch::query()->where('device_id', $context['device']->id)->count());
     }
 
     public function test_manual_file_import_preview_expires_and_cannot_be_confirmed_later(): void
     {
+        $this->mock(DocumentMalwareScanner::class)->shouldReceive('assertClean')->twice()->andReturnNull();
         $context = $this->createContext('office');
         $contents = "employee_identifier,timestamp,timezone\n"
             .$context['target']->employee_number.',2026-11-29 09:00:00,Asia/Kolkata'."\n";
@@ -389,7 +684,7 @@ class BiometricFoundationTest extends TestCase
             $expired = $imports->confirm($context['actor'], $context['device']->id, $preview['preview_key'], UploadedFile::fake()->createWithContent('attendance.csv', $contents));
             $this->assertSame('cancelled', $expired->status);
             $this->assertSame('preview_expired', $expired->last_error_code);
-            $this->assertSame(0, BiometricAttendancePunch::query()->count());
+            $this->assertSame(0, BiometricAttendancePunch::query()->where('device_id', $context['device']->id)->count());
         } finally {
             CarbonImmutable::setTestNow();
         }

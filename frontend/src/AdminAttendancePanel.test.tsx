@@ -32,6 +32,9 @@ describe('AdminAttendancePanel', () => {
                 check_out_ist: null,
                 worked_minutes: 120,
                 break_minutes: 10,
+                biometric_punch_count: 2,
+                biometric_first_punch_ist: '09:25 am',
+                biometric_last_punch_ist: '06:35 pm',
                 biometric_status: 'present',
                 system_session_status: 'present',
                 tcr_status: 'submitted',
@@ -80,6 +83,7 @@ describe('AdminAttendancePanel', () => {
     );
 
     expect(await screen.findByText(/Bhardwaj \(EMP-7\)/)).toBeTruthy();
+    expect(await screen.findByText('2 · 09:25 am–06:35 pm')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Exceptions & TCR' }));
     await waitFor(() => {
