@@ -122,6 +122,19 @@ describe('location-aware sign-in flow', () => {
     expect(authenticate).toHaveBeenNthCalledWith(2, 'employee@example.test', 'password', officeLocation);
   });
 
+  it('captures location when the optional requirements refresh fails', async () => {
+    const authenticate = vi.fn<(...args: [string, string, LoginLocation?]) => Promise<AuthenticationResponse>>()
+      .mockRejectedValueOnce(new ApiError(428, 'Location required.', 'location_required', undefined, { requirements_token: 'r'.repeat(64) }))
+      .mockResolvedValueOnce({ message: 'Authenticated.' });
+    const locate = vi.fn().mockResolvedValue(officeLocation);
+    const checkRequirements = vi.fn().mockRejectedValue(new Error('Connection interrupted'));
+
+    await expect(signInWithLocationFallback('employee@example.test', 'password', authenticate, locate, undefined, checkRequirements))
+      .resolves.toEqual({ message: 'Authenticated.' });
+    expect(locate).toHaveBeenCalledOnce();
+    expect(authenticate).toHaveBeenNthCalledWith(2, 'employee@example.test', 'password', officeLocation);
+  });
+
   it('rechecks a location challenge before asking for GPS and retries without it if the shift ended', async () => {
     const authenticate = vi.fn<(...args: [string, string, LoginLocation?]) => Promise<AuthenticationResponse>>()
       .mockRejectedValueOnce(new ApiError(428, 'Location required.', 'location_required', undefined, { requirements_token: 'r'.repeat(64) }))

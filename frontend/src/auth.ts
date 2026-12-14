@@ -48,10 +48,14 @@ export async function signInWithLocationFallback(
 
       const requirementsToken = failure.data?.requirements_token;
       let requirements: LoginRequirements | undefined;
-      if (checkRequirements) {
-        if (typeof requirementsToken !== 'string' || requirementsToken.length < 40) throw failure;
-        requirements = await checkRequirements(requirementsToken);
-        if (!requirements.location_required) continue;
+      if (checkRequirements && typeof requirementsToken === 'string' && requirementsToken.length >= 40) {
+        try {
+          requirements = await checkRequirements(requirementsToken);
+          if (requirements && requirements.location_required === false) continue;
+        } catch {
+          // The authenticated login challenge already requires location. A
+          // failed requirements refresh must not block the browser GPS prompt.
+        }
       }
 
       onLocationRequired?.();
