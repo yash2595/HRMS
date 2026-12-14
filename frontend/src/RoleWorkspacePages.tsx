@@ -1908,7 +1908,7 @@ function LocationExemptionsPanel() {
   </section>;
 }
 
-export function RoleWorkspacePage({ role, item }: { role: Role; item: Item }) {
+export function RoleWorkspacePage({ role, item, permissions = [] }: { role: Role; item: Item; permissions?: string[] }) {
   const panels = useMemo(() => roleWorkspacePanels(role, item.path), [role, item.path]);
   const visiblePanels = ((role === 'Admin' && ['/automations', '/settings', '/offices', '/shifts'].includes(item.path)) || ['/meetings', '/performance', '/permissions'].includes(item.path) || (role === 'HR' && (item.path === '/leave' || item.path === '/notices'))
     ? []
@@ -1938,10 +1938,10 @@ export function RoleWorkspacePage({ role, item }: { role: Role; item: Item }) {
     {role === 'Admin' && item.path === '/organization' && <OrganizationStaffCatalog />}
     {role === 'Admin' && item.path === '/organization' && <TeamLeadershipManager />}
     {role === 'Admin' && item.path === '/organization' && <TeamMembershipManager />}
-    {role === 'Admin' && item.path === '/devices' && <BiometricSyncPanel />}
+    {role === 'Admin' && item.path === '/devices' && <BiometricSyncPanel permissions={permissions} />}
     {role === 'Admin' && item.path === '/devices' && <LiveDesktopPresencePanel />}
     {item.path === '/permissions' && <PermissionsDirectory />}
-    {(role === 'HR' || role === 'Admin') && item.path === '/attendance' && <BiometricSyncPanel compact />}
+    {(role === 'HR' || role === 'Admin') && item.path === '/attendance' && <BiometricSyncPanel compact permissions={permissions} />}
     {item.path === '/meetings' && <MeetingManagement role={role} />}
     {role === 'HR' && item.path === '/leave' && <LeavePolicyDrafts />}
     {(role === 'HR' || role === 'Admin') && item.path === '/policies' && <OnboardingContentManager showPolicyDocuments={role !== 'Admin'} />}
@@ -2851,9 +2851,84 @@ export function AssetAssignments() {
   </div>;
 }
 
-export function BiometricSyncPanel({ compact = false }: { compact?: boolean }) {
+export function BiometricSyncPanel({ compact = false, permissions = [] }: { compact?: boolean; permissions?: string[] }) {
   const client = useQueryClient(); const devices = useQuery({ queryKey: ['biometric-device-status'], queryFn: () => api<PagePayload>('/api/v1/biometric/devices?per_page=100') });
   const [deviceId, setDeviceId] = useState(''); const [file, setFile] = useState<File | null>(null); const [historicalFile, setHistoricalFile] = useState<File | null>(null); const [selectedHistoricalImport, setSelectedHistoricalImport] = useState('');
+  const [registrationForm, setRegistrationForm] = useState({ office_id: '', code: '', name: '', manufacturer: '', model: '', serial_number: '', source_timezone: 'Asia/Kolkata' });
+  const [configurationForm, setConfigurationForm] = useState({ name: '', manufacturer: '', model: '', serial_number: '', source_timezone: 'Asia/Kolkata', status: 'active' });
+  const [credentialDisclosure, setCredentialDisclosure] = useState<{ deviceId: string; token: string; expiresAt: string } | null>(null);
+  const [credentialVisible, setCredentialVisible] = useState(false);
+  const canManageDevices = ['biometric.devices.manage.all', 'biometric.devices.manage.office', 'biometric.devices.manage.department']
+    .some((permission) => permissions.includes(permission));
+  const offices = useQuery({
+    queryKey: ['shared', 'offices-all'],
+    queryFn: () => api<PagePayload>('/api/v1/organization/offices?per_page=100'),
+    enabled: !compact && canManageDevices,
+  });
+  const registerDevice = useMutation({
+    mutationFn: (values: typeof registrationForm) => api<PagePayload>('/api/v1/biometric/devices', {
+      method: 'POST',
+      body: JSON.stringify({ ...values, office_id: Number(values.office_id) }),
+    }),
+    onSuccess: (payload) => {
+      const device = payload.data as Row | undefined;
+      if (device?.id) {
+        const id = String(device.id);
+        setDeviceId(id);
+        setConfigurationForm({
+          name: String(device.name ?? ''),
+          manufacturer: String(device.manufacturer ?? ''),
+          model: String(device.model ?? ''),
+          serial_number: String(device.serial_number ?? ''),
+          source_timezone: String(device.source_timezone ?? 'Asia/Kolkata'),
+          status: String(device.status ?? 'active'),
+        });
+      }
+      setRegistrationForm({ office_id: '', code: '', name: '', manufacturer: '', model: '', serial_number: '', source_timezone: 'Asia/Kolkata' });
+      setCredentialDisclosure(null);
+      void client.invalidateQueries({ queryKey: ['biometric-device-status'] });
+    },
+  });
+  const updateDevice = useMutation({
+    mutationFn: (value: { id: string; fields: typeof configurationForm }) => api<PagePayload>('/api/v1/biometric/devices/' + encodeURIComponent(value.id), {
+      method: 'PATCH',
+      body: JSON.stringify(value.fields),
+    }),
+    onSuccess: (payload) => {
+      const device = payload.data as Row | undefined;
+      if (device) {
+        setConfigurationForm({
+          name: String(device.name ?? ''),
+          manufacturer: String(device.manufacturer ?? ''),
+          model: String(device.model ?? ''),
+          serial_number: String(device.serial_number ?? ''),
+          source_timezone: String(device.source_timezone ?? 'Asia/Kolkata'),
+          status: String(device.status ?? 'active'),
+        });
+        if (String(device.status) !== 'active') {
+          setCredentialDisclosure(null);
+          setCredentialVisible(false);
+        }
+      }
+      void client.invalidateQueries({ queryKey: ['biometric-device-status'] });
+    },
+  });
+  const rotateCredential = useMutation({
+    mutationFn: async (id: string) => {
+      const payload = await api<PagePayload>('/api/v1/biometric/devices/' + encodeURIComponent(id) + '/credentials/rotate', { method: 'POST' });
+      const credential = payload.data as Row | undefined;
+      if (typeof credential?.token !== 'string' || credential.token.length === 0) {
+        throw new Error('The server did not return a device credential.');
+      }
+      setCredentialDisclosure({ deviceId: id, token: credential.token, expiresAt: String(credential.expires_at ?? 'Not provided') });
+      setCredentialVisible(false);
+      return { expiresAt: String(credential.expires_at ?? 'Not provided') };
+    },
+    onMutate: () => {
+      setCredentialDisclosure(null);
+      setCredentialVisible(false);
+    },
+  });
   const batches = useQuery({ queryKey: ['biometric-ingestion-batches', deviceId], enabled: Boolean(deviceId), refetchInterval: (query) => { const history = rows((query.state.data as (PagePayload & { historical_imports?: unknown }) | undefined)?.historical_imports); return history.some((item) => ['queued', 'processing'].includes(String(item.status))) ? 3000 : false; }, queryFn: () => api<PagePayload & { historical_imports?: unknown }>(`/api/v1/biometric/devices/${encodeURIComponent(deviceId)}/ingestion-batches?per_page=30`) });
   const unmappedIdentifiers = useQuery({ queryKey: ['biometric-unmapped-identifiers', deviceId], enabled: Boolean(deviceId), queryFn: () => api<PagePayload>(`/api/v1/biometric/devices/${encodeURIComponent(deviceId)}/unmapped-identifiers?per_page=50`) });
   const preview = useMutation({ mutationFn: (upload: File) => { const body = new FormData(); body.set('file', upload); return api<PagePayload>(`/api/v1/biometric/devices/${encodeURIComponent(deviceId)}/attendance-imports/preview`, { method: 'POST', body }); } });
@@ -2880,13 +2955,82 @@ export function BiometricSyncPanel({ compact = false }: { compact?: boolean }) {
   const mappingPanel = mappingRequirements.length > 0 ? <div className="biometric-batches"><h4>Historical employee mappings required</h4><p>Assign each biometric ID to its employee for the shown UTC date range. The existing mapping API checks your mapping permission and employee/device scope.</p>{employeeDirectory.isError && <p role="alert" className="status error">Employee names are not available in this workspace; use the authorized employee mapping workflow to assign these IDs.</p>}{mappingRequirements.map((item) => { const identifier = String(item.external_employee_identifier ?? ''); return <div className="role-lifecycle-row" key={identifier}><strong>Biometric ID {identifier}</strong><p>{String(item.first_occurred_at_utc ?? '—')} to {String(item.last_occurred_at_utc ?? '—')} (UTC)</p><label>Employee<select value={mappingEmployeeIds[identifier] ?? ''} onChange={(event) => setMappingEmployeeIds((current) => ({ ...current, [identifier]: event.target.value }))}><option value="">Choose employee</option>{mappingEmployees.map((employee) => <option key={String(employee.id)} value={String(employee.id)}>{String(employee.name ?? employee.employee_number ?? employee.id)} · {String(employee.employee_number ?? employee.id)}</option>)}</select></label><button type="button" className="secondary-button" disabled={!mappingEmployeeIds[identifier] || historicalMappings.isPending} onClick={() => historicalMappings.mutate({ identifier, employeeId: mappingEmployeeIds[identifier], from: String(item.effective_from), to: String(item.effective_to) })}>Save authorized mapping</button></div>; })}</div> : null;
   const historicalRecords = useQuery({ queryKey: ['biometric-historical-import-records', selectedHistoricalImport], enabled: Boolean(selectedHistoricalImport), queryFn: () => api<PagePayload>(`/api/v1/biometric/historical-imports/${encodeURIComponent(selectedHistoricalImport)}/records?per_page=50`) });
   const deviceRows = rows(devices.data?.data); const selectedDevice = deviceRows.find((row) => String(row.id) === deviceId);
+  const activeOfficeRows = rows(offices.data?.data).filter((office) => String(office.status ?? '') === 'active' && office.archived_at == null);
+  function chooseDevice(id: string) {
+    setDeviceId(id);
+    setCredentialDisclosure(null);
+    setCredentialVisible(false);
+    const device = deviceRows.find((row) => String(row.id) === id);
+    if (device) {
+      setConfigurationForm({
+        name: String(device.name ?? ''),
+        manufacturer: String(device.manufacturer ?? ''),
+        model: String(device.model ?? ''),
+        serial_number: String(device.serial_number ?? ''),
+        source_timezone: String(device.source_timezone ?? 'Asia/Kolkata'),
+        status: String(device.status ?? 'active'),
+      });
+    }
+  }
   async function downloadHistoricalSource(id: string) { try { const blob = await apiBlob(`/api/v1/biometric/historical-imports/${encodeURIComponent(id)}/source`); const url = URL.createObjectURL(blob); const link = document.createElement('a'); link.href = url; link.download = 'biometric-attendance-backup'; link.rel = 'noopener'; link.click(); URL.revokeObjectURL(url); } catch (error) { window.alert(error instanceof ApiError ? error.message : 'The preserved attendance backup could not be downloaded.'); } }
   return <section className={`glass-card employee-data-card ${compact ? 'biometric-compact' : ''}`}><h2>Biometric synchronization status</h2>
     <p className="status">Shows server-received ingestion status. It does not confirm a direct live connection to the terminal or its ADMS service.</p>
+    {!compact && canManageDevices && <div className="biometric-import">
+      <h3>Register biometric device</h3>
+      <p>This adds an HRMS inventory record only. It does not contact the terminal or change any machine setting.</p>
+      {offices.isPending && <p role="status">Loading active offices…</p>}
+      {offices.isError && <p role="alert" className="status error">Office choices are unavailable; no device was registered.</p>}
+      {!offices.isPending && !offices.isError && activeOfficeRows.length === 0 && <p className="status">Create or activate an office before registering a device.</p>}
+      <form className="role-form" onSubmit={(event) => { event.preventDefault(); registerDevice.mutate(registrationForm); }}>
+        <label>Office<select required value={registrationForm.office_id} onChange={(event) => setRegistrationForm((current) => ({ ...current, office_id: event.target.value }))} disabled={offices.isPending || offices.isError || activeOfficeRows.length === 0}><option value="">Select an active office</option>{activeOfficeRows.map((office) => <option key={String(office.id)} value={String(office.id)}>{String(office.name ?? office.id)}</option>)}</select></label>
+        <label>Device code<input required maxLength={64} pattern="[A-Za-z0-9_-]+" value={registrationForm.code} onChange={(event) => setRegistrationForm((current) => ({ ...current, code: event.target.value }))} autoComplete="off" /></label>
+        <label>Device name<input required maxLength={120} value={registrationForm.name} onChange={(event) => setRegistrationForm((current) => ({ ...current, name: event.target.value }))} /></label>
+        <label>Manufacturer<input maxLength={80} value={registrationForm.manufacturer} onChange={(event) => setRegistrationForm((current) => ({ ...current, manufacturer: event.target.value }))} /></label>
+        <label>Model<input maxLength={80} value={registrationForm.model} onChange={(event) => setRegistrationForm((current) => ({ ...current, model: event.target.value }))} /></label>
+        <label>Serial number<input maxLength={120} value={registrationForm.serial_number} onChange={(event) => setRegistrationForm((current) => ({ ...current, serial_number: event.target.value }))} autoComplete="off" /></label>
+        <label>Device timezone<input required maxLength={64} value={registrationForm.source_timezone} onChange={(event) => setRegistrationForm((current) => ({ ...current, source_timezone: event.target.value }))} placeholder="Asia/Kolkata" /></label>
+        <button type="submit" className="primary-button" disabled={registerDevice.isPending || offices.isError || activeOfficeRows.length === 0}>{registerDevice.isPending ? 'Registering…' : 'Register device'}</button>
+      </form>
+      {registerDevice.isError && <p role="alert" className="status error">{registerDevice.error instanceof ApiError ? registerDevice.error.message : 'The device could not be registered.'}</p>}
+      {registerDevice.isSuccess && <p role="status">Device record registered in HRMS. The machine has not been contacted or changed.</p>}
+    </div>}
     {devices.isPending && <p role="status">Loading authorized biometric devices…</p>}{devices.isError && <p role="alert" className="status error">Biometric device status is unavailable for this workspace.</p>}
     {!devices.isPending && !devices.isError && deviceRows.length === 0 && <p className="status">No biometric devices registered.</p>}
-    {deviceRows.length > 0 && <label className="role-form">Device<select value={deviceId} onChange={(event) => { setDeviceId(event.target.value); preview.reset(); confirm.reset(); }}><option value="">Select a registered device</option>{deviceRows.map((device) => <option key={String(device.id)} value={String(device.id)}>{String(device.name ?? device.code ?? device.id)} · {String(device.serial_number ?? 'serial unavailable')}</option>)}</select></label>}
+    {deviceRows.length > 0 && <label className="role-form">Device<select value={deviceId} onChange={(event) => { chooseDevice(event.target.value); preview.reset(); confirm.reset(); }}><option value="">Select a registered device</option>{deviceRows.map((device) => <option key={String(device.id)} value={String(device.id)}>{String(device.name ?? device.code ?? device.id)} · {String(device.serial_number ?? 'serial unavailable')}</option>)}</select></label>}
     {selectedDevice && <p className="biometric-state">{cleanRecordFields(selectedDevice).filter(([key]) => /Status|Serial|Last seen|Last synced|Timezone|Office|Manufacturer|Model/.test(key)).map(([key,value]) => `${key}: ${value}`).join(' · ') || 'Device registered; no synchronization metadata returned.'}</p>}
+    {!compact && canManageDevices && selectedDevice && <div className="biometric-import">
+      <h3>Manage HRMS device configuration</h3>
+      <p>These fields describe the HRMS record only. The office and device code are fixed after registration; saving does not contact or configure the physical machine.</p>
+      <form className="role-form" onSubmit={(event) => {
+        event.preventDefault();
+        const isDisabling = String(selectedDevice.status) === 'active' && configurationForm.status !== 'active';
+        if (isDisabling && !window.confirm('This will deactivate the HRMS device and revoke its current ingestion credentials. No physical machine setting will change. Continue?')) return;
+        updateDevice.mutate({ id: deviceId, fields: configurationForm });
+      }}>
+        <label>Device name<input required maxLength={120} value={configurationForm.name} onChange={(event) => setConfigurationForm((current) => ({ ...current, name: event.target.value }))} /></label>
+        <label>Manufacturer<input maxLength={80} value={configurationForm.manufacturer} onChange={(event) => setConfigurationForm((current) => ({ ...current, manufacturer: event.target.value }))} /></label>
+        <label>Model<input maxLength={80} value={configurationForm.model} onChange={(event) => setConfigurationForm((current) => ({ ...current, model: event.target.value }))} /></label>
+        <label>Serial number<input maxLength={120} value={configurationForm.serial_number} onChange={(event) => setConfigurationForm((current) => ({ ...current, serial_number: event.target.value }))} autoComplete="off" /></label>
+        <label>Device timezone<input required maxLength={64} value={configurationForm.source_timezone} onChange={(event) => setConfigurationForm((current) => ({ ...current, source_timezone: event.target.value }))} placeholder="Asia/Kolkata" /></label>
+        <label>HRMS device status<select value={configurationForm.status} onChange={(event) => setConfigurationForm((current) => ({ ...current, status: event.target.value }))}><option value="active">Active</option><option value="inactive">Inactive</option><option value="maintenance">Maintenance</option></select></label>
+        <button type="submit" className="primary-button" disabled={updateDevice.isPending}>{updateDevice.isPending ? 'Saving…' : 'Save device configuration'}</button>
+      </form>
+      {updateDevice.isError && <p role="alert" className="status error">{updateDevice.error instanceof ApiError ? updateDevice.error.message : 'The device configuration was not saved.'}</p>}
+      {updateDevice.isSuccess && <p role="status">HRMS device configuration saved.</p>}
+      {selectedDevice.status === 'active' && configurationForm.status === 'active' && <div className="role-lifecycle-row">
+        <h4>Device ingestion credential</h4>
+        <p>Rotate only when you are ready to update the authorized gateway. Rotation immediately invalidates the previous credential. The new secret is shown once and is not stored in browser storage.</p>
+        <button type="button" className="secondary-button" disabled={rotateCredential.isPending} onClick={() => {
+          if (window.confirm('Rotate this device credential now? The current gateway credential will stop working immediately. Continue only if you can securely update the gateway.')) rotateCredential.mutate(deviceId);
+        }}>{rotateCredential.isPending ? 'Issuing…' : 'Generate / rotate device credential'}</button>
+        {rotateCredential.isError && <p role="alert" className="status error">{rotateCredential.error instanceof ApiError ? rotateCredential.error.message : 'The device credential could not be rotated.'}</p>}
+        {credentialDisclosure?.deviceId === deviceId && <div>
+          <p role="status">Copy this credential to the authorized gateway now. It will not be shown again after you hide it or leave this page. Expires: {credentialDisclosure.expiresAt}</p>
+          <label>One-time device credential<input type={credentialVisible ? 'text' : 'password'} readOnly value={credentialVisible ? credentialDisclosure.token : '••••••••••'} autoComplete="off" /></label>
+          <div className="role-action-row"><button type="button" className="secondary-button" onClick={() => setCredentialVisible((visible) => !visible)}>{credentialVisible ? 'Hide credential' : 'Reveal credential'}</button><button type="button" className="secondary-button" onClick={() => { setCredentialDisclosure(null); setCredentialVisible(false); }}>Clear credential</button></div>
+        </div>}
+      </div>}
+    </div>}
     {deviceId && <>
       <div className="biometric-import"><h3>Review unmatched biometric IDs</h3><p>These device IDs have preserved raw punches but no employee mapping yet. This screen does not read member details from the device. If the employee is missing, create the profile through the existing Employees provisioning flow, then return here. Account activation stays invitation-controlled.</p>
         <div className="role-lifecycle-row"><strong>Map a known device ID</strong><p>Use an ID from an HR-approved employee list. This creates a mapping for future punches only; it does not read or change device members.</p><label>Biometric user ID<input value={manualBiometricIdentifier} onChange={(event) => setManualBiometricIdentifier(event.target.value)} maxLength={128} autoComplete="off" /></label><label>Find employee by name or employee ID<input type="search" value={mappingEmployeeSearch} onChange={(event) => setMappingEmployeeSearch(event.target.value)} placeholder="Type at least two characters to search" /></label><label>Employee<select value={manualMappingEmployeeId} onChange={(event) => setManualMappingEmployeeId(event.target.value)}><option value="">Choose an existing employee</option>{mappingEmployees.map((employee) => <option key={String(employee.id)} value={String(employee.id)}>{String(employee.name ?? employee.employee_number ?? employee.id)} · {String(employee.employee_number ?? employee.id)}</option>)}</select></label><button type="button" className="secondary-button" disabled={!manualBiometricIdentifier.trim() || !manualMappingEmployeeId || liveMapping.isPending} onClick={() => liveMapping.mutate({ identifier: manualBiometricIdentifier.trim(), employeeId: manualMappingEmployeeId, from: new Date().toISOString().slice(0, 19).replace('T', ' '), to: null })}>Map future punches</button></div>

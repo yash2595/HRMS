@@ -220,7 +220,7 @@ function Dashboard({ user, role, unread }: { user: CurrentUser; role: Role; unre
 function ResourcePage({ item, role, user }: { item: NavItem; role: Role; user: CurrentUser }) {
   if (item.path === '/assistant') return <AiAssistantPage />;
   if (role === 'Employee') return <EmployeeWorkspacePage item={item} user={user} />;
-  return <RoleWorkspacePage role={role} item={item} />;
+  return <RoleWorkspacePage role={role} item={item} permissions={user.active_workspace?.permissions ?? []} />;
 }
 
 function AuthPanel({ title, description, children }: { title: string; description: string; children: ReactNode }) {
