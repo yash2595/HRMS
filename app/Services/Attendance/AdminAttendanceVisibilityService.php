@@ -676,9 +676,9 @@ class AdminAttendanceVisibilityService
     }
 
     /** @param Collection<int, object> $employees
-     * @param array<int, int> $employeeIds
-     * @param array<int, string> $dates
-     * @param array<string, mixed> $filters
+     * @param  array<int, int>  $employeeIds
+     * @param  array<int, string>  $dates
+     * @param  array<string, mixed>  $filters
      * @return Collection<int, array<string, mixed>>
      */
     private function buildDailyRecords(Collection $employees, array $employeeIds, array $dates, string $from, string $to, array $filters): Collection
@@ -733,6 +733,64 @@ class AdminAttendanceVisibilityService
 
         $fromUtc = CarbonImmutable::parse($from, $tz)->startOfDay()->utc()->format('Y-m-d H:i:s');
         $toUtc = CarbonImmutable::parse($to, $tz)->endOfDay()->utc()->format('Y-m-d H:i:s');
+
+        // Raw device evidence is displayed separately from attendance sessions. It must not
+        // change attendance status or create a work session by itself.
+        $biometricPunchesByEmployeeDate = collect();
+        if (Schema::hasTable('biometric_attendance_punches')) {
+            $acceptedPunches = DB::table('biometric_attendance_punches')
+                ->whereIn('employee_id', $employeeIds)
+                ->where('classification', 'accepted')
+                ->whereBetween('occurred_at_utc', [$fromUtc, $toUtc])
+                ->select(['employee_id', 'occurred_at_utc']);
+
+            $punchesQuery = $acceptedPunches;
+            if (Schema::hasTable('biometric_ingestion_records') && Schema::hasTable('biometric_device_employee_mappings')) {
+                $mappedUnmatchedPunches = DB::table('biometric_attendance_punches as punches')
+                    ->join('biometric_ingestion_records as records', 'records.id', '=', 'punches.ingestion_record_id')
+                    ->join('biometric_device_employee_mappings as mappings', function ($join): void {
+                        $join->on('mappings.device_id', '=', 'punches.device_id')
+                            ->on('mappings.external_employee_identifier', '=', 'records.external_employee_identifier')
+                            ->where('mappings.status', '!=', 'cancelled')
+                            ->whereColumn('mappings.effective_from', '<=', 'punches.occurred_at_utc')
+                            ->where(function ($period): void {
+                                $period->whereNull('mappings.effective_to')
+                                    ->orWhereColumn('mappings.effective_to', '>', 'punches.occurred_at_utc');
+                            });
+                    })
+                    ->whereIn('mappings.employee_id', $employeeIds)
+                    ->where('punches.classification', 'unmapped')
+                    ->where('records.result', 'unmapped')
+                    ->whereBetween('punches.occurred_at_utc', [$fromUtc, $toUtc])
+                    ->groupBy('punches.id', 'punches.occurred_at_utc')
+                    ->havingRaw('COUNT(mappings.id) = 1')
+                    ->selectRaw('MIN(mappings.employee_id) AS employee_id, punches.occurred_at_utc AS occurred_at_utc');
+                $punchesQuery = $acceptedPunches->unionAll($mappedUnmatchedPunches);
+            }
+
+            DB::query()
+                ->fromSub($punchesQuery, 'device_punches')
+                ->orderBy('employee_id')
+                ->orderBy('occurred_at_utc')
+                ->get(['employee_id', 'occurred_at_utc'])
+                ->each(function (object $punch) use ($tz, $biometricPunchesByEmployeeDate): void {
+                    $localDate = CarbonImmutable::parse($punch->occurred_at_utc, 'UTC')
+                        ->setTimezone($tz)
+                        ->toDateString();
+                    $key = $punch->employee_id.'|'.$localDate;
+                    $localTime = CarbonImmutable::parse($punch->occurred_at_utc, 'UTC')
+                        ->setTimezone($tz)
+                        ->format('h:i a');
+                    $summary = $biometricPunchesByEmployeeDate->get($key, [
+                        'count' => 0,
+                        'first' => $localTime,
+                        'last' => $localTime,
+                    ]);
+                    $summary['count']++;
+                    $summary['last'] = $localTime;
+                    $biometricPunchesByEmployeeDate->put($key, $summary);
+                });
+        }
 
         $wfh = Schema::hasTable('employee_wfh_requests')
             ? DB::table('employee_wfh_requests')
@@ -824,6 +882,11 @@ class AdminAttendanceVisibilityService
                     default => 'Not Reconciled',
                 };
                 $dayExceptions = $day ? $exceptionsByDay->get($day->id, collect()) : collect();
+                $biometricPunches = $biometricPunchesByEmployeeDate->get($empId.'|'.$date, [
+                    'count' => 0,
+                    'first' => null,
+                    'last' => null,
+                ]);
 
                 if (! empty($filters['status']) && $status !== $filters['status']) {
                     continue;
@@ -850,6 +913,9 @@ class AdminAttendanceVisibilityService
                     'check_out_ist' => $outUtc?->setTimezone($tz)->format('h:i a'),
                     'worked_minutes' => $netWorkedMinutes,
                     'break_minutes' => $breakMinutes,
+                    'biometric_punch_count' => $biometricPunches['count'],
+                    'biometric_first_punch_ist' => $biometricPunches['first'],
+                    'biometric_last_punch_ist' => $biometricPunches['last'],
                     'biometric_status' => $rec?->biometric_status ?? 'unknown',
                     'system_session_status' => $rec?->system_session_status ?? 'unknown',
                     'tcr_status' => $rec?->tcr_status ?? 'unknown',

@@ -8,9 +8,10 @@ use App\Models\BiometricAttendancePunch;
 use App\Models\BiometricDevice;
 use App\Models\Employee;
 use App\Models\User;
+use App\Services\Attendance\AttendanceReconciliationService;
 use App\Services\Attendance\AttendanceScheduleContextResolver;
-use App\Services\Employees\EmployeeOfficeAssignmentResolver;
 use App\Services\Desktop\DesktopSessionHandoffService;
+use App\Services\Employees\EmployeeOfficeAssignmentResolver;
 use App\Services\Employees\OrganizationAudit;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
@@ -29,6 +30,12 @@ class BiometricAttendanceSessionSyncService
         private readonly DesktopSessionHandoffService $desktopHandoffs,
         private readonly OrganizationAudit $audit,
     ) {}
+
+    /** Reset the read-only schedule lookups before the next bounded ingestion batch. */
+    public function resetIngestionMemoization(): void
+    {
+        $this->scheduleContext->resetIngestionMemoization();
+    }
 
     public function syncAcceptedPunch(
         BiometricAttendancePunch $punch,
@@ -182,7 +189,7 @@ class BiometricAttendanceSessionSyncService
                 $employee = $refresh['employee'];
                 $user = User::query()->find($employee->user_id);
                 if ($user?->canCompleteAuthentication()) {
-                    app(\App\Services\Attendance\AttendanceReconciliationService::class)->refreshFromSource(
+                    app(AttendanceReconciliationService::class)->refreshFromSource(
                         $user, (int) $employee->getKey(), $refresh['work_date']);
                 }
             }

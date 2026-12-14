@@ -12,6 +12,7 @@ use Illuminate\Support\Facades\Schema;
 use Laravel\Sanctum\Sanctum;
 use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
+use Spatie\Permission\PermissionRegistrar;
 use Tests\TestCase;
 
 class AdminAttendanceVisibilityTest extends TestCase
@@ -190,10 +191,31 @@ class AdminAttendanceVisibilityTest extends TestCase
             $table->string('closure_reason')->nullable();
             $table->timestamps();
         });
+        Schema::create('biometric_devices', function (Blueprint $table): void {
+            $table->id();
+        });
+        Schema::create('biometric_ingestion_records', function (Blueprint $table): void {
+            $table->id();
+            $table->unsignedBigInteger('device_id');
+            $table->string('external_employee_identifier')->nullable();
+            $table->string('result');
+        });
+        Schema::create('biometric_device_employee_mappings', function (Blueprint $table): void {
+            $table->id();
+            $table->unsignedBigInteger('device_id');
+            $table->unsignedBigInteger('employee_id');
+            $table->string('external_employee_identifier');
+            $table->timestamp('effective_from');
+            $table->timestamp('effective_to')->nullable();
+            $table->string('status')->default('active');
+        });
         Schema::create('biometric_attendance_punches', function (Blueprint $table): void {
             $table->id();
-            $table->unsignedBigInteger('employee_id');
+            $table->unsignedBigInteger('ingestion_record_id')->nullable();
+            $table->unsignedBigInteger('device_id')->nullable();
+            $table->unsignedBigInteger('employee_id')->nullable();
             $table->timestamp('occurred_at_utc');
+            $table->string('classification')->default('accepted');
             $table->timestamps();
         });
         Schema::create('daily_tcr_reports', function (Blueprint $table): void {
@@ -368,7 +390,7 @@ class AdminAttendanceVisibilityTest extends TestCase
             'attendance.history.view.all', 'attendance.reports.view.all',
             'attendance.discrepancies.view.all', 'attendance.reconciliation.run',
         ]);
-        app(\Spatie\Permission\PermissionRegistrar::class)->forgetCachedPermissions();
+        app(PermissionRegistrar::class)->forgetCachedPermissions();
 
         $deptId = DB::table('departments')->insertGetId(['name' => 'Engineering']);
         $desId = DB::table('designations')->insertGetId(['department_id' => $deptId, 'name' => 'Developer']);
@@ -402,6 +424,29 @@ class AdminAttendanceVisibilityTest extends TestCase
             'employee_id' => $empId, 'attendance_day_id' => $dayId, 'attendance_session_id' => $sessId,
             'mode' => 'SYSTEM_WORK', 'started_at_utc' => $inUtc, 'ended_at_utc' => $outUtc, 'ended_reason' => 'heartbeat_lost',
         ]);
+        DB::table('biometric_attendance_punches')->insert([
+            ['employee_id' => $empId, 'occurred_at_utc' => '2026-12-08 03:55:00', 'classification' => 'accepted'],
+            ['employee_id' => $empId, 'occurred_at_utc' => '2026-12-08 13:05:00', 'classification' => 'accepted'],
+        ]);
+        $deviceId = DB::table('biometric_devices')->insertGetId([]);
+        $mappedUnmatchedRecord = DB::table('biometric_ingestion_records')->insertGetId([
+            'device_id' => $deviceId, 'external_employee_identifier' => 'PIN-1001', 'result' => 'unmapped',
+        ]);
+        $unmappedRecord = DB::table('biometric_ingestion_records')->insertGetId([
+            'device_id' => $deviceId, 'external_employee_identifier' => 'PIN-UNKNOWN', 'result' => 'unmapped',
+        ]);
+        DB::table('biometric_attendance_punches')->insert([
+            ['ingestion_record_id' => $mappedUnmatchedRecord, 'device_id' => $deviceId, 'employee_id' => null, 'occurred_at_utc' => '2026-12-08 10:00:00', 'classification' => 'unmapped'],
+            ['ingestion_record_id' => $unmappedRecord, 'device_id' => $deviceId, 'employee_id' => null, 'occurred_at_utc' => '2026-12-08 14:00:00', 'classification' => 'unmapped'],
+        ]);
+        DB::table('biometric_device_employee_mappings')->insert([
+            'device_id' => $deviceId,
+            'employee_id' => $empId,
+            'external_employee_identifier' => 'PIN-1001',
+            'effective_from' => '2026-12-08 00:00:00',
+            'effective_to' => '2026-12-09 00:00:00',
+            'status' => 'active',
+        ]);
 
         // 1. Authorization across Employee, Team Leader, Manager -> 403 on org-wide endpoints
         foreach ([['Employee', $empUser], ['Team Leader', $tlUser], ['Manager', $mgrUser]] as [$rName, $u]) {
@@ -421,6 +466,10 @@ class AdminAttendanceVisibilityTest extends TestCase
         $summary = app(AdminAttendanceVisibilityService::class)->todaySummaryForDashboard($workDate);
         $this->assertSame($summary['present_count'], $recordsRes->json('meta.total'));
         $this->assertArrayNotHasKey('salary', $recordsRes->json('data.0'));
+        $recordsRes->assertJsonPath('data.0.biometric_punch_count', 3)
+            ->assertJsonPath('data.0.biometric_first_punch_ist', '09:25 am')
+            ->assertJsonPath('data.0.biometric_last_punch_ist', '06:35 pm')
+            ->assertJsonPath('data.0.status', 'Present');
 
         $this->getJson("/api/v1/attendance/admin/reconciliation?from={$workDate}&to={$workDate}")->assertOk();
         $this->getJson("/api/v1/attendance/admin/login-logout?from={$workDate}&to={$workDate}")->assertOk();

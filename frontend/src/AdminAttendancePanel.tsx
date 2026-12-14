@@ -19,6 +19,9 @@ interface AttendanceRow {
   check_out_ist: string | null;
   worked_minutes: number;
   break_minutes: number;
+  biometric_punch_count?: number;
+  biometric_first_punch_ist?: string | null;
+  biometric_last_punch_ist?: string | null;
   biometric_status: string;
   system_session_status: string;
   tcr_status: string;
@@ -276,12 +279,12 @@ export function AdminAttendancePanel() {
                 <table className="admin-attendance-table">
                   <thead>
                     <tr>
-                      <th>Date</th><th>Employee</th><th>Dept</th><th>Status</th><th>Mode</th><th>In (IST)</th><th>Out (IST)</th><th>Worked</th><th>Break</th><th>Profile</th>
+                      <th>Date</th><th>Employee</th><th>Dept</th><th>Status</th><th>Mode</th><th>In (IST)</th><th>Out (IST)</th><th>Device punches</th><th>Worked</th><th>Break</th><th>Profile</th>
                     </tr>
                   </thead>
                   <tbody>
                     {recordsQuery.data.data.length === 0 ? (
-                      <tr><td colSpan={10}>No attendance records match the current filters.</td></tr>
+                      <tr><td colSpan={11}>No attendance records match the current filters.</td></tr>
                     ) : recordsQuery.data.data.map((r) => (
                       <tr key={`${r.employee_id}-${r.work_date}`}>
                         <td>{r.work_date}</td>
@@ -291,6 +294,7 @@ export function AdminAttendancePanel() {
                         <td>{r.work_mode ?? '-'}</td>
                         <td>{r.check_in_ist ?? '-'}</td>
                         <td>{r.check_out_ist ?? '-'}</td>
+                        <td title="Raw biometric evidence only; does not change attendance status">{r.biometric_punch_count ? `${r.biometric_punch_count} · ${r.biometric_first_punch_ist}–${r.biometric_last_punch_ist}` : '-'}</td>
                         <td>{Math.floor(r.worked_minutes / 60)}h {r.worked_minutes % 60}m</td>
                         <td>{r.break_minutes}m</td>
                         <td><button type="button" className="secondary-button" onClick={() => openProfile(r.employee_id)}>Profile</button></td>

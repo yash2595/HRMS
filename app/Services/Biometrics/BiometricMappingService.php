@@ -34,6 +34,52 @@ class BiometricMappingService
             ->paginate(max(1, min($perPage, 100)));
     }
 
+    public function unmappedIdentifiers(User $actor, int $deviceId, int $perPage = 50): LengthAwarePaginator
+    {
+        $currentActor = $this->authorization->activeActor($actor);
+        $device = BiometricDevice::query()->whereKey($deviceId)->firstOrFail();
+        $this->authorization->assertDeviceScope($currentActor, 'biometric.mappings.manage', $device);
+
+        $page = DB::table('biometric_attendance_punches as punches')
+            ->join('biometric_ingestion_records as records', 'records.id', '=', 'punches.ingestion_record_id')
+            ->where('punches.device_id', $device->id)
+            ->where('punches.classification', 'unmapped')
+            ->where('records.result', 'unmapped')
+            ->whereNotNull('records.external_employee_identifier')
+            ->whereNotNull('punches.occurred_at_utc')
+            ->whereNotExists(function ($query): void {
+                $query->selectRaw('1')
+                    ->from('biometric_device_employee_mappings as mappings')
+                    ->whereColumn('mappings.device_id', 'punches.device_id')
+                    ->whereColumn('mappings.external_employee_identifier', 'records.external_employee_identifier')
+                    ->where('mappings.status', '!=', 'cancelled')
+                    ->whereColumn('mappings.effective_from', '<=', 'punches.occurred_at_utc')
+                    ->where(function ($period): void {
+                        $period->whereNull('mappings.effective_to')
+                            ->orWhereColumn('mappings.effective_to', '>', 'punches.occurred_at_utc');
+                    });
+            })
+            ->groupBy('records.external_employee_identifier')
+            ->selectRaw('records.external_employee_identifier, COUNT(*) AS unmatched_punch_count, MIN(punches.occurred_at_utc) AS first_occurred_at_utc, MAX(punches.occurred_at_utc) AS last_occurred_at_utc')
+            ->orderBy('first_occurred_at_utc')
+            ->paginate(max(1, min($perPage, 100)));
+
+        return $page->through(function (object $row): array {
+            $first = CarbonImmutable::parse($row->first_occurred_at_utc, 'UTC');
+            $last = CarbonImmutable::parse($row->last_occurred_at_utc, 'UTC');
+
+            return [
+                'external_employee_identifier' => (string) $row->external_employee_identifier,
+                'unmatched_punch_count' => (int) $row->unmatched_punch_count,
+                'first_occurred_at_utc' => $first->toISOString(),
+                'last_occurred_at_utc' => $last->toISOString(),
+                // The existing mapping API accepts UTC timestamps in this format.
+                'suggested_effective_from' => $first->startOfSecond()->format('Y-m-d H:i:s'),
+                'suggested_effective_to' => $last->startOfSecond()->addSecond()->format('Y-m-d H:i:s'),
+            ];
+        });
+    }
+
     public function assign(User $actor, int $deviceId, int $employeeId, string $externalIdentifier, string $effectiveFrom, ?string $effectiveTo = null): BiometricDeviceEmployeeMapping
     {
         Validator::make([

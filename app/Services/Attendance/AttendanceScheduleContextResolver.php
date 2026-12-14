@@ -9,27 +9,45 @@ use App\Services\Shifts\WorkScheduleResolver;
 use Carbon\CarbonImmutable;
 use DateTimeImmutable;
 use DateTimeZone;
+use Illuminate\Support\Collection;
 use Illuminate\Validation\ValidationException;
 use RuntimeException;
 
 class AttendanceScheduleContextResolver
 {
+    /** @var array<string, Collection<int, EmployeeShiftAssignment>> */
+    private array $candidateAssignmentsByUtcDate = [];
+
+    /** @var array<string, array<string, mixed>|null> */
+    private array $resolvedSchedulesByLocalDate = [];
+
     public function __construct(private readonly WorkScheduleResolver $schedules) {}
+
+    /** Clear date-level reads before the next bounded biometric ingestion batch. */
+    public function resetIngestionMemoization(): void
+    {
+        $this->candidateAssignmentsByUtcDate = [];
+        $this->resolvedSchedulesByLocalDate = [];
+    }
 
     /** @return array<string, mixed> */
     public function forInstant(Employee $employee, CarbonImmutable $instantUtc): array
     {
         $instantUtc = $instantUtc->utc();
         $utcDate = $instantUtc->toDateString();
-        $candidateAssignments = EmployeeShiftAssignment::query()
-            ->with('schedule')
-            ->where('employee_id', $employee->getKey())
-            ->where('status', '!=', 'cancelled')
-            ->where('effective_from', '<=', CarbonImmutable::parse($utcDate, 'UTC')->addDay()->toDateString())
-            ->where(fn ($query) => $query->whereNull('effective_to')->orWhere('effective_to', '>=', CarbonImmutable::parse($utcDate, 'UTC')->subDay()->toDateString()))
-            ->orderByDesc('effective_from')
-            ->limit(8)
-            ->get();
+        $assignmentKey = $employee->getKey().'|'.$utcDate;
+        if (! array_key_exists($assignmentKey, $this->candidateAssignmentsByUtcDate)) {
+            $this->candidateAssignmentsByUtcDate[$assignmentKey] = EmployeeShiftAssignment::query()
+                ->with('schedule')
+                ->where('employee_id', $employee->getKey())
+                ->where('status', '!=', 'cancelled')
+                ->where('effective_from', '<=', CarbonImmutable::parse($utcDate, 'UTC')->addDay()->toDateString())
+                ->where(fn ($query) => $query->whereNull('effective_to')->orWhere('effective_to', '>=', CarbonImmutable::parse($utcDate, 'UTC')->subDay()->toDateString()))
+                ->orderByDesc('effective_from')
+                ->limit(8)
+                ->get();
+        }
+        $candidateAssignments = $this->candidateAssignmentsByUtcDate[$assignmentKey];
 
         $timezones = $candidateAssignments
             ->pluck('schedule.timezone')
@@ -45,13 +63,13 @@ class AttendanceScheduleContextResolver
 
             $timezone = new DateTimeZone($timezoneName);
             $localDate = $instantUtc->setTimezone($timezone)->toDateString();
-            $today = $this->schedules->resolve($employee, $localDate);
+            $today = $this->resolveScheduleForLocalDate($employee, $localDate);
             if ($today !== null && $today['schedule']['timezone'] !== $timezoneName) {
                 $localDate = $instantUtc->setTimezone(new DateTimeZone($today['schedule']['timezone']))->toDateString();
-                $today = $this->schedules->resolve($employee, $localDate);
+                $today = $this->resolveScheduleForLocalDate($employee, $localDate);
             }
 
-            $previous = $this->schedules->resolve($employee, CarbonImmutable::parse($localDate, $timezone)->subDay()->toDateString());
+            $previous = $this->resolveScheduleForLocalDate($employee, CarbonImmutable::parse($localDate, $timezone)->subDay()->toDateString());
             if ($previous !== null
                 && $previous['schedule']['timezone'] === $timezoneName
                 && $previous['overnight']
@@ -90,6 +108,17 @@ class AttendanceScheduleContextResolver
             'start_at_utc' => null,
             'end_at_utc' => null,
         ];
+    }
+
+    /** @return array<string, mixed>|null */
+    private function resolveScheduleForLocalDate(Employee $employee, string $localDate): ?array
+    {
+        $key = $employee->getKey().'|'.$localDate;
+        if (! array_key_exists($key, $this->resolvedSchedulesByLocalDate)) {
+            $this->resolvedSchedulesByLocalDate[$key] = $this->schedules->resolve($employee, $localDate);
+        }
+
+        return $this->resolvedSchedulesByLocalDate[$key];
     }
 
     /** @return array<string, mixed>|null */
