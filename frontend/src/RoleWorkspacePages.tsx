@@ -59,6 +59,18 @@ const distanceMeters = (lat1: number, lon1: number, lat2: number, lon2: number) 
 };
 const period = `from=${dateOffset(-30)}&to=${dateOffset(30)}`;
 
+function biometricMappingUtcTimestamp(value: string): string {
+  const timestamp = value.trim();
+  const databaseUtc = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})$/.exec(timestamp);
+  if (databaseUtc) return `${databaseUtc[1]}T${databaseUtc[2]}Z`;
+  if (!/(?:Z|[+-]\d{2}:\d{2})$/i.test(timestamp)) {
+    throw new Error('Biometric mapping dates must include a UTC offset.');
+  }
+  const parsed = new Date(timestamp);
+  if (!Number.isFinite(parsed.getTime())) throw new Error('Choose a valid biometric mapping date.');
+  return parsed.toISOString().replace(/\.\d{3}Z$/, 'Z');
+}
+
 function localDateTimeInZone(iso: string, timezone: string): string {
   const date = new Date(iso);
   if (!Number.isFinite(date.getTime())) return '';
@@ -2941,8 +2953,8 @@ export function BiometricSyncPanel({ compact = false, permissions = [] }: { comp
   const [mappingEmployeeIds, setMappingEmployeeIds] = useState<Record<string, string>>({}); const [mappedExternalIds, setMappedExternalIds] = useState<string[]>([]);
   const [manualBiometricIdentifier, setManualBiometricIdentifier] = useState(''); const [manualMappingEmployeeId, setManualMappingEmployeeId] = useState('');
   const [mappingEmployeeSearch, setMappingEmployeeSearch] = useState(''); const [mapUnmatchedForFuture, setMapUnmatchedForFuture] = useState<Record<string, boolean>>({});
-  const historicalMappings = useMutation({ mutationFn: (value: { identifier: string; employeeId: string; from: string; to: string }) => api<PagePayload>('/api/v1/biometric/devices/' + encodeURIComponent(deviceId) + '/employee-mappings', { method: 'POST', body: JSON.stringify({ employee_id: Number(value.employeeId), external_employee_identifier: value.identifier, effective_from: value.from, effective_to: value.to }) }), onSuccess: (_payload, value) => { setMappedExternalIds((current) => [...current, value.identifier]); void client.invalidateQueries({ queryKey: ['biometric-ingestion-batches', deviceId] }); void client.invalidateQueries({ queryKey: ['biometric-historical-import', selectedHistoricalImport] }); } });
-  const liveMapping = useMutation({ mutationFn: (value: { identifier: string; employeeId: string; from: string; to: string | null }) => api<PagePayload>('/api/v1/biometric/devices/' + encodeURIComponent(deviceId) + '/employee-mappings', { method: 'POST', body: JSON.stringify({ employee_id: Number(value.employeeId), external_employee_identifier: value.identifier, effective_from: value.from, effective_to: value.to }) }), onSuccess: (_payload, value) => { if (value.identifier === manualBiometricIdentifier) { setManualBiometricIdentifier(''); setManualMappingEmployeeId(''); } void client.invalidateQueries({ queryKey: ['biometric-unmapped-identifiers', deviceId] }); void client.invalidateQueries({ queryKey: ['biometric-ingestion-batches', deviceId] }); } });
+  const historicalMappings = useMutation({ mutationFn: (value: { identifier: string; employeeId: string; from: string; to: string }) => api<PagePayload>('/api/v1/biometric/devices/' + encodeURIComponent(deviceId) + '/employee-mappings', { method: 'POST', body: JSON.stringify({ employee_id: Number(value.employeeId), external_employee_identifier: value.identifier, effective_from: biometricMappingUtcTimestamp(value.from), effective_to: biometricMappingUtcTimestamp(value.to) }) }), onSuccess: (_payload, value) => { setMappedExternalIds((current) => [...current, value.identifier]); void client.invalidateQueries({ queryKey: ['biometric-ingestion-batches', deviceId] }); void client.invalidateQueries({ queryKey: ['biometric-historical-import', selectedHistoricalImport] }); } });
+  const liveMapping = useMutation({ mutationFn: (value: { identifier: string; employeeId: string; from: string; to: string | null }) => api<PagePayload>('/api/v1/biometric/devices/' + encodeURIComponent(deviceId) + '/employee-mappings', { method: 'POST', body: JSON.stringify({ employee_id: Number(value.employeeId), external_employee_identifier: value.identifier, effective_from: biometricMappingUtcTimestamp(value.from), effective_to: value.to === null ? null : biometricMappingUtcTimestamp(value.to) }) }), onSuccess: (_payload, value) => { if (value.identifier === manualBiometricIdentifier) { setManualBiometricIdentifier(''); setManualMappingEmployeeId(''); } void client.invalidateQueries({ queryKey: ['biometric-unmapped-identifiers', deviceId] }); void client.invalidateQueries({ queryKey: ['biometric-ingestion-batches', deviceId] }); } });
   const uploadedHistorical = historicalUpload.data?.data as Row | undefined;
   const uploadedImportId = String(uploadedHistorical?.import_id ?? '');
   const statusImport = historicalStatus.data?.data as Row | undefined;
