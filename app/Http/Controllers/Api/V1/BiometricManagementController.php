@@ -91,7 +91,7 @@ class BiometricManagementController extends Controller
 
         return response()->json([
             'data' => array_map(fn ($mapping): array => $this->mappingData($mapping), $page->items()),
-            'meta' => $this->paginationMeta($page),
+            'meta' => [...$this->paginationMeta($page), 'last_page' => $page->lastPage()],
         ]);
     }
 
@@ -258,10 +258,17 @@ class BiometricManagementController extends Controller
 
     private function mappingData(BiometricDeviceEmployeeMapping $mapping): array
     {
-        return $mapping->only([
-            'id', 'device_id', 'employee_id', 'assigned_by_user_id', 'external_employee_identifier',
-            'effective_from', 'effective_to', 'status', 'created_at', 'updated_at',
-        ]);
+        $employee = $mapping->employee;
+
+        return [
+            ...$mapping->only([
+                'id', 'device_id', 'employee_id', 'assigned_by_user_id', 'external_employee_identifier',
+                'effective_from', 'effective_to', 'status', 'created_at', 'updated_at',
+            ]),
+            'employee_name' => $employee?->user?->name,
+            'employee_number' => $employee?->employee_number,
+            'mapped_by_name' => $mapping->assignedBy?->name,
+        ];
     }
 
     private function batchData(BiometricIngestionBatch $batch): array
