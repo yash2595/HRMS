@@ -29,7 +29,7 @@ class BiometricMappingService
         $device = BiometricDevice::query()->whereKey($deviceId)->firstOrFail();
         $this->authorization->assertDeviceScope($currentActor, 'biometric.mappings.manage', $device);
 
-        return BiometricDeviceEmployeeMapping::query()->with(['employee.designation', 'assignedBy'])
+        return BiometricDeviceEmployeeMapping::query()->with(['employee:id,user_id,employee_number', 'employee.user:id,name', 'assignedBy:id,name'])
             ->where('device_id', $device->id)->orderByDesc('effective_from')->orderByDesc('id')
             ->paginate(max(1, min($perPage, 100)));
     }
