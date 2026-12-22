@@ -1,4 +1,4 @@
-import { type CSSProperties, useId, useState } from 'react';
+import { type CSSProperties, useEffect, useId, useState } from 'react';
 
 export type PortalIconName =
   | 'home'
@@ -43,6 +43,7 @@ export type PortalIconName =
   | 'pulse'
   | 'grid'
   | 'sun'
+  | 'moon'
   | 'cadd'
   | 'sparkle'
   | 'headset'
@@ -92,6 +93,7 @@ const ICON_PATHS: Record<PortalIconName, string> = {
   grid: '',
   sun: 'M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5 19 19M19 5l-1.5 1.5M6.5 17.5 5 19',
   cadd: 'M8 3v4M16 3v4M12 11v6M9 14h6',
+  moon: 'M20 13.5A8 8 0 1 1 10.5 4a6.5 6.5 0 0 0 9.5 9.5z',
   sparkle: 'M12 3l1.9 5.6L19.5 10.5l-5.6 1.9L12 18l-1.9-5.6L4.5 10.5l5.6-1.9z',
   headset: 'M4 15v-3a8 8 0 0 1 16 0v3M19 20c0 1-1.5 2-4 2h-2',
   lock: 'M7 11V7a5 5 0 0 1 10 0v4',
@@ -149,7 +151,7 @@ export function SparklineSvg({ values, color }: { values: number[]; color: strin
     return `${x.toFixed(1)},${y.toFixed(1)}`;
   });
   return (
-    <svg viewBox="0 0 100 34" preserveAspectRatio="none" aria-hidden="true">
+    <svg className="sparkline-draw" viewBox="0 0 100 34" preserveAspectRatio="none" aria-hidden="true">
       <path d={`M${points.join('L')}L100,34L0,34Z`} fill={color} opacity=".16" />
       <polyline points={points.join(' ')} fill="none" stroke={color} strokeWidth="1.9" vectorEffect="non-scaling-stroke" />
     </svg>
@@ -185,7 +187,7 @@ export function DonutChart({
   const strokeWidth = mode === 'hr' ? 15 : mode === 'lead' ? 13 : 14;
 
   const ring = (
-    <div className="dn" style={{ margin: compact || mode !== 'compact' ? '0 auto' : '4px auto 10px', flex: 'none', width: ringWidth, height: ringWidth }}>
+    <div className="dn chart-grow-in" style={{ margin: compact || mode !== 'compact' ? '0 auto' : '4px auto 10px', flex: 'none', width: ringWidth, height: ringWidth }}>
       <svg viewBox="0 0 120 120" width="100%" height="100%">
         <circle cx="60" cy="60" r="44" fill="none" stroke="var(--tk)" strokeWidth={strokeWidth} />
         {sum > 0 && segments.map((seg) => {
@@ -331,14 +333,14 @@ export function TrendLineChart({
         </g>
       ))}
       <path d={`M${coords.join('L')}L330,112L44,112Z`} fill={`url(#${gradId})`} />
-      <polyline points={coords.join(' ')} fill="none" stroke="var(--a)" strokeWidth="2.4" strokeLinejoin="round" />
+      <polyline className="chart-line-draw" pathLength={100} points={coords.join(' ')} fill="none" stroke="var(--a)" strokeWidth="2.4" strokeLinejoin="round" />
       <line x1={hx} x2={hx} y1={hy} y2="112" stroke="var(--mu)" strokeDasharray="3 3" />
       <rect x={Math.max(58, Math.min(282, hx - 24))} y={Math.max(4, hy - 28)} width="48" height="20" rx="8" fill="var(--sb)" />
       <text x={Math.max(82, Math.min(306, hx))} y={Math.max(17, hy - 14)} textAnchor="middle" fontSize="10.5" fontWeight="700" fill="#fff">
         {points[highlightIdx].value}{unit}
       </text>
       {points.map((p, i) => (
-        <g key={`${p.label}-${i}`}>
+        <g key={`${p.label}-${i}`} className="chart-fade-in-delay">
           <circle cx={xPos(i)} cy={yPos(p.value)} r="3.8" fill="#fff" stroke="var(--a)" strokeWidth="2">
             <title>{p.tooltip ?? `${p.label}: ${p.value}${unit}`}</title>
           </circle>
@@ -394,8 +396,8 @@ export function DualAttendanceLeaveChart({
         );
       })}
       <path d={`M${p1.join('L')}L380,144L40,144Z`} fill={`url(#${gradId})`} />
-      <polyline points={p1.join(' ')} fill="none" stroke="var(--a)" strokeWidth="2.6" strokeLinejoin="round" strokeLinecap="round" />
-      <polyline points={p2.join(' ')} fill="none" stroke="#d1578b" strokeWidth="2.4" strokeLinejoin="round" strokeLinecap="round" />
+      <polyline className="chart-line-draw" pathLength={100} points={p1.join(' ')} fill="none" stroke="var(--a)" strokeWidth="2.6" strokeLinejoin="round" strokeLinecap="round" />
+      <polyline className="chart-line-draw" pathLength={100} points={p2.join(' ')} fill="none" stroke="#d1578b" strokeWidth="2.4" strokeLinejoin="round" strokeLinecap="round" />
       {points.map((d, i) => (
         <g key={`${d.label}-${i}`}>
           <circle cx={x(i)} cy={y1(d.primary)} r="4" fill="#fff" stroke="var(--a)" strokeWidth="2.2">
@@ -421,6 +423,11 @@ export function VerticalGradientBarChart({
   emptyLabel?: string;
 }) {
   const gradId = useId();
+  // Bars grow from the baseline on first paint and glide to new values on
+  // updates (CSS transition on transform, see .chart-bar-anim). No new
+  // framework, no layout change: the final geometry is identical.
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => { setMounted(true); }, []);
   if (bars.length === 0) return <p className="dashboard-empty">{emptyLabel}</p>;
   const maxVal = unit === '%' ? 100 : Math.max(1, ...bars.map((b) => b.value));
   const widthPerBar = 294 / Math.max(1, bars.length);
@@ -450,8 +457,8 @@ export function VerticalGradientBarChart({
         const cx = xx + barW / 2;
         return (
           <g key={`${b.label}-${i}`}>
-            <rect x={xx} y={160 - h} width={barW} height={h} rx="4" fill={`url(#${gradId})`} />
-            <text x={cx} y={160 - h - 5} textAnchor="middle" fontSize="9.5" fill="var(--ink)">{b.value}{unit}</text>
+            <rect className="chart-bar-anim" x={xx} y={160 - h} width={barW} height={h} rx="4" fill={`url(#${gradId})`} style={{ transform: mounted ? 'scaleY(1)' : 'scaleY(0)' }} />
+            <text className="chart-fade-in" x={cx} y={160 - h - 5} textAnchor="middle" fontSize="9.5" fill="var(--ink)">{b.value}{unit}</text>
             <text x={cx} y="176" textAnchor="middle" fontSize="9.5" fill="var(--mu)">{b.label}</text>
           </g>
         );
