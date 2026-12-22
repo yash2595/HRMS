@@ -2,9 +2,8 @@
 
 use App\Jobs\DeliverNotificationEmail;
 use App\Services\Attendance\WorkModeService;
-use App\Services\Biometrics\BiometricAdmsGatewayForwarder;
-use App\Services\Biometrics\BiometricAdmsGatewayQueue;
 use App\Services\Employees\ApprovalReminderService;
+use App\Services\Employees\AttendanceAlertService;
 use App\Services\Employees\AutomationControlService;
 use App\Services\Employees\LeaveBalanceService;
 use App\Services\Employees\NoticeManagementService;
@@ -12,6 +11,7 @@ use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schedule;
 
 Artisan::command('inspire', function () {
@@ -21,47 +21,71 @@ Artisan::command('inspire', function () {
 Schedule::command('attendance:reconcile-expired-work-modes')->everyMinute()->withoutOverlapping();
 Schedule::command('attendance:close-stale-system-work')->everyMinute()->withoutOverlapping();
 Schedule::command('task-time:reconcile-expired')->everyMinute()->withoutOverlapping();
-Schedule::command('biometric:gateway:forward')->everyMinute()->withoutOverlapping()
-    ->when(fn (): bool => (bool) config('biometric-adms-gateway.enabled'));
-
-Artisan::command('biometric:gateway:forward', function (BiometricAdmsGatewayForwarder $forwarder): void {
-    $result = $forwarder->forwardPending();
-    $this->info("Forwarded {$result['forwarded_batches']} batch(es); {$result['pending_batches']} remain queued.");
-    if ($result['blocked']) {
-        $this->warn('A batch was retained for retry or configuration review.');
-    }
-})->purpose('Forward durable encrypted office ADMS batches to the authenticated HRMS ingestion API');
-
-Artisan::command('biometric:gateway:status', function (BiometricAdmsGatewayQueue $queue): void {
-    $status = $queue->status();
-    $this->line('Gateway: '.(config('biometric-adms-gateway.enabled') ? 'enabled by configuration' : 'disabled'));
-    $this->line('Encrypted batches pending: '.$status['pending_batches']);
-    $this->line('Encrypted queue size (bytes): '.$status['queued_bytes']);
-    $this->line('Oldest queued at (UTC): '.($status['oldest_queued_at'] ?? 'none'));
-})->purpose('Show privacy-safe local ADMS gateway queue health');
 
 Artisan::command('attendance:close-stale-system-work', function (WorkModeService $workModes): void {
     $closed = $workModes->closeAllStaleSystemWorkOnHeartbeatLoss();
-    $this->info("Closed {$closed} stale attendance session(s) on heartbeat loss.");
-})->purpose('Close open attendance sessions whose desktop heartbeat exceeded the grace window');
+    $this->info("Flagged {$closed} stale attendance session(s) on heartbeat loss. Sessions stay open until the employee clocks out.");
+})->purpose('Flag open attendance sessions whose desktop heartbeat exceeded the grace window (never closes them)');
 
-Artisan::command('notifications:dispatch', function (): void {
+Artisan::command('notifications:dispatch', function (): int {
     if (config('queue.default') !== 'database') {
-        $this->warn('Database queue is required for notification delivery.');
+        // Fail loudly: silently no-oping here meant pending email
+        // notifications piled up forever with a green scheduler.
+        // A non-zero exit + error log surfaces in schedule monitoring
+        // until QUEUE_CONNECTION=database is restored.
+        Log::error('notifications.dispatch_queue_misconfigured', [
+            'queue_connection' => (string) config('queue.default'),
+        ]);
+        $this->error('Database queue is required for notification delivery (QUEUE_CONNECTION=database); got "'.config('queue.default').'". No emails were dispatched.');
 
-        return;
+        return 1;
     }
     DB::table('notifications')->where('channel', 'email')->whereIn('delivery_status', ['pending', 'failed'])
         ->where('attempt_count', '<', 3)->where('next_attempt_at_utc', '<=', now('UTC'))
         ->orderBy('next_attempt_at_utc')->limit(100)->pluck('id')
         ->each(fn (string $id) => DeliverNotificationEmail::dispatch($id));
+
+    return 0;
 })->purpose('Queue eligible notification emails from durable database records');
 
 Schedule::command('notifications:dispatch')->everyMinute()->withoutOverlapping();
 
+Artisan::command('notifications:evaluate', function (AttendanceAlertService $alerts): void {
+    $created = $alerts->evaluate();
+    foreach ($created as $event => $count) {
+        $this->info("{$event}: {$count} notification(s) created.");
+    }
+    $this->info('Total: '.array_sum($created).' notification(s) created.');
+})->purpose('Evaluate attendance alert automations (late login, idle, logout reminder, low productivity)');
+
+// Every five minutes: frequent enough that a late login or an idle
+// episode alerts within minutes, sparse enough that the idempotent
+// evaluation (one alert per employee-day / per idle episode) stays cheap.
+Schedule::command('notifications:evaluate')->everyFiveMinutes()->withoutOverlapping();
+
 Artisan::command('notifications:remind', function (ApprovalReminderService $reminders): void {
     $this->info($reminders->run().' eligible reminders processed.');
 })->purpose('Publish configured pending approval reminders');
+
+// Approval / work-summary / attendance-exception reminders must fire
+// on their own schedule, not only when an admin happens to configure
+// an automation rule (automation:run). Five minutes matches the
+// minimum rule repeat window and notifications:evaluate. Duplicates
+// cannot occur if both this and automation:run fire: every reminder
+// carries an occurrence key (approval.reminder.N etc.) that becomes
+// the notification's unique idempotency_key via insertOrIgnore, so a
+// second run inside the same occurrence window inserts nothing.
+Schedule::command('notifications:remind')->everyFiveMinutes()->withoutOverlapping();
+
+// Daily off-peak cleanup of expired/ephemeral rows only (sessions,
+// reset tokens, queue bookkeeping, old read notifications,
+// orientation playback events) — conservative windows in
+// config/retention.php; audit/payroll-relevant records are never
+// pruned. 02:30 business time (IST) is outside office hours.
+Schedule::command('records:prune')
+    ->dailyAt('02:30')
+    ->timezone(config('app.business_timezone', 'Asia/Kolkata'))
+    ->withoutOverlapping();
 
 Artisan::command('automation:run', function (AutomationControlService $automations): void {
     $this->info($automations->runDue().' automation execution(s) completed.');
@@ -82,41 +106,3 @@ Artisan::command('leave:accrue {month?}', function (LeaveBalanceService $balance
 })->purpose('Accrue monthly leave using active, approved, effective-dated leave policies');
 
 Schedule::command('leave:accrue')->monthlyOn(1, '02:00')->timezone('UTC')->withoutOverlapping();
-
-Artisan::command('biometric:purge-expired-historical-import-sources', function (): void {
-    $cutoff = CarbonImmutable::now('UTC');
-    $deletedChunks = 0;
-
-    do {
-        $importIds = DB::table('biometric_historical_imports')
-            ->whereIn('status', ['completed', 'completed_with_errors'])
-            ->whereNotNull('source_retention_until')
-            ->where('source_retention_until', '<=', $cutoff->format('Y-m-d H:i:s.u'))
-            ->whereExists(function ($query): void {
-                $query->selectRaw('1')
-                    ->from('biometric_historical_import_chunks')
-                    ->whereColumn('biometric_historical_import_chunks.historical_import_id', 'biometric_historical_imports.id');
-            })
-            ->orderBy('id')->limit(100)->pluck('id')->all();
-
-        if ($importIds === []) {
-            break;
-        }
-
-        $deletedChunks += DB::transaction(function () use ($importIds, $cutoff): int {
-            $eligibleIds = DB::table('biometric_historical_imports')
-                ->whereIn('id', $importIds)
-                ->whereIn('status', ['completed', 'completed_with_errors'])
-                ->whereNotNull('source_retention_until')
-                ->where('source_retention_until', '<=', $cutoff->format('Y-m-d H:i:s.u'))
-                ->lockForUpdate()->pluck('id')->all();
-
-            return $eligibleIds === [] ? 0 : DB::table('biometric_historical_import_chunks')
-                ->whereIn('historical_import_id', $eligibleIds)->delete();
-        }, 3);
-    } while ($importIds !== []);
-
-    $this->info("Purged {$deletedChunks} expired encrypted attendance source chunk(s).");
-})->purpose('Remove only expired source-file chunks for completed historical attendance imports');
-
-Schedule::command('biometric:purge-expired-historical-import-sources')->dailyAt('02:30')->timezone('UTC')->withoutOverlapping();

@@ -10,11 +10,30 @@ export type PolicyItem = {
   media_type: 'pdf' | 'mp4'; original_filename?: string | null; size_bytes?: number;
   mandatory: boolean; accepted: boolean; read_completed: boolean; content_url: string;
 };
+export type OrientationGreeting = {
+  candidate_name: string;
+  first_name?: string | null;
+  designation?: string | null;
+  greeting_text?: string | null;
+  audio_url: string | null;
+  audio_missing: boolean;
+  voice_configured: boolean;
+};
+
+export type OrientationVoiceConfig = {
+  configured: boolean;
+  provider: string | null;
+  voice_id: string | null;
+  model: string | null;
+};
+
 export type Orientation = {
   configured: boolean; content_version: string | null; duration_seconds: number | null; max_playback_rate: number;
   position_seconds: number; verified_position_seconds: number; completed_at_utc: string | null;
   content_url: string | null; player_provider?: 'private_file' | 'youtube'; playback_session_id?: string | null;
   next_event_sequence?: number;
+  greeting?: OrientationGreeting | null;
+  acknowledged_at_utc?: string | null;
 };
 export type CandidateSnapshot = {
   status: { stage: string; review_notes: string | null };
@@ -569,7 +588,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function educationRecordComplete(record: Record<string, unknown>, documents: DocumentItem[]): boolean {
-  const required = ['qualification', 'course', 'institution', 'board_or_university', 'qualification_status', 'score_type', 'score_value'];
+  const required = ['qualification', 'course', 'institution', 'board_or_university', 'specialization', 'qualification_status', 'score_type', 'score_value'];
   if (required.some((field) => !hasValue(record[field]))) return false;
   const status = String(record.qualification_status);
   if (status === 'completed' && !hasValue(record.passing_year)) return false;
@@ -587,9 +606,9 @@ function educationRecordComplete(record: Record<string, unknown>, documents: Doc
         ? [['marksheet_document_id', 'education_marksheet']]
         : [['marksheet_document_id', 'education_marksheet'], ['certificate_document_id', 'education_certificate']])
       : [];
-  // Document uploads remain optional while ClamAV scanning is offline; validate only if attached.
+  // Education evidence is compulsory for completed qualifications.
   return evidenceTypes.every(([field, type]) => {
-    if (!hasValue(record[field])) return true;
+    if (!hasValue(record[field])) return false;
     const documentId = Number(record[field]);
     return Number.isInteger(documentId) && documents.some((document) => document.id === documentId
       && document.document_type === type && document.verification_status !== 'rejected');
@@ -597,20 +616,42 @@ function educationRecordComplete(record: Record<string, unknown>, documents: Doc
 }
 
 export function onboardingPersonalComplete(personal: Record<string, unknown>): boolean {
-  return ['full_name', 'father_name', 'mother_name', 'date_of_birth', 'gender', 'personal_email', 'mobile_number']
+  // Personal alternate number is optional (Yash, 2026-12-21).
+  return ['full_name', 'father_name', 'mother_name', 'date_of_birth', 'gender', 'personal_email', 'mobile_number', 'photo_document_id']
     .every((field) => hasValue(personal[field]));
 }
 
 export function onboardingAddressAndContactsComplete(
   addresses: Record<string, unknown>, emergencyContacts: Page<Record<string, unknown>>,
 ): boolean {
-  const addressFields = ['line_1', 'locality', 'city', 'district', 'state', 'postal_code', 'country_code'];
+  const addressFields = ['line_1', 'line_2', 'locality', 'city', 'district', 'state', 'postal_code', 'country_code', 'proof_document_id'];
   const current = addresses.current_address;
   const permanent = addresses.permanent_address;
   if (!isRecord(current) || !isRecord(permanent)
     || addressFields.some((field) => !hasValue(current[field]) || !hasValue(permanent[field]))) return false;
+  return hasCompletePrimaryEmergencyContact(emergencyContacts);
+}
+
+export function hasCompletePrimaryEmergencyContact(emergencyContacts: Page<Record<string, unknown>>): boolean {
+  // Emergency contact primary AND alternate numbers are both compulsory
+  // (Yash, 2026-12-21: "kya pata kab zarurat pad jaye").
   return emergencyContacts.data.some((contact) =>
-    ['contact_name', 'relationship', 'phone_number'].every((field) => hasValue(contact[field])));
+    (contact.is_primary === true || contact.is_primary === 1 || contact.is_primary === 'true')
+    && ['contact_name', 'relationship', 'phone_number', 'alternate_phone_number']
+      .every((field) => hasValue(contact[field])));
+}
+
+export function hasPrimaryEmergencyContact(emergencyContacts: Page<Record<string, unknown>>): boolean {
+  return emergencyContacts.data.some((contact) =>
+    contact.is_primary === true || contact.is_primary === 1 || contact.is_primary === 'true');
+}
+
+export function onboardingAddressesComplete(addresses: Record<string, unknown>): boolean {
+  const addressFields = ['line_1', 'line_2', 'locality', 'city', 'district', 'state', 'postal_code', 'country_code', 'proof_document_id'];
+  const current = addresses.current_address;
+  const permanent = addresses.permanent_address;
+  return isRecord(current) && isRecord(permanent)
+    && addressFields.every((field) => hasValue(current[field]) && hasValue(permanent[field]));
 }
 
 export function onboardingEducationComplete(
@@ -700,8 +741,15 @@ export function onboardingMandatoryIdentityDocsStatus(documents: DocumentItem[])
   };
 }
 
+export const MANDATORY_ONBOARDING_DOCUMENT_TYPES = [
+  'passport_photo', 'masked_aadhaar', 'pan_card', 'domicile_certificate',
+  'address_proof', 'resume', 'bank_account_proof',
+] as const;
+
 export function onboardingDocumentsComplete(documents: DocumentItem[]): boolean {
-  return onboardingMandatoryIdentityDocsStatus(documents).allUploaded;
+  if (!onboardingMandatoryIdentityDocsStatus(documents).allUploaded) return false;
+  return MANDATORY_ONBOARDING_DOCUMENT_TYPES.every((type) =>
+    documents.some((doc) => doc.document_type === type && doc.verification_status !== 'rejected'));
 }
 
 export function youtubePlayerUrl(
@@ -783,6 +831,7 @@ export function onboardingSectionUnlocked(
   if (index === 6) return true;
   if (!onboardingEmploymentComplete(snapshot.classification, snapshot.employment, snapshot.documents.data)) return false;
   if (index === 7) return true;
+  if (!onboardingDocumentsComplete(snapshot.documents.data)) return false;
   return index === 8;
 }
 
@@ -794,14 +843,35 @@ export function onboardingSectionBlocker(index: number, passwordConfirmed: boole
   if (index === 2) return null;
   if (!onboardingVideoComplete(snapshot.orientation)) return 'Finish the required orientation video.';
   if (index === 3) return null;
-  if (!onboardingPersonalComplete(snapshot.personal)) return 'Complete and save every required personal detail.';
+  if (!onboardingPersonalComplete(snapshot.personal)) {
+    const labels: Record<string, string> = { full_name: 'full name', father_name: 'father name', mother_name: 'mother name', date_of_birth: 'date of birth', gender: 'gender', personal_email: 'personal email', mobile_number: 'mobile number', photo_document_id: 'profile photo' };
+    const missing = Object.keys(labels).filter((field) => !hasValue(snapshot.personal[field])).map((field) => labels[field]);
+    return `Still needed: ${missing.join(', ')}. Fill and save to continue.`;
+  }
   if (index === 4) return null;
-  if (!onboardingAddressAndContactsComplete(snapshot.addresses, snapshot.emergencyContacts)) return 'Save both addresses and at least one complete emergency contact.';
+  if (!onboardingAddressAndContactsComplete(snapshot.addresses, snapshot.emergencyContacts)) {
+    if (!onboardingAddressesComplete(snapshot.addresses)) return 'Still needed: both current and permanent address, every required field, and address proof for each. Fill and save addresses to continue.';
+    if (snapshot.emergencyContacts.data.length > 0 && !hasPrimaryEmergencyContact(snapshot.emergencyContacts)) {
+      return 'Your emergency contact is saved. Click "Make primary" on one saved contact to continue.';
+    }
+    if (hasPrimaryEmergencyContact(snapshot.emergencyContacts)) {
+      return 'Still needed: emergency contact alternate phone number. Add it to your saved primary emergency contact to continue.';
+    }
+    return 'Save one emergency contact (name, relationship, phone number and alternate phone number — both numbers are required).';
+  }
   if (index === 5) return null;
   if (!onboardingEducationComplete(snapshot.education, snapshot.documents.data)) return 'Save at least one complete education record before continuing.';
   if (index === 6) return null;
   if (!onboardingEmploymentComplete(snapshot.classification, snapshot.employment, snapshot.documents.data)) return 'Save your employment category and complete any required work history.';
   if (index === 7) return null;
+  if (!onboardingDocumentsComplete(snapshot.documents.data)) {
+    const labels: Record<string, string> = { passport_photo: 'profile photo', masked_aadhaar: 'Aadhaar Card', pan_card: 'PAN Card', domicile_certificate: 'Domicile Certificate', address_proof: 'address proof', resume: 'resume', bank_account_proof: 'bank proof' };
+    const missing = MANDATORY_ONBOARDING_DOCUMENT_TYPES
+      .filter((type) => !snapshot.documents.data.some((doc) => doc.document_type === type && doc.verification_status !== 'rejected'))
+      .map((type) => labels[type]);
+    if (!onboardingMandatoryIdentityDocsStatus(snapshot.documents.data).secondaryId) missing.push('one more ID (Driving Licence / Passport / Voter ID)');
+    return `Still needed: ${missing.join(', ')}. Upload ${missing.length === 1 ? 'it' : 'them'} to continue.`;
+  }
   return null;
 }
 
@@ -827,33 +897,72 @@ export function unwrapPolicies(payload: unknown): PolicyItem[] {
   return [];
 }
 
-export async function loadCandidate(employeeId: number): Promise<CandidateSnapshot> {
-  const defaultOrientation: Orientation = {
-    configured: false,
-    content_version: null,
-    duration_seconds: null,
-    max_playback_rate: 1,
-    position_seconds: 0,
-    verified_position_seconds: 0,
-    completed_at_utc: null,
-    content_url: null,
-  };
-  const [status, personal, addresses, classification, employment, educationRaw, documentsRaw, policiesRaw, orientation, contactsRaw] = await Promise.all([
-    data<CandidateSnapshot['status']>('/api/v1/onboarding'),
-    data<Record<string, unknown>>('/api/v1/onboarding/personal-information'),
-    data<Record<string, unknown>>('/api/v1/onboarding/addresses-and-contacts'),
-    data<Record<string, unknown>>('/api/v1/onboarding/employment-classification'),
-    data<Record<string, unknown>>('/api/v1/onboarding/employment-history'),
-    api<unknown>('/api/v1/onboarding/education-records'),
-    api<unknown>('/api/v1/onboarding/documents?per_page=100'),
-    data<PolicyItem[] | { policies?: PolicyItem[] }>('/api/v1/onboarding/policies'),
-    data<Orientation>('/api/v1/onboarding/orientation').catch(() => defaultOrientation),
-    api<unknown>(`/api/v1/employees/${employeeId}/emergency-contacts`),
-  ]);
+// Defensive normalization: the onboarding endpoints can legitimately
+// return null sections (nothing saved yet) and the UI dereferences
+// these fields directly — a null personal/addresses/classification/
+// status/orientation must become an empty shape, never a crash.
+function asRecordOrEmpty(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
+}
+
+export function normalizeOrientation(value: unknown): Orientation {
+  const raw = asRecordOrEmpty(value);
+  const numberOr = (candidate: unknown, fallback: number): number =>
+    typeof candidate === 'number' && Number.isFinite(candidate) ? candidate : fallback;
+  const stringOrNull = (candidate: unknown): string | null =>
+    typeof candidate === 'string' && candidate !== '' ? candidate : null;
+  const greetingRaw = asRecordOrEmpty(raw.greeting);
   return {
-    status, personal, addresses, classification, employment,
-    education: unwrapPage(educationRaw), documents: unwrapPage<DocumentItem>(documentsRaw),
-    policies: unwrapPolicies(policiesRaw), orientation, emergencyContacts: unwrapPage(contactsRaw),
+    configured: raw.configured === true,
+    content_version: stringOrNull(raw.content_version),
+    duration_seconds: typeof raw.duration_seconds === 'number' && Number.isFinite(raw.duration_seconds)
+      ? raw.duration_seconds : null,
+    max_playback_rate: numberOr(raw.max_playback_rate, 1),
+    position_seconds: numberOr(raw.position_seconds, 0),
+    verified_position_seconds: numberOr(raw.verified_position_seconds, 0),
+    completed_at_utc: stringOrNull(raw.completed_at_utc),
+    acknowledged_at_utc: stringOrNull(raw.acknowledged_at_utc),
+    content_url: stringOrNull(raw.content_url),
+    player_provider: raw.player_provider === 'youtube' ? 'youtube'
+      : raw.player_provider === 'private_file' ? 'private_file' : undefined,
+    playback_session_id: stringOrNull(raw.playback_session_id),
+    next_event_sequence: typeof raw.next_event_sequence === 'number' ? raw.next_event_sequence : undefined,
+    greeting: raw.greeting && typeof raw.greeting === 'object' ? {
+      candidate_name: typeof greetingRaw.candidate_name === 'string' ? greetingRaw.candidate_name : '',
+      first_name: stringOrNull(greetingRaw.first_name),
+      designation: stringOrNull(greetingRaw.designation),
+      greeting_text: stringOrNull(greetingRaw.greeting_text),
+      audio_url: stringOrNull(greetingRaw.audio_url),
+      audio_missing: greetingRaw.audio_missing === true,
+      voice_configured: greetingRaw.voice_configured === true,
+    } : null,
+  };
+}
+
+export async function loadCandidate(employeeId: number): Promise<CandidateSnapshot> {
+  // One combined snapshot call (2026-12-19): previously 10 parallel API
+  // calls, and the page stayed on its loading spinner until the slowest
+  // returned. The snapshot returns the same payloads in one response;
+  // employeeId is kept for caller compatibility — the server always
+  // returns the signed-in employee's own data.
+  void employeeId;
+  const snapshot = asRecordOrEmpty(await data<unknown>('/api/v1/onboarding/snapshot'));
+  const statusRecord = asRecordOrEmpty(snapshot.status);
+  return {
+    status: {
+      stage: typeof statusRecord.stage === 'string' ? statusRecord.stage : '',
+      review_notes: typeof statusRecord.review_notes === 'string' ? statusRecord.review_notes : null,
+    },
+    personal: asRecordOrEmpty(snapshot.personal),
+    addresses: asRecordOrEmpty(snapshot.addresses),
+    classification: asRecordOrEmpty(snapshot.classification),
+    employment: asRecordOrEmpty(snapshot.employment),
+    education: unwrapPage(snapshot.education), documents: unwrapPage<DocumentItem>(snapshot.documents),
+    policies: unwrapPolicies(snapshot.policies as PolicyItem[] | { policies?: PolicyItem[] }),
+    orientation: normalizeOrientation(snapshot.orientation ?? null),
+    emergencyContacts: unwrapPage(snapshot.emergency_contacts),
   };
 }
 
@@ -893,6 +1002,66 @@ export async function reviewOnboarding(employeeId: number, decision: string, not
   await api(`/api/v1/employees/${employeeId}/onboarding/review`, {
     method: 'POST', body: JSON.stringify({ decision, ...(notes.trim() ? { notes: notes.trim() } : {}) }),
   });
+}
+
+// Orientation greeting / acknowledgement / AI voice endpoints. The server
+// wraps payloads in `{ data: ... }`; accept a bare payload too so the UI
+// keeps working whichever shape the endpoint returns.
+function unwrapData<T>(payload: { data?: T } | T): T {
+  if (payload && typeof payload === 'object' && 'data' in payload && (payload as { data?: T }).data !== undefined) {
+    return (payload as { data: T }).data;
+  }
+  return payload as T;
+}
+
+export type OrientationAcknowledgeResult = {
+  acknowledged_at_utc: string;
+  notified: boolean;
+};
+
+export async function acknowledgeOrientation(): Promise<OrientationAcknowledgeResult> {
+  const payload = await api<{ data?: OrientationAcknowledgeResult } | OrientationAcknowledgeResult>(
+    '/api/v1/onboarding/orientation/acknowledge', { method: 'POST' },
+  );
+  return unwrapData<OrientationAcknowledgeResult>(payload);
+}
+
+export type GreetingAudioUploadResult = {
+  employee_id: number;
+  audio_url: string;
+  uploaded_at_utc: string;
+};
+
+export async function uploadGreetingAudio(employeeId: number, file: File): Promise<GreetingAudioUploadResult> {
+  const body = new FormData();
+  body.set('audio', file);
+  const payload = await api<{ data?: GreetingAudioUploadResult } | GreetingAudioUploadResult>(
+    `/api/v1/onboarding/orientation/employees/${employeeId}/greeting-audio`, { method: 'POST', body },
+  );
+  return unwrapData<GreetingAudioUploadResult>(payload);
+}
+
+export type OrientationVoiceConfigInput = {
+  provider: 'elevenlabs' | 'azure' | 'manual';
+  voice_id: string;
+  model?: string;
+  api_key?: string;
+};
+
+export async function saveOrientationVoiceConfig(input: OrientationVoiceConfigInput): Promise<OrientationVoiceConfig> {
+  const payload = await api<{ data?: OrientationVoiceConfig } | OrientationVoiceConfig>(
+    '/api/v1/onboarding/orientation/voice-config',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        provider: input.provider,
+        voice_id: input.voice_id,
+        ...(input.model?.trim() ? { model: input.model.trim() } : {}),
+        ...(input.api_key?.trim() ? { api_key: input.api_key.trim() } : {}),
+      }),
+    },
+  );
+  return unwrapData<OrientationVoiceConfig>(payload);
 }
 
 export function policyContentPath(contentUrl: string): string | null {

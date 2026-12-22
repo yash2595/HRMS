@@ -1,0 +1,329 @@
+# Render Blueprint — E2V Workforce (HRMS)
+#
+# BLUEPRINT vs LIVE DASHBOARD (read first): this file is the DECLARATIVE
+# target, it is not proof of what is live. The live service today is
+# `hrms-eev` (https://hrms-eev.onrender.com, free plan, temporary
+# testing only — final production is the Hostinger VPS, see
+# HOSTINGER-DEPLOY-NOTES.md). Until this blueprint is applied/synced in
+# the Render dashboard, the dashboard Environment tab is the source of
+# truth and can differ from this file (e.g. SESSION_DRIVER/CACHE_STORE
+# were `file` live, which wiped login sessions on every deploy).
+# Applying this blueprint creates/changes paid `starter` services +
+# a persistent disk — review the plan/cost prompts, do not blind-apply.
+#
+# FREE-PLAN LIMITATION (the current live service): Render's free plan
+# has NO background worker, NO cron job and NO persistent disk, the
+# web service sleeps after ~15 min idle (cold start on next visit),
+# and outbound SMTP ports 465/587 are blocked. On free, therefore:
+# queued jobs accumulate in `jobs` unprocessed, the scheduler never
+# runs (no reconciliation/notification dispatch/automations/notices/
+# leave accrual), uploaded files vanish on redeploy, and mail only
+# works via MAIL_MAILER=hostinger (HTTPS API) with a token set. That
+# is acceptable for temporary testing only — production needs this
+# blueprint on a paid plan or the Hostinger VPS (deploy/ + §6/§7 of
+# HOSTINGER-DEPLOY-NOTES.md).
+# Session policy (Yash, 2026-12-14): SESSION_DRIVER/CACHE_STORE=
+# database, SESSION_LIFETIME=480, SESSION_EXPIRE_ON_CLOSE=false on all
+# three services so logins survive redeploys and browser close.
+#
+# What this is: the declarative form of the four production blockers in
+# Worker D's production-readiness review (docs/deployment-guide.md §2.5):
+#   1. a Background Worker running the database queue (queued workflow
+#      notification emails were never delivered — 4 jobs sat at
+#      attempts=0 in the Aiven `jobs` table);
+#   2. a Cron Job running the Laravel scheduler every minute
+#      (attendance reconciliation, notification dispatch, automations,
+#      notices);
+#   3. a persistent disk for uploaded files (policy + employee documents
+#      live under storage/app and are lost on redeploy without it);
+#   4. (backups are NOT in this file — Aiven backups are configured in
+#      the Aiven console; see docs/deployment-guide.md §2.5.4 and
+#      scripts/backup-database.sh for the manual mysqldump procedure.)
+#
+# How Yash applies it: Render Dashboard -> New -> Blueprint -> connect
+# this repo -> review the plan/region prompts. Secrets are NEVER in this
+# file: every secret env var is `sync: false`, which makes Render prompt
+# for it in the dashboard (copy the values from the existing web
+# service's Environment tab). The web/worker/cron services share the
+# same Docker image and the same env vars.
+#
+# Cost note: worker, cron and persistent disk all need a PAID Render
+# plan. This file uses `starter` (the cheapest paid tier) for all three;
+# raise it in the dashboard if the workload needs more. No region is
+# set here — Render prompts for it on first apply (keep the region the
+# existing web service already uses). The free tier also blocks outbound SMTP (465/587), so a free
+# web service cannot send invitation mail either — see
+# docs/render-hostinger-mail.md. If the current service is free, either
+# upgrade it; MAIL_MAILER=hostinger + HOSTINGER_MAIL_API_TOKEN is the default below
+# (+ HOSTINGER_MAILBOX_RESOURCE_ID when the token manages several mailboxes;
+# create the token in Hostinger hPanel). On a paid plan or the Hostinger VPS,
+# MAIL_MAILER=smtp with smtp.hostinger.com:465/smtps works instead.
+# PASSWORD_RECOVERY_URL and INVITATION_URL are optional: when unset they
+# derive from APP_URL (/reset-password, /activate-invitation).
+#
+# This file was added Dec 2026 (Worker J) and has NOT been applied to
+# Render by any agent — applying it is a Yash-must-do dashboard step.
+
+services:
+  # The existing web service (API + SPA). Name must match the deployed
+  # service so the public URL stays hrms-eev.onrender.com.
+  # Renaming a Render service changes its URL — do not rename casually.
+  - type: web
+    name: hrms-eev
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: starter
+    healthCheckPath: /up
+    disk:
+      name: hrms-eev-storage
+      mountPath: /var/www/html/storage/app
+      sizeGB: 10
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: APP_DEBUG
+        value: false
+      - key: APP_URL
+        value: https://hrms-eev.onrender.com
+      - key: SANCTUM_STATEFUL_DOMAINS
+        value: hrms-eev.onrender.com
+      - key: CORS_ALLOWED_ORIGINS
+        value: https://hrms-eev.onrender.com
+      - key: INVITATION_URL
+        value: https://hrms-eev.onrender.com/activate-invitation
+      - key: DB_CONNECTION
+        value: mysql
+      - key: DB_HOST
+        sync: false
+      - key: DB_PORT
+        sync: false
+      - key: DB_DATABASE
+        sync: false
+      - key: SESSION_DRIVER
+        value: database
+      - key: CACHE_STORE
+        value: database
+      - key: SESSION_LIFETIME
+        value: 480
+      - key: QUEUE_CONNECTION
+        value: database
+      - key: LOG_LEVEL
+        value: warning
+      - key: MAIL_MAILER
+        value: hostinger
+      - key: MAIL_HOST
+        value: smtp.hostinger.com
+      - key: MAIL_PORT
+        value: 465
+      - key: MAIL_SCHEME
+        value: smtps
+      - key: MAIL_FROM_ADDRESS
+        value: connect@mylatindia.com
+      - key: MAIL_FROM_NAME
+        value: E2V Workforce
+      - key: MYSQL_ATTR_SSL_CA
+        value: /etc/secrets/aiven-ca.pem
+      - key: EEV_DESKTOP_ALLOW_LOOPBACK_HTTP
+        value: false
+      # Loopback only (Render edge reaches the container over ::1 and
+      # bootstrap/app.php always merges loopback). NEVER `*` — that
+      # makes X-Forwarded-For client-controlled. Add real proxy
+      # IPs/CIDRs here only if the topology changes.
+      - key: TRUSTED_PROXIES
+        value: 127.0.0.1,::1
+      - key: SESSION_EXPIRE_ON_CLOSE
+        value: false
+      # Build-time only: Vite embeds this installer URL into the SPA
+      # (Dockerfile ARG). Changing it needs a rebuild/redeploy, not
+      # just an env edit. Update when the installer is re-hosted
+      # (e.g. for Hostinger) and publish the new SHA-256.
+      - key: VITE_EEV_DESKTOP_DOWNLOAD_URL
+        value: https://drive.google.com/uc?id=1MAPsB3UDyd8gfKDw4U0vb5kwMwux_RhF&export=download
+      # Build-time only (Dockerfile ARG): current desktop release for the
+      # outdated-companion prompt. Bump with each installer release;
+      # blank/invalid falls back to the desktopReadiness.ts default.
+      # VITE_REALTIME_WS_URL is deliberately unset: no WS server runs on
+      # Render, the portal uses the SSE fallback by design.
+      - key: VITE_EEV_DESKTOP_CURRENT_VERSION
+        value: 0.1.29
+      # Secrets — Render prompts for these on first apply; copy them
+      # from the existing web service. Never commit values here.
+      - key: APP_KEY
+        sync: false
+      - key: DB_USERNAME
+        sync: false
+      - key: DB_PASSWORD
+        sync: false
+      - key: MAIL_USERNAME
+        sync: false
+      - key: MAIL_PASSWORD
+        sync: false
+      - key: EEV_BOOTSTRAP_ADMIN_EMAIL
+        sync: false
+      - key: EEV_BOOTSTRAP_ADMIN_NAME
+        sync: false
+      - key: EEV_BOOTSTRAP_ADMIN_PASSWORD
+        sync: false
+      # Required with MAIL_MAILER=hostinger (Render free blocks SMTP
+      # 465/587). Create in Hostinger hPanel; never commit the value.
+      - key: HOSTINGER_MAIL_API_TOKEN
+        sync: false
+      - key: HOSTINGER_MAILBOX_RESOURCE_ID
+        sync: false
+
+  # Background Worker: drains the database queue. Without it, queued
+  # PublishWorkflowNotification jobs (and any future queued mail) sit
+  # in the `jobs` table forever. --timeout=60 must stay below the
+  # queue retry_after (90s default) or jobs can double-execute;
+  # --max-time=3600 recycles the worker hourly (Render restarts it).
+  - type: worker
+    name: hrms-eev-queue
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerCommand: php artisan queue:work --sleep=3 --tries=3 --timeout=60 --max-time=3600
+    plan: starter
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: APP_DEBUG
+        value: false
+      - key: APP_URL
+        value: https://hrms-eev.onrender.com
+      - key: SANCTUM_STATEFUL_DOMAINS
+        value: hrms-eev.onrender.com
+      - key: DB_CONNECTION
+        value: mysql
+      - key: DB_HOST
+        sync: false
+      - key: DB_PORT
+        sync: false
+      - key: DB_DATABASE
+        sync: false
+      - key: SESSION_DRIVER
+        value: database
+      - key: CACHE_STORE
+        value: database
+      - key: SESSION_LIFETIME
+        value: 480
+      - key: SESSION_EXPIRE_ON_CLOSE
+        value: false
+      - key: QUEUE_CONNECTION
+        value: database
+      - key: LOG_LEVEL
+        value: warning
+      - key: MAIL_MAILER
+        value: hostinger
+      - key: MAIL_HOST
+        value: smtp.hostinger.com
+      - key: MAIL_PORT
+        value: 465
+      - key: MAIL_SCHEME
+        value: smtps
+      - key: MAIL_FROM_ADDRESS
+        value: connect@mylatindia.com
+      - key: MAIL_FROM_NAME
+        value: E2V Workforce
+      - key: MYSQL_ATTR_SSL_CA
+        value: /etc/secrets/aiven-ca.pem
+      - key: EEV_DESKTOP_ALLOW_LOOPBACK_HTTP
+        value: false
+      # Loopback only (Render edge reaches the container over ::1 and
+      # bootstrap/app.php always merges loopback). NEVER `*` — that
+      # makes X-Forwarded-For client-controlled. Add real proxy
+      # IPs/CIDRs here only if the topology changes.
+      - key: TRUSTED_PROXIES
+        value: 127.0.0.1,::1
+      - key: APP_KEY
+        sync: false
+      - key: DB_USERNAME
+        sync: false
+      - key: DB_PASSWORD
+        sync: false
+      - key: MAIL_USERNAME
+        sync: false
+      - key: MAIL_PASSWORD
+        sync: false
+      # Required with MAIL_MAILER=hostinger (Render free blocks SMTP
+      # 465/587). Create in Hostinger hPanel; never commit the value.
+      - key: HOSTINGER_MAIL_API_TOKEN
+        sync: false
+      - key: HOSTINGER_MAILBOX_RESOURCE_ID
+        sync: false
+
+  # Cron Job: the Laravel scheduler, every minute. Without it, the
+  # every-minute jobs in routes/console.php never fire (stale-session
+  # closure, notification dispatch, automation runs, notice dispatch).
+  - type: cron
+    name: hrms-eev-scheduler
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerCommand: php artisan schedule:run
+    schedule: "* * * * *"
+    plan: starter
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: APP_DEBUG
+        value: false
+      - key: APP_URL
+        value: https://hrms-eev.onrender.com
+      - key: SANCTUM_STATEFUL_DOMAINS
+        value: hrms-eev.onrender.com
+      - key: DB_CONNECTION
+        value: mysql
+      - key: DB_HOST
+        sync: false
+      - key: DB_PORT
+        sync: false
+      - key: DB_DATABASE
+        sync: false
+      - key: SESSION_DRIVER
+        value: database
+      - key: CACHE_STORE
+        value: database
+      - key: SESSION_LIFETIME
+        value: 480
+      - key: SESSION_EXPIRE_ON_CLOSE
+        value: false
+      - key: QUEUE_CONNECTION
+        value: database
+      - key: LOG_LEVEL
+        value: warning
+      - key: MAIL_MAILER
+        value: hostinger
+      - key: MAIL_HOST
+        value: smtp.hostinger.com
+      - key: MAIL_PORT
+        value: 465
+      - key: MAIL_SCHEME
+        value: smtps
+      - key: MAIL_FROM_ADDRESS
+        value: connect@mylatindia.com
+      - key: MAIL_FROM_NAME
+        value: E2V Workforce
+      - key: MYSQL_ATTR_SSL_CA
+        value: /etc/secrets/aiven-ca.pem
+      - key: EEV_DESKTOP_ALLOW_LOOPBACK_HTTP
+        value: false
+      # Loopback only (Render edge reaches the container over ::1 and
+      # bootstrap/app.php always merges loopback). NEVER `*` — that
+      # makes X-Forwarded-For client-controlled. Add real proxy
+      # IPs/CIDRs here only if the topology changes.
+      - key: TRUSTED_PROXIES
+        value: 127.0.0.1,::1
+      - key: APP_KEY
+        sync: false
+      - key: DB_USERNAME
+        sync: false
+      - key: DB_PASSWORD
+        sync: false
+      - key: MAIL_USERNAME
+        sync: false
+      - key: MAIL_PASSWORD
+        sync: false
+      # Required with MAIL_MAILER=hostinger (Render free blocks SMTP
+      # 465/587). Create in Hostinger hPanel; never commit the value.
+      - key: HOSTINGER_MAIL_API_TOKEN
+        sync: false
+      - key: HOSTINGER_MAILBOX_RESOURCE_ID
+        sync: false

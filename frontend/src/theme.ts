@@ -45,3 +45,64 @@ export function loadTheme(): ThemeChoice {
 export function saveTheme(theme: ThemeChoice): void {
   try { localStorage.setItem(storageKey, JSON.stringify(theme)); } catch { /* Browser storage may be unavailable. */ }
 }
+
+/**
+ * Binary light/dark override (Dec 2026, spec-gaps Group 4 — PDF §4/§5).
+ *
+ * ADDITIVE and demo-safe: null (the default) leaves the chosen
+ * background/glass theme exactly as it was. 'light'/'dark' force a fixed
+ * light or dark pairing on top of it, persisted per user in localStorage.
+ * The customiser keeps working underneath — clearing the override restores
+ * the customised theme unchanged.
+ */
+export type ColorMode = 'light' | 'dark';
+const colorModeKey = 'eev-portal-color-mode-v1';
+export const darkThemeOverride: ThemeChoice = { background: 2, glass: 6 };
+export const lightThemeOverride: ThemeChoice = { background: 5, glass: 1 };
+
+export function loadColorMode(): ColorMode | null {
+  try {
+    const stored = localStorage.getItem(colorModeKey);
+    return stored === 'light' || stored === 'dark' ? stored : null;
+  } catch { return null; }
+}
+
+export function saveColorMode(mode: ColorMode | null): void {
+  try {
+    if (mode === null) localStorage.removeItem(colorModeKey);
+    else localStorage.setItem(colorModeKey, mode);
+  } catch { /* Browser storage may be unavailable. */ }
+}
+
+export function effectiveTheme(theme: ThemeChoice, mode: ColorMode | null): ThemeChoice {
+  if (mode === 'dark') return darkThemeOverride;
+  if (mode === 'light') return lightThemeOverride;
+  return theme;
+}
+
+export function themeIsLight(theme: ThemeChoice): boolean {
+  const b = backgrounds[theme.background] ?? backgrounds[defaultTheme.background];
+  return Boolean(b.light);
+}
+
+export function nextColorMode(theme: ThemeChoice, mode: ColorMode | null): ColorMode {
+  return themeIsLight(effectiveTheme(theme, mode)) ? 'dark' : 'light';
+}
+
+/**
+ * The CSS custom properties the app shell sets from a theme (same map
+ * App.tsx previously built inline). Exported so tests can prove a
+ * light/dark flip really changes the variables the whole app reads.
+ */
+export function themeCssVariables(theme: ThemeChoice): Record<string, string> {
+  const b = backgrounds[theme.background] ?? backgrounds[defaultTheme.background];
+  const g = glass[theme.glass] ?? glass[defaultTheme.glass];
+  const lightClear = Boolean(b.light && g.name === 'Clear');
+  return {
+    '--b1': b.base, '--b2': b.wash, '--gl': b.glow, '--a': b.accent, '--sb': b.sidebar,
+    '--cd': g.card, '--pn': g.panel,
+    '--ink': lightClear ? '#1c2a25' : g.ink,
+    '--mu': lightClear ? 'rgba(28,42,37,.66)' : g.muted,
+    '--ln': g.line, '--ch': g.chip, '--tk': g.track,
+  };
+}
