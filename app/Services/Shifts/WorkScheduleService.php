@@ -2,6 +2,8 @@
 
 namespace App\Services\Shifts;
 
+use App\Support\RequestMemo;
+
 use App\Models\Employee;
 use App\Models\EmployeeShiftAssignment;
 use App\Models\Shift;
@@ -17,6 +19,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\QueryException;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\ValidationException;
 
@@ -78,7 +81,8 @@ class WorkScheduleService
     {
         $currentActor = $this->lockedActor($actor);
         $employee = Employee::query()->with('designation')->whereKey($employeeId)->firstOrFail();
-        $this->assertEmployeeScope($currentActor, $employee);
+        // Read path: an employee may view their own resolved schedule.
+        $this->assertEmployeeScope($currentActor, $employee, allowSelf: true);
 
         return $employee;
     }
@@ -219,7 +223,15 @@ class WorkScheduleService
             'version' => ['required', 'integer', 'min:1', 'max:65535'],
             'name' => ['required', 'string', 'max:120'],
             'timezone' => ['required', 'string', 'max:64'],
+            'is_default' => ['sometimes', 'boolean'],
         ])->validate();
+        $data['is_default'] = (bool) ($data['is_default'] ?? false);
+        if (! RequestMemo::hasColumn('weekly_work_schedules', 'is_default')) {
+            if ($data['is_default']) {
+                throw ValidationException::withMessages(['is_default' => 'The common shift is unavailable until the schedule migration has run.']);
+            }
+            unset($data['is_default']);
+        }
 
         if (! in_array($data['timezone'], DateTimeZone::listIdentifiers(DateTimeZone::ALL_WITH_BC), true)) {
             throw ValidationException::withMessages(['timezone' => 'Timezone must be a recognized IANA timezone.']);
@@ -237,8 +249,16 @@ class WorkScheduleService
                 }
             }
             $this->assertScheduleScope($currentActor, isset($data['department_id']) ? (int) $data['department_id'] : null, isset($data['team_id']) ? (int) $data['team_id'] : null);
+            if (! empty($data['is_default'])) {
+                // The common shift applies to everyone, so only a global
+                // schedule manager may move it.
+                $this->assertGlobalSchedulePermission($currentActor);
+            }
             try {
                 $schedule = WeeklyWorkSchedule::query()->create($data);
+                if ($schedule->is_default) {
+                    $this->makeOnlyDefaultSchedule($currentActor, $schedule);
+                }
                 $this->audit->record($currentActor, 'schedule.week_created', 'weekly_work_schedule', $schedule->id, null, $this->scheduleAuditState($schedule));
 
                 return $schedule;
@@ -259,16 +279,31 @@ class WorkScheduleService
             $schedule = WeeklyWorkSchedule::query()->whereKey($scheduleId)->lockForUpdate()->firstOrFail();
             $this->assertScheduleScope($currentActor, $schedule->department_id, $schedule->team_id);
 
-            if ($schedule->status !== 'draft') {
-                throw ValidationException::withMessages(['schedule' => 'Published schedule versions are immutable; create a new version for changes.']);
-            }
-
             $data = Validator::make($attributes, [
                 'name' => ['sometimes', 'required', 'string', 'max:120'],
                 'timezone' => ['sometimes', 'required', 'string', 'max:64'],
+                'is_default' => ['sometimes', 'boolean'],
             ])->validate();
             if ($data === []) {
                 throw ValidationException::withMessages(['schedule' => 'At least one draft schedule field must be supplied.']);
+            }
+            if (array_key_exists('is_default', $data)) {
+                if (! RequestMemo::hasColumn('weekly_work_schedules', 'is_default')) {
+                    throw ValidationException::withMessages(['is_default' => 'The common shift is unavailable until the schedule migration has run.']);
+                }
+                $data['is_default'] = (bool) $data['is_default'];
+                // The common shift applies to everyone, so only a global
+                // schedule manager may move it. It can never be cleared:
+                // every employee always has the common shift (= office
+                // hours); move it by marking another schedule instead.
+                $this->assertGlobalSchedulePermission($currentActor);
+                if ($data['is_default'] === false && $schedule->is_default) {
+                    throw ValidationException::withMessages(['is_default' => 'The common shift cannot be cleared. It equals the office hours for every employee; change office hours in Settings instead.']);
+                }
+            }
+            $onlyCommonShiftChange = array_keys($data) === ['is_default'];
+            if ($schedule->status !== 'draft' && ! $onlyCommonShiftChange) {
+                throw ValidationException::withMessages(['schedule' => 'Published schedule versions are immutable; create a new version for changes.']);
             }
             if (isset($data['timezone']) && ! in_array($data['timezone'], DateTimeZone::listIdentifiers(DateTimeZone::ALL_WITH_BC), true)) {
                 throw ValidationException::withMessages(['timezone' => 'Timezone must be a recognized IANA timezone.']);
@@ -277,6 +312,9 @@ class WorkScheduleService
             $before = $this->scheduleAuditState($schedule);
             $schedule->fill($data);
             $schedule->save();
+            if (($data['is_default'] ?? false) === true) {
+                $this->makeOnlyDefaultSchedule($currentActor, $schedule);
+            }
             $this->audit->record($currentActor, 'schedule.week_updated', 'weekly_work_schedule', $schedule->id, $before, $this->scheduleAuditState($schedule));
 
             return $schedule->refresh();
@@ -358,6 +396,9 @@ class WorkScheduleService
             $schedule->status = 'published';
             $schedule->published_at = CarbonImmutable::now('UTC');
             $schedule->save();
+            if ($schedule->is_default) {
+                $this->makeOnlyDefaultSchedule($currentActor, $schedule);
+            }
             $this->audit->record($currentActor, 'schedule.week_published', 'weekly_work_schedule', $schedule->id, $before, $this->scheduleAuditState($schedule));
 
             return $schedule->refresh();
@@ -382,6 +423,9 @@ class WorkScheduleService
 
             $before = $this->scheduleAuditState($schedule);
             $schedule->status = 'archived';
+            if (RequestMemo::hasColumn('weekly_work_schedules', 'is_default')) {
+                $schedule->is_default = false;
+            }
             $schedule->archived_at = CarbonImmutable::now('UTC');
             $schedule->save();
             $this->audit->record($currentActor, 'schedule.week_archived', 'weekly_work_schedule', $schedule->id, $before, $this->scheduleAuditState($schedule));
@@ -406,7 +450,7 @@ class WorkScheduleService
             if ($employee->status !== 'active' || $employee->archived_at !== null || $employee->employment_ended_at !== null) {
                 throw ValidationException::withMessages(['employee' => 'Shift assignments require an active, unarchived employee.']);
             }
-            if ($schedule->status !== 'published' || ($schedule->department_id !== null && $schedule->department_id !== $employee->designation->department_id)) {
+            if ($schedule->status !== 'published' || ($schedule->department_id !== null && $schedule->department_id !== $employee->designation?->department_id)) {
                 throw ValidationException::withMessages(['schedule' => 'The published schedule is not available to this employee.']);
             }
             if ($schedule->department_id !== null && ! DB::table('departments')->where('id', $schedule->department_id)->where('status', 'active')->whereNull('deleted_at')->exists()) {
@@ -518,6 +562,40 @@ class WorkScheduleService
             }
 
             $before = $this->assignmentAuditState($assignment);
+            if ($effectiveFrom === $assignment->effective_from->toDateString()) {
+                // Same start date: (employee_id, effective_from) is unique, so a
+                // fresh row can never be inserted for the same start date — the
+                // old cancel + re-insert path always 422s here. Update the
+                // existing assignment in place instead; the audit record below
+                // preserves the before state. Validations mirror assignEmployee.
+                $this->assertScheduleScope($currentActor, $newSchedule->department_id, $newSchedule->team_id);
+                if ($employee->status !== 'active' || $employee->archived_at !== null || $employee->employment_ended_at !== null) {
+                    throw ValidationException::withMessages(['employee' => 'Shift assignments require an active, unarchived employee.']);
+                }
+                if ($newSchedule->status !== 'published' || ($newSchedule->department_id !== null && $newSchedule->department_id !== $employee->designation?->department_id)) {
+                    throw ValidationException::withMessages(['schedule' => 'The published schedule is not available to this employee.']);
+                }
+                if ($newSchedule->department_id !== null && ! DB::table('departments')->where('id', $newSchedule->department_id)->where('status', 'active')->whereNull('deleted_at')->exists()) {
+                    throw ValidationException::withMessages(['schedule' => 'The schedule department is not active.']);
+                }
+                $start = CarbonImmutable::createFromFormat('!Y-m-d', $effectiveFrom, $newSchedule->timezone);
+                if ($start->lessThan($employee->employment_started_at)) {
+                    throw ValidationException::withMessages(['effective_from' => 'Assignment cannot precede employment.']);
+                }
+                if ($newSchedule->team_id !== null && ! $this->isTeamMemberForPeriod($employee->id, $newSchedule->team_id, $start, $effectiveTo === null ? null : CarbonImmutable::createFromFormat('!Y-m-d', $effectiveTo, $newSchedule->timezone))) {
+                    throw new AuthorizationException('Employee is outside this team schedule scope for the assignment dates.');
+                }
+                $this->assertScheduleShiftsAssignable($newSchedule);
+                $localToday = CarbonImmutable::now($newSchedule->timezone)->toDateString();
+                $assignment->weekly_work_schedule_id = $newSchedule->id;
+                $assignment->assigned_by_user_id = $currentActor->id;
+                $assignment->effective_to = $effectiveTo;
+                $assignment->status = $effectiveFrom > $localToday ? 'scheduled' : (($effectiveTo !== null && $effectiveTo < $localToday) ? 'ended' : 'active');
+                $assignment->save();
+                $this->audit->record($currentActor, 'schedule.employee_assignment_replaced', 'employee_shift_assignment', $assignment->id, $before, $this->assignmentAuditState($assignment));
+
+                return $assignment;
+            }
             if ($assignment->status === 'scheduled' || $effectiveFrom <= $assignment->effective_from->toDateString()) {
                 $assignment->status = 'cancelled';
             } else {
@@ -535,10 +613,12 @@ class WorkScheduleService
     {
         $currentActor = $this->lockedActor($actor);
         $employee = Employee::query()->with('designation')->whereKey($employeeId)->firstOrFail();
-        $this->assertEmployeeScope($currentActor, $employee);
+        $this->assertEmployeeScope($currentActor, $employee, allowSelf: true);
+        $isSelf = (int) $employee->user_id === (int) $currentActor->id;
 
         return EmployeeShiftAssignment::query()->with(['schedule.days.shift'])->where('employee_id', $employee->id)
-            ->whereHas('schedule', fn (Builder $scope) => $this->applyScheduleVisibilityScope($scope, $currentActor))
+            ->when(! $isSelf, fn (Builder $query) => $query
+                ->whereHas('schedule', fn (Builder $scope) => $this->applyScheduleVisibilityScope($scope, $currentActor)))
             ->orderByDesc('effective_from')->orderByDesc('id')
             ->paginate(max(1, min($perPage, 100)));
     }
@@ -548,12 +628,14 @@ class WorkScheduleService
         Validator::make(['work_date' => $workDate], ['work_date' => ['required', 'date_format:Y-m-d']])->validate();
         $currentActor = $this->lockedActor($actor);
         $employee = Employee::query()->with('designation')->whereKey($employeeId)->firstOrFail();
-        $this->assertEmployeeScope($currentActor, $employee);
+        $this->assertEmployeeScope($currentActor, $employee, allowSelf: true);
+        $isSelf = (int) $employee->user_id === (int) $currentActor->id;
         $assignments = EmployeeShiftAssignment::query()->with(['schedule.days.shift'])
             ->where('employee_id', $employee->id)->where('status', '!=', 'cancelled')
             ->where('effective_from', '<=', $workDate)
             ->where(fn ($query) => $query->whereNull('effective_to')->orWhere('effective_to', '>=', $workDate))
-            ->whereHas('schedule', fn (Builder $scope) => $this->applyScheduleVisibilityScope($scope, $currentActor))
+            ->when(! $isSelf, fn (Builder $query) => $query
+                ->whereHas('schedule', fn (Builder $scope) => $this->applyScheduleVisibilityScope($scope, $currentActor)))
             ->orderByDesc('effective_from')->limit(2)->get();
 
         if ($assignments->count() > 1) {
@@ -737,7 +819,31 @@ class WorkScheduleService
     /** @return array<string, mixed> */
     private function scheduleAuditState(WeeklyWorkSchedule $schedule): array
     {
-        return $schedule->only(['department_id', 'team_id', 'code', 'version', 'name', 'timezone', 'status']);
+        $state = $schedule->only(['department_id', 'team_id', 'code', 'version', 'name', 'timezone', 'status']);
+        $state['is_default'] = (bool) ($schedule->is_default ?? false);
+
+        return $state;
+    }
+
+    private function makeOnlyDefaultSchedule(User $actor, WeeklyWorkSchedule $schedule): void
+    {
+        if (! RequestMemo::hasColumn('weekly_work_schedules', 'is_default')) {
+            return;
+        }
+
+        $others = WeeklyWorkSchedule::query()
+            ->where('is_default', true)
+            ->whereKeyNot($schedule->getKey())
+            ->orderBy('id')
+            ->lockForUpdate()
+            ->get();
+
+        foreach ($others as $other) {
+            $before = $this->scheduleAuditState($other);
+            $other->is_default = false;
+            $other->save();
+            $this->audit->record($actor, 'schedule.week_updated', 'weekly_work_schedule', $other->id, $before, $this->scheduleAuditState($other));
+        }
     }
 
     /** @return array<string, mixed> */
@@ -758,14 +864,13 @@ class WorkScheduleService
         if ($this->hasActivePermission($actor, 'schedules.manage.all')) {
             return;
         }
-
         $actorEmployee = Employee::query()->with('designation')->where('user_id', $actor->id)
             ->where('status', 'active')->whereNull('archived_at')->whereNull('employment_ended_at')->first();
         if ($actorEmployee === null || $departmentId === null) {
             throw new AuthorizationException('Schedule configuration is outside the account scope.');
         }
 
-        if ($this->hasActivePermission($actor, 'schedules.manage.department') && (int) $actorEmployee->designation->department_id === $departmentId) {
+        if ($this->hasActivePermission($actor, 'schedules.manage.department') && $actorEmployee->designation?->department_id !== null && (int) $actorEmployee->designation->department_id === $departmentId) {
             return;
         }
         if ($this->hasActivePermission($actor, 'schedules.manage.team') && $teamId !== null && $this->isActiveTeamMember((int) $actorEmployee->id, $teamId)) {
@@ -775,12 +880,16 @@ class WorkScheduleService
         throw new AuthorizationException('Schedule configuration is outside the account scope.');
     }
 
-    private function assertEmployeeScope(User $actor, Employee $employee, ?int $requiredTeamId = null): void
+    private function assertEmployeeScope(User $actor, Employee $employee, ?int $requiredTeamId = null, bool $allowSelf = false): void
     {
         $this->assertActiveActor($actor);
         if ($this->hasActivePermission($actor, 'schedules.manage.all')) {
             return;
         }
+        if ($allowSelf && $employee->user_id !== null && (int) $employee->user_id === (int) $actor->id) {
+            return;
+        }
+
 
         $actorEmployee = Employee::query()->with('designation')->where('user_id', $actor->id)
             ->where('status', 'active')->whereNull('archived_at')->whereNull('employment_ended_at')->first();
@@ -789,7 +898,8 @@ class WorkScheduleService
         }
 
         if ($this->hasActivePermission($actor, 'schedules.manage.department')
-            && $actorEmployee->designation->department_id === $employee->designation->department_id) {
+            && $actorEmployee->designation?->department_id !== null
+            && $actorEmployee->designation->department_id === $employee->designation?->department_id) {
             return;
         }
         if ($this->hasActivePermission($actor, 'schedules.manage.team') && ($requiredTeamId === null

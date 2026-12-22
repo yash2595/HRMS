@@ -30,7 +30,7 @@ class SalaryDocumentService
             $file, employmentEvidencePeriod: $period, managedSalaryDocument: true,
             onStored: function (EmployeeDocument $document, Employee $locked, User $lockedActor) use ($year, $month, &$id): void {
                 if (DB::table('salary_slips')->where('employee_id', $locked->id)->where('period_year', $year)->where('period_month', $month)->exists()) {
-                    throw new ConflictHttpException('A salary slip was added for that month while this upload was being scanned.');
+                    throw new ConflictHttpException('A salary slip was added for that month while this upload was being processed.');
                 }
                 $monthStart = sprintf('%04d-%02d-01', $year, $month);
                 $monthEnd = CarbonImmutable::createFromFormat('!Y-m-d', $monthStart, 'UTC')->endOfMonth()->toDateString();
@@ -51,6 +51,11 @@ class SalaryDocumentService
                     ['employee_id' => $locked->id, 'period_year' => $year, 'period_month' => $month, 'document_id' => $document->id]);
             });
 
+        app(WorkflowEventNotifier::class)->notifyEmployee($employeeId, 'salary.slip_uploaded', 'salary',
+            'salary_slip', (int) $id, 'Salary slip available',
+            sprintf('Your salary slip for %04d-%02d is now available to download from your salary page.', $year, $month),
+            'salary-slip-'.$id);
+
         return $this->slip($id);
     }
 
@@ -64,7 +69,7 @@ class SalaryDocumentService
         $this->documents->upload($actor, $employee, 'form16', $file, managedSalaryDocument: true,
             onStored: function (EmployeeDocument $document, Employee $locked, User $lockedActor) use ($assessmentYear, &$id): void {
                 if (DB::table('form16_documents')->where('employee_id', $locked->id)->where('assessment_year', $assessmentYear)->exists()) {
-                    throw new ConflictHttpException('A tax certificate was added for that assessment year while this upload was being scanned.');
+                    throw new ConflictHttpException('A tax certificate was added for that assessment year while this upload was being processed.');
                 }
                 $id = DB::table('form16_documents')->insertGetId([
                     'employee_id' => $locked->id, 'uploaded_by_user_id' => $lockedActor->id,

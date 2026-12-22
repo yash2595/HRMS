@@ -4,7 +4,6 @@ namespace App\Services\Employees;
 
 use App\Models\User;
 use Carbon\CarbonImmutable;
-use Illuminate\Support\Facades\DB;
 
 class OrganizationAudit
 {
@@ -21,7 +20,9 @@ class OrganizationAudit
         ?string $ipAddress = null,
         ?string $actorRole = null,
     ): void {
-        DB::table('audit_logs')->insert([
+        // M7: chained insert (tamper-evident); falls back to a plain
+        // insert on pre-migration databases without the hash columns.
+        AuditHashChain::insertChained([
             'actor_user_id' => $actor->getKey(),
             'actor_role' => $this->actorRole($actor, $actorRole),
             'action' => $action,
@@ -51,7 +52,7 @@ class OrganizationAudit
     /** @param array<string, mixed>|null $after */
     public function recordSystem(string $action, string $entityType, ?int $entityId, ?array $after = null): void
     {
-        DB::table('audit_logs')->insert([
+        AuditHashChain::insertChained([
             'actor_user_id' => null,
             'actor_role' => 'system',
             'action' => $action,

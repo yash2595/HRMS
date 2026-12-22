@@ -2,6 +2,8 @@
 
 namespace App\Services\Projects;
 
+use App\Support\RequestMemo;
+
 use App\Models\Project;
 use App\Models\ProjectExpense;
 use App\Models\ProjectInvoice;
@@ -836,8 +838,6 @@ class ProjectFinanceService
             ->groupBy('invoices.project_id')->get()->mapWithKeys(fn ($row) => [
                 (int) $row->project_id => FinancialDecimal::amount((string) $row->total, true),
             ])->all();
-
-        return $value;
     }
 
     /** @param list<int> $projectIds @return array<int,string> */
@@ -1114,7 +1114,7 @@ class ProjectFinanceService
 
     private function assertPeriodUnlocked(string $date): void
     {
-        if ($date === '' || ! Schema::hasTable('finance_period_locks')) {
+        if ($date === '' || ! RequestMemo::hasTable('finance_period_locks')) {
             return;
         }
         $month = substr($date, 0, 7);

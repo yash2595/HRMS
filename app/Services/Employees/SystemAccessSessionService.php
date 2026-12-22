@@ -3,6 +3,9 @@
 namespace App\Services\Employees;
 
 use App\Models\Employee;
+use App\Support\BrowserIdentity;
+use App\Support\RequestMemo;
+use App\Models\LoginActivity;
 use App\Models\User;
 use App\Services\Attendance\WorkModeService;
 use App\Services\Projects\EmployeeTaskTimeTrackingService;
@@ -22,8 +25,13 @@ class SystemAccessSessionService
         }
 
         $fingerprint = hash('sha256', $request->session()->getId());
+        $webSessionId = $request->session()->getId();
+        // Stable per-browser identity hash (desktop locality binding):
+        // survives re-login in the same browser, differs on another
+        // machine. Hash only; null when the cookie is absent.
+        $browserFingerprintHash = BrowserIdentity::hashFromRequest($request);
         $now = CarbonImmutable::now('UTC');
-        $result = DB::transaction(function () use ($user, $fingerprint, $now): array {
+        $result = DB::transaction(function () use ($user, $fingerprint, $webSessionId, $browserFingerprintHash, $now): array {
             $employee = Employee::query()
                 ->where('user_id', $user->getKey())
                 ->where('status', 'active')
@@ -74,11 +82,23 @@ class SystemAccessSessionService
                 );
             }
 
+            if ($existing !== null && $browserFingerprintHash !== null
+                && RequestMemo::hasColumn('system_access_sessions', 'browser_fingerprint_hash')) {
+                DB::table('system_access_sessions')->where('id', $existing->id)
+                    ->update(['browser_fingerprint_hash' => $browserFingerprintHash]);
+            }
+
             $accessSessionId = $existing !== null
                 ? (int) $existing->id
                 : (int) DB::table('system_access_sessions')->insertGetId([
                     'employee_id' => $employee->getKey(),
                     'session_fingerprint' => $fingerprint,
+                    ...(RequestMemo::hasColumn('system_access_sessions', 'browser_fingerprint_hash')
+                        ? ['browser_fingerprint_hash' => $browserFingerprintHash]
+                        : []),
+                    // Raw web session id (sessions table key) so "revoke
+                    // this session" can delete exactly that browser row.
+                    'web_session_id' => $webSessionId,
                     'logged_in_at_utc' => $now,
                     'status' => 'active',
                     'created_at' => $now,
@@ -107,11 +127,69 @@ class SystemAccessSessionService
         if ($location !== null) {
             app(OfficeGeofenceService::class)->verify($employee, $location, $now);
         }
+        // The previous session was already closed by the transaction above,
+        // so its replacement logout is recorded before the new login row.
+        foreach ($result['previous_session_ids'] as $previousSessionId) {
+            $this->recordLoginActivity($user, $employee, (int) $previousSessionId, 'logout', $request, null,
+                'replaced_by_new_login', $now);
+        }
         $this->recordLocation($employee, $accessSessionId, 'login', $location, $now,
             $location === null ? 'not_provided' : 'verified');
+        $this->recordLoginActivity($user, $employee, $accessSessionId, 'login', $request, $location,
+            $location === null ? 'not_provided' : 'verified', $now);
         $schedule = app(\App\Services\Attendance\AttendanceScheduleContextResolver::class)->forInstant($employee, $now);
         DB::afterCommit(fn () => app(\App\Services\Attendance\AttendanceReconciliationService::class)->refreshFromSource(
             $user, (int) $employee->getKey(), (string) $schedule['work_date']));
+    }
+
+    /**
+     * Close every active system access session for the user (password
+     * reset / MFA change). Deleting rows from the Laravel `sessions`
+     * table does nothing under SESSION_DRIVER=file, so revocation must
+     * bite here: EnsureAccountIsEligible and the desktop binding both
+     * key off system_access_sessions. Desktop handoff bindings for the
+     * closed sessions are cleared too. Returns closed session ids.
+     *
+     * @return list<int>
+     */
+    public function closeAllForUser(User $user, string $reason, ?int $exceptAccessSessionId = null): array
+    {
+        $employee = Employee::query()->where('user_id', $user->getKey())->first(['id']);
+        if ($employee === null) {
+            return [];
+        }
+        $now = CarbonImmutable::now('UTC');
+        $sessionIds = DB::table('system_access_sessions')
+            ->where('employee_id', $employee->getKey())
+            ->where('status', 'active')
+            ->whereNull('logged_out_at_utc')
+            ->when($exceptAccessSessionId !== null, fn ($query) => $query->where('id', '!=', $exceptAccessSessionId))
+            ->pluck('id')
+            ->map(fn ($id): int => (int) $id)
+            ->all();
+        if ($sessionIds === []) {
+            return [];
+        }
+        DB::table('system_access_sessions')
+            ->whereIn('id', $sessionIds)
+            ->where('status', 'active')
+            ->whereNull('logged_out_at_utc')
+            ->update([
+                'logged_out_at_utc' => $now,
+                'status' => 'closed',
+                ...(RequestMemo::hasColumn('system_access_sessions', 'closure_reason')
+                    ? ['closure_reason' => mb_substr($reason, 0, 255)]
+                    : []),
+                'updated_at' => $now,
+            ]);
+        try {
+            app(\App\Services\Desktop\DesktopSessionHandoffService::class)
+                ->revokeEmployeeHandoffs((int) $employee->getKey(), $sessionIds);
+        } catch (\Throwable) {
+            // Sessions are closed regardless; binding TTL is the backstop.
+        }
+
+        return $sessionIds;
     }
 
     public function recordLogout(User $user, Request $request): ?string
@@ -184,6 +262,18 @@ class SystemAccessSessionService
                 // Security audit storage must not block logout.
             }
 
+            // M2 (Worker C): logging out must immediately clear the
+            // desktop handoff bindings for this access session — otherwise
+            // the paired desktop keeps heartbeating/syncing on a dead
+            // browser session until the binding TTL expires.
+            try {
+                app(\App\Services\Desktop\DesktopSessionHandoffService::class)
+                    ->clearBindingsForAccessSession((int) $employee->getKey(), (int) $accessSessionId);
+            } catch (\Throwable) {
+                // Logout still completes; the binding TTL remains as a
+                // backstop.
+            }
+
             $location = $request->input('location');
             $status = 'not_provided';
             if ($location !== null) {
@@ -202,6 +292,7 @@ class SystemAccessSessionService
                 }
             }
             $this->recordLocation($employee, $accessSessionId, 'logout', $location, $now, $status);
+            $this->recordLoginActivity($user, $employee, $accessSessionId, 'logout', $request, $location, $status, $now);
             $schedule = app(\App\Services\Attendance\AttendanceScheduleContextResolver::class)->forInstant($employee, $now);
             DB::afterCommit(fn () => app(\App\Services\Attendance\AttendanceReconciliationService::class)->refreshFromSource(
                 $user, (int) $employee->getKey(), (string) $schedule['work_date']));
@@ -253,12 +344,21 @@ class SystemAccessSessionService
         }
 
         $now = CarbonImmutable::now('UTC');
+        $browserFingerprintHash = BrowserIdentity::hashFromRequest($request);
         DB::table('system_access_sessions')
             ->where('id', $sessionId)
             ->where('employee_id', $employee->getKey())
             ->where('status', 'active')
             ->whereNull('logged_out_at_utc')
-            ->update(['updated_at' => $now->format('Y-m-d H:i:s.u')]);
+            ->update([
+                'updated_at' => $now->format('Y-m-d H:i:s.u'),
+                // Backfill the browser identity for sessions created
+                // before the locality cookie existed.
+                ...($browserFingerprintHash !== null
+                    && RequestMemo::hasColumn('system_access_sessions', 'browser_fingerprint_hash')
+                    ? ['browser_fingerprint_hash' => $browserFingerprintHash]
+                    : []),
+            ]);
 
         $stillActive = DB::table('system_access_sessions')
             ->where('id', $sessionId)
@@ -292,6 +392,36 @@ class SystemAccessSessionService
         }
 
         return hash_hmac('sha256', "eev-desktop-session-ref-v1\\n{$employeeId}\\n{$accessSessionId}", $key);
+    }
+
+    /**
+     * Dedicated login-activity audit row. Login/logout evidence must never
+     * break the login/logout itself, so any failure here is swallowed.
+     *
+     * @param array{latitude: float, longitude: float, accuracy_meters: float, captured_at: string}|null $location
+     */
+    private function recordLoginActivity(User $user, Employee $employee, ?int $accessSessionId, string $event, Request $request, ?array $location, string $locationResult, CarbonImmutable $occurredAt): void
+    {
+        try {
+            $userAgent = $request->userAgent();
+            LoginActivity::query()->create([
+                'user_id' => $user->getKey(),
+                'employee_id' => $employee->getKey(),
+                'system_access_session_id' => $accessSessionId,
+                'event' => $event,
+                'ip_address' => $request->ip(),
+                'user_agent' => $userAgent,
+                'client_type' => $userAgent === null ? 'unknown'
+                    : (str_contains($userAgent, 'Electron') || str_contains($userAgent, 'EEVWorkforce') ? 'desktop' : 'web'),
+                'location_result' => $locationResult,
+                'latitude' => $location['latitude'] ?? null,
+                'longitude' => $location['longitude'] ?? null,
+                'accuracy_meters' => $location['accuracy_meters'] ?? null,
+                'occurred_at_utc' => $occurredAt,
+            ]);
+        } catch (\Throwable) {
+            // Login-activity storage must not block login/logout.
+        }
     }
 
     /** @param array{latitude: float, longitude: float, accuracy_meters: float, captured_at: string}|null $location */

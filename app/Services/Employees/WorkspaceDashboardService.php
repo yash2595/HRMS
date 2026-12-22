@@ -2,6 +2,8 @@
 
 namespace App\Services\Employees;
 
+use App\Support\RequestMemo;
+
 use App\Models\Employee;
 use App\Models\User;
 use App\Services\Attendance\AdminAttendanceVisibilityService;
@@ -31,6 +33,21 @@ class WorkspaceDashboardService
         private readonly EmployeeOfficeAssignmentResolver $offices,
         private readonly AdminAttendanceVisibilityService $adminAttendance,
     ) {}
+
+    /**
+     * Drop the actor's cached dashboard (default 7-day range, every
+     * workspace) after an attendance action. Without this the 120s cache
+     * kept showing pre-clock-in sections after clock-in/clock-out/break
+     * (2026-12-21 slow-loading report: clock-in showed, data lagged).
+     */
+    public static function forgetCachedFor(User $actor): void
+    {
+        $today = CarbonImmutable::now((string) config('app.business_timezone', 'Asia/Kolkata'))->toDateString();
+        $from = CarbonImmutable::parse($today)->subDays(6)->toDateString();
+        foreach (['Employee', 'Team Leader', 'Manager', 'HR', 'Admin'] as $workspace) {
+            Cache::forget("ws-dash:{$actor->getKey()}:{$workspace}:{$from}:{$today}");
+        }
+    }
 
     /** @return array<string, mixed> */
     public function forWorkspace(User $actor, string $workspace, string $from, string $to): array
@@ -111,7 +128,31 @@ class WorkspaceDashboardService
         $breakAllowance = $attendanceSummary['scheduled_break_minutes'];
         $recordedBreak = (int) $attendanceSummary['recorded_break_minutes'];
         $workDateIsToday = $to === CarbonImmutable::now((string) config('app.business_timezone', 'Asia/Kolkata'))->toDateString();
-        $openSessions = (int) $attendanceSummary['open_session_count'];
+        // Open session regardless of its work_date: a session that crossed
+        // midnight belongs to yesterday's attendance day, so today's
+        // summary alone reported no open session and carried no
+        // check_in_at_utc for the daily timer to clip against
+        // (2026-12-14 role-flow check). The payload now always names the
+        // open session with its check-in instant and work_date.
+        $openSessionRow = $this->schemaTableExists('attendance_sessions') && $this->schemaTableExists('attendance_days')
+            ? DB::table('attendance_sessions as sessions')
+                ->join('attendance_days as days', 'days.id', '=', 'sessions.attendance_day_id')
+                ->where('sessions.employee_id', $employeeId)
+                ->where('sessions.status', 'active')
+                ->whereNotNull('sessions.check_in_at_utc')
+                ->whereNull('sessions.check_out_at_utc')
+                ->orderByDesc('sessions.check_in_at_utc')
+                ->first(['sessions.id', 'sessions.attendance_day_id', 'sessions.check_in_at_utc', 'days.work_date'])
+            : null;
+        $openSession = $openSessionRow === null ? null : [
+            'id' => (int) $openSessionRow->id,
+            'attendance_day_id' => (int) $openSessionRow->attendance_day_id,
+            'work_date' => is_string($openSessionRow->work_date)
+                ? substr($openSessionRow->work_date, 0, 10)
+                : CarbonImmutable::parse($openSessionRow->work_date)->toDateString(),
+            'check_in_at_utc' => CarbonImmutable::parse($openSessionRow->check_in_at_utc, 'UTC')->utc()->toIso8601String(),
+        ];
+        $openSessions = max((int) $attendanceSummary['open_session_count'], $openSession === null ? 0 : 1);
         $currentWorkState = ! $workDateIsToday ? 'not_current_work_date'
             : ($openSessions === 0 ? ($day['attendance_day_status'] === null ? 'no_recorded_session' : 'not_in_session')
                 : ($activeBreak ? 'on_break' : 'in_session'));
@@ -124,7 +165,10 @@ class WorkspaceDashboardService
             ? CarbonImmutable::parse($employee->probation_extended_to, $tz)->startOfDay() : null;
         $probationEnds = in_array('probation_ends_on', $employeeColumns, true) && $employee->probation_ends_on
             ? CarbonImmutable::parse($employee->probation_ends_on, $tz)->startOfDay()
-            : ($joiningDate ? $joiningDate->addDays(90) : null);
+            // Admin-configured probation period; default 90 days preserves
+            // the historical joining + 90 fallback. Explicit per-employee
+            // probation_ends_on / probation_extended_to above still win.
+            : ($joiningDate ? $joiningDate->addDays(app(PolicySettings::class)->employmentProbationPeriodDays()) : null);
         $effectiveProbationEnd = $probationExtended ?? $probationEnds;
         $probationDaysLeft = $effectiveProbationEnd ? max(0, (int) $todayIst->diffInDays($effectiveProbationEnd, false)) : null;
         $probationStatus = $effectiveProbationEnd === null ? null
@@ -140,10 +184,10 @@ class WorkspaceDashboardService
             ->value('reports_to_employee_id');
         $managerRow = null;
         if ($managerEmployeeId !== null) {
-            $managerNameExpression = Schema::hasColumn('employees', 'full_name')
+            $managerNameExpression = RequestMemo::hasColumn('employees', 'full_name')
                 ? "COALESCE(NULLIF(m.full_name, ''), manager_user.name)"
                 : 'manager_user.name';
-            $managerEmailExpression = Schema::hasColumn('employees', 'official_email')
+            $managerEmailExpression = RequestMemo::hasColumn('employees', 'official_email')
                 ? "COALESCE(NULLIF(m.official_email, ''), manager_user.email)"
                 : 'manager_user.email';
             $managerRow = DB::table('employees as m')
@@ -200,6 +244,9 @@ class WorkspaceDashboardService
                 'work_date' => $to,
                 'state' => $currentWorkState,
                 'open_session_count' => $openSessions,
+                'open_session' => $openSession,
+                'check_in_at_utc' => $openSession['check_in_at_utc'] ?? null,
+                'open_session_work_date' => $openSession['work_date'] ?? null,
                 'active_break' => $workDateIsToday ? $activeBreak : null,
                 'first_login_at_utc' => $accessSummary?->first_login_at_utc,
                 'last_logout_at_utc' => $accessSummary?->last_logout_at_utc,
@@ -324,7 +371,7 @@ class WorkspaceDashboardService
             ->select('designations.id', 'designations.name')->selectRaw('COUNT(*) AS employee_count')
             ->groupBy('designations.id', 'designations.name')->orderByDesc('employee_count')->limit(100)->get();
         $nowUtc = CarbonImmutable::now('UTC');
-        $cutoff = $nowUtc->subSeconds((int) config('desktop.presence_online_seconds', 180))->format('Y-m-d H:i:s');
+        $cutoff = $nowUtc->subSeconds(app(PolicySettings::class)->desktopPresenceOnlineSeconds())->format('Y-m-d H:i:s');
         $canInvite = $this->scope->hasPermission($actor, 'employees.provision');
         $canReviewDocs = $this->scope->hasPermission($actor, 'employees.documents.review.all');
         $canViewPresence = $this->scope->hasPermission($actor, 'desktop.presence.view.all');
@@ -580,8 +627,27 @@ class WorkspaceDashboardService
     }
 
     /** @param ?callable(): array<string, mixed> $memoizedApprovals @return array<string, mixed> */
+    /**
+     * Business-date range as UTC bounds [fromUtc, toExclusiveUtc):
+     * $from/$to are IST business dates, created_at/*_at_utc columns are
+     * UTC. Naive "$from 00:00:00" comparisons leaked the first 5.5 IST
+     * hours into the previous day.
+     *
+     * @return array{0: string, 1: string}
+     */
+    private function businessRangeUtc(string $from, string $to): array
+    {
+        $timezone = (string) config('app.business_timezone', 'Asia/Kolkata');
+
+        return [
+            CarbonImmutable::parse($from, $timezone)->startOfDay()->utc()->format('Y-m-d H:i:s.u'),
+            CarbonImmutable::parse($to, $timezone)->addDay()->startOfDay()->utc()->format('Y-m-d H:i:s.u'),
+        ];
+    }
+
     private function dependentSections(User $actor, string $workspace, string $from, string $to, ?callable $memoizedApprovals = null): array
     {
+        [$rangeFromUtc, $rangeToExclusiveUtc] = $this->businessRangeUtc($from, $to);
         $employees = $this->dashboardEmployeeScope($actor, $workspace);
         $employeeId = $workspace === 'Employee' ? $this->scope->activeEmployeeId($actor) : null;
         if (in_array($workspace, ['Team Leader', 'Manager', 'HR', 'Admin'], true)) {
@@ -609,7 +675,7 @@ class WorkspaceDashboardService
             if (in_array($workspace, ['HR', 'Admin'], true)) {
                 $tcrQuery->whereIn('employee_id', (clone $employees)->select('employees.id'));
             } else {
-                $tcrScopes = $workspace === 'Manager' ? ['direct_reports'] : ['shared_teams'];
+                $tcrScopes = $workspace === 'Manager' ? ['direct_reports', 'indirect_reports'] : ['shared_teams'];
                 $tcrQuery->whereIn('employee_id', $this->scope->employees($actor, $tcrPermission, $tcrScopes)->select('employees.id'));
             }
         }
@@ -638,12 +704,11 @@ class WorkspaceDashboardService
         if ($needMeetings || $needPerformance || $needAssets) {
             $depScalarQuery = DB::query();
             if ($needMeetings) {
-                $meetingEndExclusive = CarbonImmutable::parse($to, 'UTC')->addDay()->toDateString();
                 $meetingBase = DB::table('meeting_participants as participants')
                     ->join('meetings', 'meetings.id', '=', 'participants.meeting_id')
                     ->join('calendar_events as events', 'events.id', '=', 'meetings.calendar_event_id')
-                    ->where('events.starts_at_utc', '>=', $from.' 00:00:00')
-                    ->where('events.starts_at_utc', '<', $meetingEndExclusive.' 00:00:00')
+                    ->where('events.starts_at_utc', '>=', $rangeFromUtc)
+                    ->where('events.starts_at_utc', '<', $rangeToExclusiveUtc)
                     ->where('events.status', '!=', 'cancelled')
                     ->when($employeeId !== null, fn ($query) => $query->where('participants.employee_id', $employeeId),
                         fn ($query) => $query->whereIn('participants.employee_id', (clone $employees)->select('employees.id')));
@@ -653,7 +718,7 @@ class WorkspaceDashboardService
             }
             if ($needPerformance) {
                 $depScalarQuery->selectSub(
-                    DB::table('performance_reviews')->whereBetween('created_at', [$from.' 00:00:00', $to.' 23:59:59'])
+                    DB::table('performance_reviews')->where('created_at', '>=', $rangeFromUtc)->where('created_at', '<', $rangeToExclusiveUtc)
                         ->when($employeeId !== null, fn ($query) => $query->where('employee_id', $employeeId),
                             fn ($query) => $query->whereIn('employee_id', (clone $employees)->select('employees.id')))
                         ->selectRaw('COUNT(*)'),
@@ -718,7 +783,7 @@ class WorkspaceDashboardService
             'Admin' => 'incentives.approve',
             default => null,
         };
-        $incentiveQuery = DB::table('incentive_requests')->whereBetween('created_at', [$from.' 00:00:00', $to.' 23:59:59']);
+        $incentiveQuery = DB::table('incentive_requests')->where('created_at', '>=', $rangeFromUtc)->where('created_at', '<', $rangeToExclusiveUtc);
         if (in_array($workspace, ['Manager', 'Team Leader'], true)) {
             $incentiveQuery->where('requested_by_user_id', $actor->getKey());
         } else {
@@ -728,7 +793,7 @@ class WorkspaceDashboardService
             ? $this->ready(['status_counts' => $this->groupedCounts($incentiveQuery, 'status')])
             : $this->unavailable('permission_required');
 
-        $exitQuery = DB::table('employee_exit_records')->whereBetween('created_at', [$from.' 00:00:00', $to.' 23:59:59'])
+        $exitQuery = DB::table('employee_exit_records')->where('created_at', '>=', $rangeFromUtc)->where('created_at', '<', $rangeToExclusiveUtc)
             ->whereIn('employee_id', (clone $employees)->select('employees.id'));
         $exits = $this->unavailable('permission_required');
         if (in_array($workspace, ['HR', 'Admin'], true) && $this->scope->hasPermission($actor, 'employee-exits.manage')) {
@@ -749,7 +814,7 @@ class WorkspaceDashboardService
 
         if (in_array($workspace, ['HR', 'Admin'], true) && $this->scope->hasPermission($actor, 'employees.import.confirm')) {
             $importCounts = $this->groupedCounts(
-                DB::table('employee_import_batches')->whereBetween('created_at', [$from.' 00:00:00', $to.' 23:59:59']),
+                DB::table('employee_import_batches')->where('created_at', '>=', $rangeFromUtc)->where('created_at', '<', $rangeToExclusiveUtc),
                 'status',
             );
             $imports = $this->ready([
@@ -819,7 +884,7 @@ class WorkspaceDashboardService
         $tables = $request->attributes->get($cacheKey, []);
 
         if (! array_key_exists($table, $tables)) {
-            $tables[$table] = Schema::hasTable($table);
+            $tables[$table] = RequestMemo::hasTable($table);
             $request->attributes->set($cacheKey, $tables);
         }
 
