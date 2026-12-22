@@ -11,47 +11,49 @@ const validEnvironment = {
 
 test('release configuration embeds only a trusted API origin and branded per-user NSIS setup', () => {
   const config = createWindowsBuildConfiguration(validEnvironment);
-  assert.equal(config.productName, 'EEV Workforce');
+  assert.equal(config.productName, 'E2V Workforce');
   assert.equal(config.appId, 'com.eev.workforce.companion');
-  assert.equal(config.artifactName, 'EEV-Workforce-Setup.${ext}');
+  assert.equal(config.artifactName, 'E2V-Workforce-Setup.${ext}');
   assert.equal(config.extraMetadata.eevApiBaseUrl, 'https://hrms.example.com');
   assert.equal(config.nsis.oneClick, false);
   assert.equal(config.nsis.perMachine, false);
   assert.equal(config.nsis.allowElevation, false);
+  assert.equal(config.nsis.deleteAppDataOnUninstall, false);
   assert.equal(config.win.verifyUpdateCodeSignature, true);
   assert.equal(config.win.publisherName, validEnvironment.EEV_DESKTOP_PUBLISHER_NAME);
   assert.equal(config.publish[0].url, `${validEnvironment.EEV_DESKTOP_UPDATE_URL}/`);
 });
 
-test('production build defaults to the live Render API and signed GitHub release feed', () => {
+test('production build defaults to the live hrms.e2vllp.com API and signed GitHub release feed', () => {
   const config = createWindowsBuildConfiguration({
     EEV_DESKTOP_PUBLISHER_NAME: validEnvironment.EEV_DESKTOP_PUBLISHER_NAME,
     CSC_NAME: validEnvironment.CSC_NAME,
   });
-  assert.equal(config.extraMetadata.eevApiBaseUrl, 'https://eev-workforce-api.onrender.com');
-  assert.equal(config.publish[0].url, 'https://github.com/yash2595/HRMS/releases/latest/download/');
+  assert.equal(config.extraMetadata.eevApiBaseUrl, 'https://hrms.e2vllp.com');
+  assert.equal(config.publish[0].url, 'https://github.com/yash2595/HRMS-EEV/releases/latest/download/');
 });
 
 test('local review build is visibly unsigned, per-user and has no update channel', () => {
   const config = createWindowsBuildConfiguration({ EEV_DESKTOP_BUILD_MODE: 'review', EEV_API_BASE_URL: 'http://127.0.0.1:8001' });
-  assert.equal(config.productName, 'EEV Workforce Local Review');
+  assert.equal(config.productName, 'E2V Workforce Local Review');
   assert.equal(config.appId, 'com.eev.workforce.companion.review');
-  assert.equal(config.artifactName, 'EEV-Workforce-Setup-LOCAL-REVIEW-UNSIGNED.${ext}');
+  assert.equal(config.artifactName, 'E2V-Workforce-Setup-LOCAL-REVIEW-UNSIGNED.${ext}');
   assert.deepEqual(config.extraMetadata, { eevApiBaseUrl: 'http://127.0.0.1:8001', eevBuildMode: 'review' });
   assert.equal(config.nsis.oneClick, false);
   assert.equal(config.nsis.perMachine, false);
   assert.equal(config.nsis.allowElevation, false);
+  assert.equal(config.nsis.deleteAppDataOnUninstall, false);
   assert.equal(config.win.verifyUpdateCodeSignature, undefined);
   assert.equal(config.publish, undefined);
 });
 
-test('cloud review build is unsigned, isolated and pinned to the live Render API', () => {
+test('cloud review build is unsigned, isolated and pinned to the live hrms.e2vllp.com API', () => {
   const config = createWindowsBuildConfiguration({ EEV_DESKTOP_BUILD_MODE: 'cloud-review' });
-  assert.equal(config.productName, 'EEV Workforce Cloud Review');
+  assert.equal(config.productName, 'E2V Workforce Cloud Review');
   assert.equal(config.appId, 'com.eev.workforce.companion.cloudreview');
-  assert.equal(config.artifactName, 'EEV-Workforce-Setup-CLOUD-REVIEW-UNSIGNED.${ext}');
+  assert.equal(config.artifactName, 'E2V-Workforce-Setup-CLOUD-REVIEW-UNSIGNED.${ext}');
   assert.deepEqual(config.extraMetadata, {
-    eevApiBaseUrl: 'https://eev-workforce-api.onrender.com',
+    eevApiBaseUrl: 'https://hrms.e2vllp.com',
     eevBuildMode: 'cloud-review',
   });
   assert.equal(config.win.verifyUpdateCodeSignature, undefined);
@@ -59,7 +61,7 @@ test('cloud review build is unsigned, isolated and pinned to the live Render API
   assert.throws(() => createWindowsBuildConfiguration({
     EEV_DESKTOP_BUILD_MODE: 'cloud-review',
     EEV_API_BASE_URL: 'https://staging.example.com',
-  }), /pinned to https:\/\/eev-workforce-api\.onrender\.com/);
+  }), /pinned to https:\/\/hrms\.e2vllp\.com/);
 });
 
 test('release configuration fails closed for untrusted origins, missing signing certificate or update host', () => {

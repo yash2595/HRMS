@@ -6,7 +6,7 @@ const { DatabaseSync } = require('node:sqlite');
 const test = require('node:test');
 const { ActivityEngine } = require('../src/activity-engine.cjs');
 const { ActivityStore } = require('../src/activity-store.cjs');
-const { DEFAULT_IDLE_THRESHOLD_SECONDS, classifyInactivity, estimateClassificationTransitionMs } = require('../src/activity-classifier.cjs');
+const { DEFAULT_IDLE_THRESHOLD_SECONDS, normalizeIdleThresholdSeconds, classifyInactivity, estimateClassificationTransitionMs } = require('../src/activity-classifier.cjs');
 
 function fixture() {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'eev-work-mode-'));
@@ -70,16 +70,20 @@ test('idle threshold separates active, idle, locked, suspended and unknown telem
   assert.equal(classifyInactivity(299, 300), 'active');
   assert.equal(classifyInactivity(300, 300), 'active');
   assert.equal(classifyInactivity(301, 300), 'idle');
-  assert.equal(classifyInactivity(0, 300, { screenLocked: true }), 'unknown');
+  assert.equal(classifyInactivity(0, 300, { screenLocked: true }), 'active');
+  assert.equal(classifyInactivity(301, 300, { screenLocked: true }), 'idle');
   assert.equal(classifyInactivity(900, 300, { suspended: true }), 'unknown');
   assert.equal(classifyInactivity(Number.NaN, 300), 'unknown');
 });
 
-test('idle state transitions are estimated at the input or HRMS threshold boundary', () => {
+test('idle state transitions are estimated at the input, not the threshold boundary', () => {
+  // Retroactive idle (Dec 2026): 302s of no input at 312s means the last
+  // input was at 10s — the full 302s is idle, not 300s active + 2s idle.
+  // The previous sample is no longer a lower bound for active->idle.
   assert.equal(estimateClassificationTransitionMs({
     previousState: 'active', nextState: 'idle', sampledAtMs: 312_000,
     idleSeconds: 302, thresholdSeconds: 300, previousSampleAtMs: 10_000,
-  }), 310_000);
+  }), 10_000);
   assert.equal(estimateClassificationTransitionMs({
     previousState: 'idle', nextState: 'active', sampledAtMs: 322_000,
     idleSeconds: 2, thresholdSeconds: 300, previousSampleAtMs: 312_000,
@@ -87,23 +91,25 @@ test('idle state transitions are estimated at the input or HRMS threshold bounda
   assert.equal(estimateClassificationTransitionMs({
     previousState: 'active', nextState: 'idle', sampledAtMs: 312_000,
     idleSeconds: 302, thresholdSeconds: 300, previousSampleAtMs: 311_500,
-  }), 311_500);
+  }), 10_000);
 });
 
-test('delayed idle samples store threshold-accurate boundaries and current totals', () => {
+test('delayed idle samples store retroactive boundaries and current totals', () => {
   const { engine, store, cleanup } = fixture();
   try {
     authorize(engine, 'session-boundary', 'SYSTEM_WORK', true, 10 * 60 * 1000);
     engine.sample('active', time(0), 0);
     engine.sample('active', time(10), 10_000);
-    engine.sample('idle', time(312), 312_000, time(310));
+    // Last input was at 10s (302s idle at 312s): the full period since the
+    // last input is idle — 10s active, 302s idle, not 310s active + 2s idle.
+    engine.sample('idle', time(312), 312_000, time(10));
 
     let [idle, active] = store.recent();
-    assert.equal(active.ended_at_utc, time(310).toISOString());
-    assert.equal(idle.started_at_utc, time(310).toISOString());
+    assert.equal(active.ended_at_utc, time(10).toISOString());
+    assert.equal(idle.started_at_utc, time(10).toISOString());
     assert.deepEqual(store.todaySummary(time(0).toISOString(), time(313).toISOString()), {
       activeSeconds: 10, idleSeconds: 302, unverifiedSeconds: 0,
-      pendingCount: 1, syncedCount: 0, rejectedCount: 0, productivityPercent: 3,
+      pendingCount: 1, syncedCount: 0, rejectedCount: 0, rejectedSeconds: 0, productivityPercent: 3,
     });
 
     engine.sample('active', time(322), 322_000, time(320));
@@ -112,7 +118,273 @@ test('delayed idle samples store threshold-accurate boundaries and current total
     assert.equal(active.started_at_utc, time(320).toISOString());
     assert.deepEqual(store.todaySummary(time(0).toISOString(), time(323).toISOString()), {
       activeSeconds: 12, idleSeconds: 310, unverifiedSeconds: 0,
-      pendingCount: 2, syncedCount: 0, rejectedCount: 0, productivityPercent: 4,
+      pendingCount: 2, syncedCount: 0, rejectedCount: 0, rejectedSeconds: 0, productivityPercent: 4,
+    });
+  } finally { cleanup(); }
+});
+
+test('301 seconds of no input counts as 301 seconds idle and zero active', () => {
+  const { engine, store, cleanup } = fixture();
+  try {
+    authorize(engine, 'session-301', 'SYSTEM_WORK', true, 10 * 60 * 1000);
+    engine.sample('active', time(0), 0);
+    engine.sample('idle', time(301), 301_000, time(0));
+
+    const [idle, active] = store.recent();
+    assert.equal(active.state, 'active');
+    assert.equal(active.started_at_utc, time(0).toISOString());
+    assert.equal(active.ended_at_utc, time(0).toISOString());
+    assert.equal(active.duration_seconds, 0);
+    assert.equal(idle.state, 'idle');
+    assert.equal(idle.started_at_utc, time(0).toISOString());
+    assert.equal(idle.ended_at_utc, null);
+    assert.deepEqual(store.todaySummary(time(0).toISOString(), time(302).toISOString()), {
+      activeSeconds: 0, idleSeconds: 301, unverifiedSeconds: 0,
+      pendingCount: 0, syncedCount: 0, rejectedCount: 0, rejectedSeconds: 0, productivityPercent: 0,
+    });
+  } finally { cleanup(); }
+});
+
+test('auto-lock before threshold still becomes retroactive idle, not zero', () => {
+  const { engine, store, cleanup } = fixture();
+  try {
+    authorize(engine, 'session-autolock', 'SYSTEM_WORK', true, 10 * 60 * 1000);
+    engine.sample('active', time(0), 0);
+    engine.sample('active', time(10), 10_000);
+    // Laptop auto-locks at 70s (before 300s threshold); sampler keeps
+    // classifying by OS idle age while locked.
+    engine.setScreenLocked(true);
+    engine.sample('active', time(70), 70_000);
+    engine.sample('idle', time(312), 312_000, time(10));
+    assert.equal(engine.status().screenLocked, true);
+    assert.equal(engine.status().state, 'idle');
+    assert.deepEqual(store.todaySummary(time(0).toISOString(), time(313).toISOString()), {
+      activeSeconds: 10, idleSeconds: 302, unverifiedSeconds: 0,
+      pendingCount: 1, syncedCount: 0, rejectedCount: 0, rejectedSeconds: 0, productivityPercent: 3,
+    });
+    // Missed unlock event reconciliation path: poll clears the flag and
+    // tracking continues without a restart.
+    engine.setScreenLocked(false);
+    engine.sample('active', time(322), 322_000, time(320));
+    assert.equal(engine.status().state, 'active');
+  } finally { cleanup(); }
+});
+
+test('screen ON, no input 5+ minutes, stuck locked flag: idle is exact, never zero', () => {
+  // Regression (2026-12-21, second laptop): screen was active/unlocked
+  // and untouched for 5+ minutes, yet Idle showed 0. Cause in the old
+  // build: screenLocked stuck true (screensaver counts as 'locked' in
+  // getSystemIdleState, its exit fires no unlock event; a missed unlock
+  // event does the same) and classify returned 'unknown' forever. The
+  // flag is never cleared in this test — idle must still count exactly.
+  const { engine, store, cleanup } = fixture();
+  try {
+    authorize(engine, 'session-stuck-locked', 'SYSTEM_WORK', true, 20 * 60 * 1000);
+    engine.sample('active', time(0), 0);
+    engine.sample('active', time(10), 10_000);
+    engine.setScreenLocked(true); // screensaver / missed unlock; never cleared
+    // Last input at 10s; at 312s the OS idle age is 302s (> 300 threshold).
+    assert.equal(classifyInactivity(302, 300, { screenLocked: engine.screenLocked }), 'idle');
+    engine.sample('idle', time(312), 312_000, time(10));
+    engine.sample('idle', time(600), 600_000, time(10));
+    engine.checkpoint('heartbeat_checkpoint');
+    assert.equal(engine.status().screenLocked, true);
+    assert.deepEqual(store.todaySummary(time(0).toISOString(), time(601).toISOString()), {
+      activeSeconds: 10, idleSeconds: 590, unverifiedSeconds: 0,
+      pendingCount: 2, syncedCount: 0, rejectedCount: 0, rejectedSeconds: 0, productivityPercent: 2,
+    });
+  } finally { cleanup(); }
+});
+
+test('missed resume event: stuck suspended flag does not pin idle at zero', () => {
+  const { engine, store, cleanup } = fixture();
+  try {
+    authorize(engine, 'session-stuck-suspended', 'SYSTEM_WORK', true, 20 * 60 * 1000);
+    engine.sample('active', time(0), 0);
+    engine.sample('active', time(10), 10_000);
+    engine.suspend(); // resume event never arrives
+    // Screen is ON again and untouched; sampler reconciles in main, and
+    // the engine itself must not stay suspended on an idle sample. The
+    // sleep gap (10s..400s) stays unclassified — idle starts at 400s.
+    engine.sample('idle', time(400), 400_000, time(400));
+    assert.equal(engine.status().suspended, false);
+    assert.equal(engine.status().state, 'idle');
+    engine.sample('idle', time(460), 460_000, time(400));
+    engine.checkpoint('heartbeat_checkpoint');
+    assert.deepEqual(store.todaySummary(time(0).toISOString(), time(461).toISOString()), {
+      activeSeconds: 10, idleSeconds: 60, unverifiedSeconds: 0,
+      pendingCount: 2, syncedCount: 0, rejectedCount: 0, rejectedSeconds: 0, productivityPercent: 14,
+    });
+  } finally { cleanup(); }
+});
+
+test('idle threshold outside the 60..3600 policy range is never adopted', () => {
+  assert.equal(normalizeIdleThresholdSeconds(300, 300), 300);
+  assert.equal(normalizeIdleThresholdSeconds(60, 300), 60);
+  assert.equal(normalizeIdleThresholdSeconds(3600, 300), 3600);
+  // Milliseconds-by-mistake or any out-of-range value keeps the trusted
+  // threshold instead of pinning Idle at 0 for hours.
+  assert.equal(normalizeIdleThresholdSeconds(300_000, 300), 300);
+  assert.equal(normalizeIdleThresholdSeconds(0, 300), 300);
+  assert.equal(normalizeIdleThresholdSeconds(Number.NaN, 300), 300);
+  assert.equal(normalizeIdleThresholdSeconds(30, 300), 300);
+});
+
+test('idle after a heartbeat checkpoint still backdates to the last input', () => {
+  const { engine, store, cleanup } = fixture();
+  try {
+    authorize(engine, 'session-checkpoint-idle', 'SYSTEM_WORK', true, 10 * 60 * 1000);
+    engine.sample('active', time(0), 0);
+    engine.sample('active', time(10), 10_000);
+    // Heartbeat checkpoint closes the open interval just before the
+    // threshold-crossing sample; the transition must still be retroactive.
+    engine.checkpoint('heartbeat_checkpoint');
+    engine.sample('idle', time(312), 312_000, time(10));
+
+    const [idle, active] = store.recent();
+    assert.equal(active.ended_at_utc, time(10).toISOString());
+    assert.equal(idle.started_at_utc, time(10).toISOString());
+    assert.deepEqual(store.todaySummary(time(0).toISOString(), time(313).toISOString()), {
+      activeSeconds: 10, idleSeconds: 302, unverifiedSeconds: 0,
+      pendingCount: 1, syncedCount: 0, rejectedCount: 0, rejectedSeconds: 0, productivityPercent: 3,
+    });
+  } finally { cleanup(); }
+});
+
+test('retroactive idle reclassifies checkpoint slices stored since the last input', () => {
+  const { engine, store, cleanup } = fixture();
+  try {
+    authorize(engine, 'session-reclassify', 'SYSTEM_WORK', true, 10 * 60 * 1000);
+    engine.sample('active', time(0), 0);
+    engine.sample('active', time(10), 10_000);
+    engine.checkpoint('heartbeat_checkpoint');
+    engine.sample('active', time(12), 12_000);
+    engine.sample('active', time(20), 20_000);
+    engine.checkpoint('heartbeat_checkpoint');
+    engine.sample('active', time(22), 22_000);
+    engine.sample('active', time(30), 30_000);
+    engine.checkpoint('heartbeat_checkpoint');
+    engine.sample('active', time(32), 32_000);
+    // Last input at 10s; slices [12,20] and [22,30] ran after it.
+    engine.sample('idle', time(312), 312_000, time(10));
+
+    const rows = store.recent(10);
+    const byStart = new Map(rows.map((row) => [row.started_at_utc, row]));
+    assert.equal(byStart.get(time(0).toISOString()).state, 'active');
+    // Checkpoint splits are contiguous (overnight audit 2026-12-14): the
+    // slice after a heartbeat checkpoint starts exactly where the previous
+    // slice ended, so no 2s gaps leak into unknown time.
+    assert.equal(byStart.get(time(10).toISOString()).state, 'idle');
+    assert.equal(byStart.get(time(20).toISOString()).state, 'idle');
+    const at30 = rows.filter((row) => row.started_at_utc === time(30).toISOString());
+    assert.equal(at30.filter((row) => row.state === 'idle' && row.ended_at_utc === null).length, 1);
+    assert.equal(at30.filter((row) => row.state === 'active' && row.duration_seconds === 0).length, 1);
+    assert.deepEqual(store.todaySummary(time(0).toISOString(), time(313).toISOString()), {
+      // Idle = the full retroactive episode [10,312] = 302s exactly.
+      activeSeconds: 10, idleSeconds: 302, unverifiedSeconds: 0,
+      pendingCount: 3, syncedCount: 0, rejectedCount: 0, rejectedSeconds: 0, productivityPercent: 3,
+    });
+  } finally { cleanup(); }
+});
+
+test('already-synced slices are flagged for server reclassify and sent under the same event id', () => {
+  const { engine, store, cleanup } = fixture();
+  try {
+    authorize(engine, 'session-reclassify-synced', 'SYSTEM_WORK', true, 10 * 60 * 1000);
+    engine.sample('active', time(0), 0);
+    engine.sample('active', time(10), 10_000);
+    engine.checkpoint('heartbeat_checkpoint');
+    engine.sample('active', time(12), 12_000);
+    engine.sample('active', time(20), 20_000);
+    engine.checkpoint('heartbeat_checkpoint');
+    engine.sample('active', time(22), 22_000);
+    const syncedIds = store.recent(10).map((row) => row.sync_id);
+    assert.equal(store.markSynced(syncedIds), syncedIds.length);
+    engine.sample('active', time(32), 32_000);
+    engine.sample('idle', time(312), 312_000, time(10));
+
+    const rows = store.recent(10);
+    const byStart = new Map(rows.map((row) => [row.started_at_utc, row]));
+    assert.equal(byStart.get(time(0).toISOString()).state, 'active');
+    assert.equal(byStart.get(time(0).toISOString()).reclassify_pending, 0);
+    // Contiguous checkpoint splits: the flipped slice is [10,20].
+    assert.equal(byStart.get(time(10).toISOString()).state, 'idle');
+    assert.equal(byStart.get(time(10).toISOString()).reclassify_pending, 1);
+    assert.ok(syncedIds.includes(byStart.get(time(10).toISOString()).sync_id));
+    const batches = store.pendingBatches(50);
+    // Only the reclassified slice is due: the [0,10] slice was already
+    // synced and is not reclassified, and the zero-length slice is dropped.
+    assert.equal(batches.flat().length, 1);
+    const reclassified = batches.flat().filter((row) => row.reclassify_pending === 1);
+    assert.equal(reclassified.length, 1);
+    assert.equal(reclassified[0].state, 'idle');
+    assert.equal(store.clearReclassifyPending([reclassified[0].sync_id]), 1);
+    assert.equal(store.pendingBatches(50).flat().filter((row) => row.reclassify_pending === 1).length, 0);
+  } finally { cleanup(); }
+});
+
+test('retroactive idle splits a straddling unsynced slice at the last input', () => {
+  const { engine, store, cleanup } = fixture();
+  try {
+    authorize(engine, 'session-reclassify-split', 'SYSTEM_WORK', true, 10 * 60 * 1000);
+    engine.sample('active', time(0), 0);
+    engine.sample('active', time(50), 50_000);
+    engine.checkpoint('heartbeat_checkpoint');
+    engine.sample('active', time(60), 60_000);
+    engine.sample('active', time(100), 100_000);
+    engine.checkpoint('heartbeat_checkpoint');
+    engine.sample('active', time(110), 110_000);
+    // Last input at 75s, inside the [60,100] slice.
+    engine.sample('idle', time(375), 375_000, time(75));
+
+    const rows = store.recent(10);
+    const byStart = new Map(rows.map((row) => [row.started_at_utc, row]));
+    assert.equal(byStart.get(time(0).toISOString()).state, 'active');
+    assert.equal(byStart.get(time(0).toISOString()).duration_seconds, 50);
+    const activePart = byStart.get(time(60).toISOString());
+    const idlePart = byStart.get(time(75).toISOString());
+    assert.equal(activePart.state, 'active');
+    assert.equal(activePart.ended_at_utc, time(75).toISOString());
+    assert.equal(activePart.duration_seconds, 15);
+    assert.equal(idlePart.state, 'idle');
+    assert.equal(idlePart.ended_at_utc, time(100).toISOString());
+    assert.equal(idlePart.duration_seconds, 25);
+    assert.equal(idlePart.sync_state, 'pending');
+    assert.notEqual(idlePart.sync_id, activePart.sync_id);
+    assert.deepEqual(store.todaySummary(time(0).toISOString(), time(376).toISOString()), {
+      activeSeconds: 65, idleSeconds: 290, unverifiedSeconds: 0,
+      pendingCount: 3, syncedCount: 0, rejectedCount: 0, rejectedSeconds: 0, productivityPercent: 18,
+    });
+  } finally { cleanup(); }
+});
+
+test('retroactive idle never reclassifies across a break', () => {
+  const { engine, store, cleanup, setNow } = fixture();
+  try {
+    authorize(engine, 'session-reclassify-break', 'SYSTEM_WORK', true, 10 * 60 * 1000);
+    engine.sample('active', time(0), 0);
+    engine.sample('active', time(40), 40_000);
+    setNow(50);
+    engine.setBreak(true);
+    engine.setBreak(false);
+    authorize(engine, 'session-reclassify-break', 'SYSTEM_WORK', true, 10 * 60 * 1000);
+    engine.sample('active', time(60), 60_000);
+    // Claimed last input at 20s is inside the break; the [0,50] slice
+    // ended by break_started must stay active.
+    engine.sample('idle', time(320), 320_000, time(20));
+
+    const rows = store.recent(10);
+    const byStart = new Map(rows.map((row) => [row.started_at_utc, row]));
+    assert.equal(byStart.get(time(0).toISOString()).state, 'active');
+    assert.equal(byStart.get(time(0).toISOString()).end_reason, 'break_started');
+    // Two rows start at 60s: the zero-length active slice and the new idle
+    // interval; the break-ended slice before them must stay active.
+    const at60 = rows.filter((row) => row.started_at_utc === time(60).toISOString());
+    assert.equal(at60.filter((row) => row.state === 'idle' && row.ended_at_utc === null).length, 1);
+    assert.equal(at60.filter((row) => row.state === 'active' && row.duration_seconds === 0).length, 1);
+    assert.deepEqual(store.todaySummary(time(0).toISOString(), time(321).toISOString()), {
+      activeSeconds: 50, idleSeconds: 260, unverifiedSeconds: 0,
+      pendingCount: 1, syncedCount: 0, rejectedCount: 0, rejectedSeconds: 0, productivityPercent: 16,
     });
   } finally { cleanup(); }
 });
@@ -191,7 +463,7 @@ test('companion exposes idle threshold as a read-only HRMS policy', () => {
   const html = fs.readFileSync(path.join(__dirname, '../src/index.html'), 'utf8');
   assert.match(html, /id="idle-threshold-value"/);
   assert.doesNotMatch(html, /id="idle-threshold"/);
-  assert.match(html, /HRMS sets the inactivity threshold/);
+  assert.match(html, /HRMS sets the inactivity threshold; it cannot be changed on this computer/);
 });
 
 test('only authorized System Work intervals persist active and idle classifications', () => {
@@ -212,6 +484,25 @@ test('only authorized System Work intervals persist active and idle classificati
     assert.equal(idle.connectivity_state, 'connected');
     assert.equal(idle.end_reason, 'eligibility_ended');
     assert.equal(store.recent().some((row) => 'productivity_score' in row || 'keystrokes' in row), false);
+  } finally { cleanup(); }
+});
+
+test('an all-day Non System Work session records zero Electron intervals', () => {
+  const { engine, store, cleanup, setNow } = fixture();
+  try {
+    // The employee clocks in and works ONLY in Non System Work all day
+    // (meetings, calls, field work): the companion never becomes eligible,
+    // so no activity interval is ever recorded — Electron tracking does
+    // not happen in Non System Work, by design (2026-12-13).
+    authorize(engine, 'session-nsw-only', 'NON_SYSTEM_WORK');
+    engine.sample('active', time(0), 0);
+    engine.sample('active', time(60), 60000);
+    engine.sample('idle', time(300), 300000);
+    setNow(3600);
+    engine.sample('active', time(3600), 3600000);
+    assert.equal(store.recent().length, 0);
+    assert.equal(engine.status().tracking, false);
+    assert.equal(engine.status().eligible, false);
   } finally { cleanup(); }
 });
 
@@ -238,6 +529,28 @@ test('connectivity changes split intervals and offline telemetry stays separatel
   } finally { cleanup(); }
 });
 
+test('connectivity change mid-segment splits at the sample without a checkpoint (QA D1)', () => {
+  const { engine, store, cleanup, setConnectivity } = fixture();
+  try {
+    authorize(engine, 'session-connectivity-split', 'SYSTEM_WORK', true, 60 * 60 * 1000);
+    engine.sample('active', time(0), 0);
+    engine.sample('active', time(118), 118000);
+    setConnectivity('offline');
+    engine.sample('active', time(120), 120000);
+    engine.sample('active', time(298), 298000);
+    setConnectivity('connected');
+    engine.sample('active', time(300), 300000);
+    engine.sample('active', time(360), 360000);
+    engine.stop(time(360), 'test_end');
+    const rows = store.recent().slice().reverse();
+    assert.deepEqual(rows.map((r) => [r.connectivity_state, r.duration_seconds, r.end_reason]), [
+      ['connected', 120, 'connectivity_changed'],
+      ['offline', 180, 'connectivity_changed'],
+      ['connected', 60, 'test_end'],
+    ]);
+  } finally { cleanup(); }
+});
+
 test('breaks and disconnected eligibility close intervals without counting the gap', () => {
   const { engine, store, cleanup, setNow } = fixture();
   try {
@@ -259,7 +572,7 @@ test('breaks and disconnected eligibility close intervals without counting the g
   } finally { cleanup(); }
 });
 
-test('screen lock, suspend and resume leave telemetry gaps unclassified', () => {
+test('screen lock keeps classifying by idle age; suspend gap stays unclassified', () => {
   const { engine, store, cleanup } = fixture();
   try {
     authorize(engine, 'session-c');
@@ -273,15 +586,16 @@ test('screen lock, suspend and resume leave telemetry gaps unclassified', () => 
     engine.resume();
     engine.sample('idle', time(120), 120000);
     const rows = store.recent();
-    assert.equal(rows.length, 3);
+    assert.equal(rows.length, 4);
     assert.equal(rows[0].state, 'idle');
     assert.equal(rows[0].ended_at_utc, null);
     assert.equal(rows[1].end_reason, 'system_suspend');
-    assert.equal(rows[2].end_reason, 'screen_locked');
+    assert.equal(rows[2].state, 'idle');
+    assert.equal(rows[3].state, 'active');
   } finally { cleanup(); }
 });
 
-test('clock changes close at the last trusted sample and do not include the gap', () => {
+test('clock changes close at the last trusted sample, exclude the gap, and keep tracking', () => {
   const { engine, store, cleanup } = fixture();
   try {
     authorize(engine, 'session-d');
@@ -292,7 +606,12 @@ test('clock changes close at the last trusted sample and do not include the gap'
     assert.equal(beforeChange.end_reason, 'clock_changed');
     assert.equal(beforeChange.duration_seconds, 10);
     assert.equal(store.recent().length, 1);
-    assert.equal(engine.status().eligible, false);
+    // Tracking continuity: eligibility survives the jump; the next sample
+    // starts a fresh interval on the corrected clock.
+    assert.equal(engine.status().eligible, true);
+    engine.sample('active', new Date(time(10).getTime() + 190_000), 30_000);
+    assert.equal(engine.status().tracking, true);
+    assert.equal(store.recent().length, 2);
   } finally { cleanup(); }
 });
 
@@ -346,17 +665,57 @@ test('switching authorized sessions ends the prior interval exactly once', () =>
   } finally { cleanup(); }
 });
 
-test('signed offline authorization expires on wall or monotonic clock and collection stops at last sample', () => {
-  const { engine, store, cleanup } = fixture();
+test('lease lapse never stops local collection: recording continues offline and will sync', () => {
+  const { engine, store, cleanup, setNow, setConnectivity } = fixture();
   try {
     authorize(engine, 'session-expiry');
     engine.sample('active', time(0), 0);
     engine.sample('active', time(4), 4000);
+    // Outage: heartbeat cannot renew the 5-minute lease. Collection must
+    // continue past expiry (tracking continuity, 2026-12-13) — the old
+    // behaviour stopped at the last sample and quit the app.
+    setConnectivity('offline');
+    setNow(301);
     engine.sample('active', time(301), 301000);
-    const [row] = store.recent();
-    assert.equal(row.end_reason, 'authorization_expired');
-    assert.equal(row.ended_at_utc, time(4).toISOString());
+    setNow(900);
+    engine.sample('idle', time(900), 900000);
+    assert.equal(engine.status().eligible, true);
+    assert.equal(engine.status().tracking, true);
+    assert.equal(engine.status().offlineContinuation, true);
+    const rows = store.recent();
+    assert.ok(rows.length >= 2);
+    assert.ok(rows.every((row) => row.end_reason !== 'authorization_expired'));
+    // Buffered intervals stay pending locally for reconnect sync.
+    assert.ok(store.pendingBatches().length >= 1);
+  } finally { cleanup(); }
+});
+
+test('an expired stored lease restores offline collection after restart, a fresh one is required otherwise', () => {
+  const { engine, cleanup, setNow } = fixture();
+  try {
+    setNow(3600);
+    const authorization = {
+      serverSessionId: 'session-restored',
+      workModeIntervalId: 'mode-1',
+      offlineLease: {
+        lease_id: 'lease-restored',
+        issued_at_utc: time(0).toISOString(),
+        expires_at_utc: time(300).toISOString(),
+      },
+    };
+    engine.setEligibility({
+      authorized: true, connected: true, sessionId: 'session-restored',
+      workMode: 'SYSTEM_WORK', authorization,
+    });
     assert.equal(engine.status().eligible, false);
+    engine.setEligibility({
+      authorized: true, connected: true, sessionId: 'session-restored',
+      workMode: 'SYSTEM_WORK', authorization, allowExpiredLease: true,
+    });
+    assert.equal(engine.status().eligible, true);
+    assert.equal(engine.status().offlineContinuation, true);
+    engine.sample('active', time(3600), 3600000);
+    assert.equal(engine.status().tracking, true);
   } finally { cleanup(); }
 });
 
@@ -461,5 +820,59 @@ test('sub-second intervals do not stall sync batches and lease issued_at_utc clo
     assert.equal(batches[0].length, 1);
     assert.equal(batches[0][0].started_at_utc, '2026-01-01T09:00:05.000Z');
     assert.equal(batches[0][0].ended_at_utc, '2026-01-01T09:00:07.000Z');
+  } finally { cleanup(); }
+});
+
+test('companion totals never double-count retroactive idle after long active work', () => {
+  // Overnight audit 2026-12-14: 400s continuous input, then no input,
+  // input returns at 704 (idle episode 304s). Stored intervals are already
+  // backdated to the last input; todaySummary must show active 400 /
+  // idle 304, not the old double-counted 100 / 604.
+  const { engine, store, cleanup } = fixture();
+  try {
+    authorize(engine, 'session-long-active', 'SYSTEM_WORK', true, 30 * 60 * 1000);
+    for (let second = 0; second <= 400; second += 2) {
+      engine.sample('active', time(second), second * 1000);
+    }
+    engine.sample('idle', time(702), 702_000, time(400));
+    engine.sample('active', time(704), 704_000, time(704));
+    const summary = store.todaySummary(time(0).toISOString(), time(704).toISOString());
+    assert.equal(summary.activeSeconds, 400);
+    assert.equal(summary.idleSeconds, 304);
+  } finally { cleanup(); }
+});
+
+test('idle crossing right after a heartbeat checkpoint still reclassifies retroactively', () => {
+  // Overnight audit 2026-12-14: checkpoint closes the open interval, then
+  // the threshold-crossing sample arrives. lastState must carry the
+  // transition so slices since the last input flip to idle.
+  const { engine, store, cleanup } = fixture();
+  try {
+    authorize(engine, 'session-crossing-checkpoint', 'SYSTEM_WORK', true, 30 * 60 * 1000);
+    engine.sample('active', time(0), 0);
+    engine.sample('active', time(400), 400_000);
+    engine.checkpoint('heartbeat_checkpoint');
+    engine.sample('idle', time(702), 702_000, time(400));
+    const summary = store.todaySummary(time(0).toISOString(), time(702).toISOString());
+    assert.equal(summary.activeSeconds, 400);
+    assert.equal(summary.idleSeconds, 302);
+  } finally { cleanup(); }
+});
+
+test('heartbeat checkpoint splits are contiguous with no unknown leak', () => {
+  const { engine, store, cleanup } = fixture();
+  try {
+    authorize(engine, 'session-contiguous', 'SYSTEM_WORK', true, 30 * 60 * 1000);
+    engine.sample('active', time(0), 0);
+    engine.sample('active', time(14), 14_000);
+    engine.checkpoint('heartbeat_checkpoint');
+    engine.sample('active', time(16), 16_000);
+    engine.sample('active', time(30), 30_000);
+    engine.checkpoint('heartbeat_checkpoint');
+    engine.sample('active', time(32), 32_000);
+    engine.sample('active', time(60), 60_000);
+    const summary = store.todaySummary(time(0).toISOString(), time(60).toISOString());
+    assert.equal(summary.activeSeconds, 60);
+    assert.equal(summary.idleSeconds, 0);
   } finally { cleanup(); }
 });

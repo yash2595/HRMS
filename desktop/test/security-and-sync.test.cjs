@@ -151,7 +151,7 @@ test('paired desktop can send an online pre-session heartbeat without collection
   assert.equal(response.authorized_for_collection, false);
 });
 
-test('heartbeat, session handoff, and activity uploads tolerate a slow server', async () => {
+test('heartbeat times out at 30s for fast retry; handoff and uploads tolerate a slow server at 75s', async () => {
   const originalTimeout = AbortSignal.timeout;
   const durations = [];
   AbortSignal.timeout = (milliseconds) => {
@@ -165,7 +165,7 @@ test('heartbeat, session handoff, and activity uploads tolerate a slow server', 
     await client.heartbeat('device-token', 'unknown', '2026-12-10T10:00:00.000Z', null);
     await client.consumeSessionHandoff('device-token', 'a'.repeat(64));
     await client.syncBatch('device-token', { intervals: [] });
-    assert.deepEqual(durations, [75000, 75000, 75000]);
+    assert.deepEqual(durations, [30000, 75000, 75000]);
   } finally {
     AbortSignal.timeout = originalTimeout;
   }
@@ -250,6 +250,97 @@ test('todaySummary aggregates active, idle, productivity, and sync counts accura
     assert.equal(summary.syncedCount, 0);
     assert.equal(summary.productivityPercent, 75);
     assert.equal(summary.unverifiedSeconds, 0);
+  } finally {
+    store.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('todaySummary excludes server-rejected intervals from today totals', () => {
+  const directory = temporaryDirectory('eev-summary-rejected-');
+  const store = new ActivityStore(path.join(directory, 'activity.sqlite'));
+  try {
+    const lease = { lease_id: 'lease-rejected', expires_at_utc: '2026-12-07T12:00:00.000Z' };
+    for (const [sessionRef, state, start, end] of [
+      ['s-accepted', 'active', '09:00:00', '09:04:36'],
+      ['s-rejected-active', 'active', '09:04:36', '09:07:20'],
+      ['s-rejected-idle', 'idle', '09:07:20', '09:08:20'],
+    ]) {
+      store.start({
+        sessionRef, state, connectivityState: 'connected',
+        startedAt: `2026-12-07T${start}.000Z`,
+        authorization: { serverSessionId: '10', workModeIntervalId: '20', offlineLease: lease },
+      });
+      store.end(sessionRef, `2026-12-07T${end}.000Z`, 'test_end');
+    }
+    const rejectedIds = store.recent(10)
+      .filter((row) => row.session_ref.startsWith('s-rejected'))
+      .map((row) => row.sync_id);
+    assert.equal(store.markRejected(rejectedIds, 'outside session window'), 2);
+
+    const summary = store.todaySummary('2026-12-07T00:00:00.000Z');
+    assert.equal(summary.activeSeconds, 276);
+    assert.equal(summary.idleSeconds, 0);
+    assert.equal(summary.rejectedCount, 2);
+    assert.equal(summary.pendingCount, 1);
+    assert.equal(summary.productivityPercent, 100);
+  } finally {
+    store.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('todaySummary excludes rejected offline intervals from unverified totals and input ratio', () => {
+  const directory = temporaryDirectory('eev-summary-rejected-offline-');
+  const store = new ActivityStore(path.join(directory, 'activity.sqlite'));
+  try {
+    const lease = { lease_id: 'lease-rej-off', expires_at_utc: '2026-12-07T12:00:00.000Z' };
+    const add = (sessionRef, state, connectivityState, start, end) => {
+      store.start({ sessionRef, state, connectivityState, startedAt: `2026-12-07T${start}.000Z`,
+        authorization: { serverSessionId: '10', workModeIntervalId: '20', offlineLease: lease } });
+      store.end(sessionRef, `2026-12-07T${end}.000Z`, 'test_end');
+    };
+    add('s-ok-active', 'active', 'connected', '09:00:00', '09:01:00');
+    add('s-ok-offline', 'active', 'offline', '09:01:00', '09:02:00');
+    add('s-rej-offline', 'active', 'offline', '09:02:00', '09:04:00');
+    add('s-rej-unknown-idle', 'idle', 'unknown', '09:04:00', '09:05:00');
+    const rejectedIds = store.recent(10).filter((r) => r.session_ref.startsWith('s-rej')).map((r) => r.sync_id);
+    store.markRejected(rejectedIds, 'outside session window');
+    const summary = store.todaySummary('2026-12-07T00:00:00.000Z');
+    assert.equal(summary.activeSeconds, 60);
+    assert.equal(summary.idleSeconds, 0);
+    assert.equal(summary.unverifiedSeconds, 60); // only the accepted offline minute
+    assert.equal(summary.productivityPercent, 100);
+    assert.equal(summary.rejectedCount, 2);
+  } finally {
+    store.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('rejected idle reclassification reverts to server-counted active and stops retrying', () => {
+  const directory = temporaryDirectory('eev-reclassify-rejected-');
+  const store = new ActivityStore(path.join(directory, 'activity.sqlite'));
+  try {
+    const lease = { lease_id: 'lease-reclass', expires_at_utc: '2026-12-07T12:00:00.000Z' };
+    store.start({ sessionRef: 's-1', state: 'active', connectivityState: 'connected',
+      startedAt: '2026-12-07T09:00:00.000Z',
+      authorization: { serverSessionId: '10', workModeIntervalId: '20', offlineLease: lease } });
+    store.end('s-1', '2026-12-07T09:05:00.000Z', 'segment_limit');
+    const [row] = store.recent(1);
+    store.markSynced([row.sync_id]);
+    // Retroactive idle flip of the synced row, then server rejects the flip.
+    store.database.prepare("UPDATE activity_intervals SET state='idle', reclassify_pending=1 WHERE sync_id=?").run(row.sync_id);
+    assert.equal(store.markRejected([row.sync_id], 'reclassification not allowed'), 1);
+    const [after] = store.recent(1);
+    assert.equal(after.state, 'active'); // matches what the server counts
+    assert.equal(after.reclassify_pending, 0);
+    assert.equal(after.sync_rejection, null);
+    assert.equal(store.pendingBatches(50).flat().length, 0); // no infinite resend
+    const summary = store.todaySummary('2026-12-07T00:00:00.000Z');
+    assert.equal(summary.activeSeconds, 300);
+    assert.equal(summary.syncedCount, 1);
+    assert.equal(summary.rejectedCount, 0);
   } finally {
     store.close();
     fs.rmSync(directory, { recursive: true, force: true });
@@ -357,4 +448,30 @@ test('pending server batches preserve the local interval end reason', () => {
     store.close();
     fs.rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test('retroactive-idle reclassifications sync under an explicit key, never as plain intervals', () => {
+  // The server only flips activity_state for rows under `reclassifications`;
+  // an unflagged flip in `intervals` is still a tampered replay (409).
+  // main.cjs must therefore split each batch by reclassify_pending and omit
+  // whichever list is empty (the server requires at least one of the two).
+  const main = fs.readFileSync(path.join(__dirname, '../src/main.cjs'), 'utf8');
+  assert.match(main, /const pendingRows = rows\.filter\(\(row\) => row\.reclassify_pending !== 1\);/);
+  assert.match(main, /const reclassifyRows = rows\.filter\(\(row\) => row\.reclassify_pending === 1\);/);
+  assert.match(main, /\.\.\.\(pendingRows\.length > 0 \? \{ intervals: pendingRows\.map\(mapInterval\) \} : \{\}\)/);
+  assert.match(main, /\.\.\.\(reclassifyRows\.length > 0 \? \{ reclassifications: reclassifyRows\.map\(mapInterval\) \} : \{\}\)/);
+  // Confirmation handling lives in sync-confirmation.cjs (D4): the
+  // reclassify flag clears for every confirmed id, duplicates included.
+  const confirmation = fs.readFileSync(path.join(__dirname, '../src/sync-confirmation.cjs'), 'utf8');
+  assert.match(confirmation, /reclassified_event_uuids/);
+  assert.match(confirmation, /store\.clearReclassifyPending\(known\)/);
+  assert.match(main, /applySyncConfirmation\(store, rows, result\)/);
+});
+
+test('periodic sync retry cap is declared before scheduleSync can fail', () => {
+  // Regression: syncRetryCapMs was assigned/read in scheduleSync without a
+  // declaration; a first-sync failure threw ReferenceError and killed the
+  // periodic sync chain until restart.
+  const main = fs.readFileSync(path.join(__dirname, '../src/main.cjs'), 'utf8');
+  assert.match(main, /let syncRetryCapMs = INITIAL_SYNC_RETRY_MS;/);
 });

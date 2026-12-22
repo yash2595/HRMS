@@ -65,7 +65,8 @@ test('protocol registration acquires one app instance and routes only validated 
   assert.equal(result.initialLink, `eevworkforce://session/start?handoff=${handoff}`);
   assert.equal(app.protocolArgs[0], 'eevworkforce');
   app.emit('second-instance', {}, ['electron.exe', `eevworkforce://session/end?session_ref=${sessionRef}`], '.');
-  assert.equal(activated, 1);
+  // Flap fix: session-end must not pop the window open.
+  assert.equal(activated, 0);
   assert.deepEqual(received, [`eevworkforce://session/end?session_ref=${sessionRef}`]);
   const event = { preventDefault() { this.defaultPrevented = true; } };
   app.emit('open-url', event, `eevworkforce://session/end?session_ref=${sessionRef}`);
@@ -80,4 +81,30 @@ test('a second process cannot become an independent companion instance', () => {
   const result = registerProtocolHandling(app, { argv: ['electron.exe'] });
   assert.deepEqual(result, { primary: false, initialLink: null });
   assert.equal(app.listenerCount('second-instance'), 0);
+});
+
+test('a launched pair link auto-consumes in main without manual paste', () => {
+  // Auto-pair (Dec 2026): the portal launches eevworkforce://device/pair
+  // and the desktop must consume it on arrival — paste via
+  // desktop:apply-link is only the manual fallback. main.cjs queues the
+  // launch link before startup, replays it once the session lifecycle
+  // exists, and routes pair intents to pairFromDeepLink.
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const main = fs.readFileSync(path.join(__dirname, '../src/main.cjs'), 'utf8');
+  assert.match(main, /if \(protocolRegistration\.initialLink\) queueDeepLink\(protocolRegistration\.initialLink\)/);
+  assert.match(main, /const initialLinks = pendingDeepLinks\.splice\(0\);\n\s+const startupIntent = startupAuthorizationIntent\(initialLinks\);\n\s+for \(const link of initialLinks\) queueDeepLink\(link\);/);
+  assert.match(main, /if \(intent\.type === 'pair'\) \{\n\s+return pairFromDeepLink\(intent\);\n\s+\}/);
+  assert.match(main, /async function pairFromDeepLink\(intent\) \{\n\s+const result = await pairingLifecycle\.pair\(intent\.pairingCode, intent\.clientDeviceUuid\);/);
+});
+
+test('startup with stored credentials resumes authorization without a link', () => {
+  // restoreSessionAuthorization is the startup path when no deep link was
+  // launched: heartbeat first, fall back to the stored lease only if the
+  // server cannot be reached.
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const main = fs.readFileSync(path.join(__dirname, '../src/main.cjs'), 'utf8');
+  assert.match(main, /else if \(startupIntent === 'resume_if_authorized' && credentials\?\.accessToken\) \{\n\s+void restoreSessionAuthorization\(\);\n\s+\}/);
+  assert.match(main, /async function restoreSessionAuthorization\(\) \{\n\s+try \{\n\s+await heartbeatNow\(\);/);
 });
