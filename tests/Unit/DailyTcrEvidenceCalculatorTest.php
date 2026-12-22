@@ -49,8 +49,11 @@ class DailyTcrEvidenceCalculatorTest extends TestCase
         self::assertSame(9900, $result['pending_allocation_seconds']);
         self::assertSame(2700, $result['activity']['break_seconds']);
         self::assertSame(2700, $result['activity']['declared_non_system_seconds']);
-        self::assertSame(600, $result['activity']['system_active_seconds']);
-        self::assertSame(1200, $result['activity']['system_idle_seconds']);
+        // Backfill-guard fix (Dec 2026, spec-gaps §1 FLAG): the 900s idle
+        // [09:15,09:30] is a complete episode from its start, so the 300s
+        // before it stay active (was backfilled: active 600, idle 1200).
+        self::assertSame(900, $result['activity']['system_active_seconds']);
+        self::assertSame(900, $result['activity']['system_idle_seconds']);
         self::assertSame(1800, $result['activity']['offline_seconds']);
         self::assertSame(1800, $result['activity']['unknown_or_unverified_seconds']);
         self::assertSame(1800, $result['approved_overtime_seconds']);

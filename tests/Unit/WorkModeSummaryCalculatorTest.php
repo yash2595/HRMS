@@ -42,8 +42,13 @@ class WorkModeSummaryCalculatorTest extends TestCase
 
             self::assertSame($hours * 3600, $result['gross_recorded_seconds']);
             self::assertSame($hours * 300, $result['break_seconds']);
-            self::assertSame($hours * 300, $result['system_active_seconds']);
-            self::assertSame($hours * 1080, $result['system_idle_seconds']);
+            // Backfill-guard fix (Dec 2026, spec-gaps §1 FLAG): the 300s
+            // idle [10,15] is a complete episode recorded from its start,
+            // so its 300s window [05,10] stays active (was backfilled:
+            // active 300/hr). The 180s idle [50,53] is still a
+            // threshold-crossing slice, so [45,50] is still backfilled.
+            self::assertSame($hours * 600, $result['system_active_seconds']);
+            self::assertSame($hours * 780, $result['system_idle_seconds']);
             self::assertSame($hours * 300, $result['offline_seconds']);
             self::assertSame($hours * 1200, $result['declared_non_system_seconds']);
             self::assertSame($hours * 420, $result['unknown_or_unverified_seconds']);
@@ -79,8 +84,11 @@ class WorkModeSummaryCalculatorTest extends TestCase
         self::assertSame(18000, $result['gross_recorded_seconds']);
         self::assertSame(16200, $result['net_recorded_seconds']);
         self::assertSame(1800, $result['break_seconds']);
-        self::assertSame(3300, $result['system_active_seconds']);
-        self::assertSame(2100, $result['system_idle_seconds']);
+        // Backfill-guard fix (Dec 2026, spec-gaps §1 FLAG): the 1800s idle
+        // [23:00,23:30] is a complete episode recorded from its start, so
+        // [22:55,23:00] stays active (was backfilled: active 3300).
+        self::assertSame(3600, $result['system_active_seconds']);
+        self::assertSame(1800, $result['system_idle_seconds']);
         self::assertSame(3600, $result['declared_non_system_seconds']);
         self::assertSame(7200, $result['unknown_or_unverified_seconds']);
         self::assertSame(12600, $result['regular_work_seconds']);
@@ -104,8 +112,13 @@ class WorkModeSummaryCalculatorTest extends TestCase
             0,
         );
 
-        self::assertSame(600, $result['system_active_seconds']);
-        self::assertSame(1200, $result['system_idle_seconds']);
+        // Backfill-guard fix (Dec 2026, spec-gaps §1 FLAG): the 1800s idle
+        // [09:15,09:45] is a complete episode recorded from its start, so
+        // [09:10,09:15] stays active (was backfilled: active 600). The
+        // overlapping [09:15,09:30] active/idle conflict is still left
+        // unverified, and the duplicate active rows are still counted once.
+        self::assertSame(900, $result['system_active_seconds']);
+        self::assertSame(900, $result['system_idle_seconds']);
         self::assertSame(1800, $result['unknown_or_unverified_seconds']);
         self::assertNull($result['regular_work_seconds']);
         self::assertNull($result['recorded_outside_schedule_seconds']);
@@ -359,5 +372,34 @@ class WorkModeSummaryCalculatorTest extends TestCase
             [['started_at_utc' => '2026-12-01T12:00:00Z', 'ended_at_utc' => '2026-12-01T13:00:00Z']],
             [['mode' => 'NON_SYSTEM_WORK', 'started_at_utc' => '2026-12-01T11:00:00Z', 'ended_at_utc' => '2026-12-01T12:30:00Z']],
         );
+    }
+
+    public function test_system_work_seconds_uses_post_adjustment_idle(): void
+    {
+        // QA D3: system_work must equal active + counted idle + excluded
+        // idle + offline AFTER the admin idle adjustment, not the raw
+        // pre-adjustment idle total.
+        $result = (new WorkModeSummaryCalculator)->calculateActivity(
+            [['started_at_utc' => '2026-12-09T09:00:00Z', 'ended_at_utc' => '2026-12-09T11:00:00Z']],
+            [],
+            [['mode' => 'SYSTEM_WORK', 'started_at_utc' => '2026-12-09T09:00:00Z', 'ended_at_utc' => '2026-12-09T11:00:00Z']],
+            [
+                ['activity_state' => 'system_active', 'connection_state' => 'connected', 'policy_countable' => true, 'started_at_utc' => '2026-12-09T09:00:00Z', 'ended_at_utc' => '2026-12-09T10:00:00Z'],
+                ['activity_state' => 'system_idle', 'connection_state' => 'connected', 'policy_countable' => true, 'started_at_utc' => '2026-12-09T10:00:00Z', 'ended_at_utc' => '2026-12-09T10:10:00Z'],
+            ],
+            null,
+            null,
+            0,
+            300,
+            600,
+        );
+
+        self::assertSame(600, $result['idle_adjustment_seconds']);
+        self::assertSame(
+            $result['system_active_seconds'] + $result['system_idle_seconds']
+                + $result['approved_excluded_idle_seconds'] + $result['offline_seconds'],
+            $result['system_work_seconds'],
+        );
+        self::assertSame(3600 + 1200, $result['system_work_seconds']);
     }
 }
