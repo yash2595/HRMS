@@ -29,7 +29,7 @@ class LoginLocationPolicy
             return 'invalid_coordinates';
         }
 
-        $maximumAccuracy = (float) config('auth.location.max_accuracy_meters', 100);
+        $maximumAccuracy = app(PolicySettings::class)->loginLocationMaxAccuracyMeters();
         if ($maximumAccuracy <= 0 || ! is_finite($maximumAccuracy)
             || $location['accuracy_meters'] <= 0 || $location['accuracy_meters'] > $maximumAccuracy) {
             return 'inaccurate';
@@ -80,8 +80,8 @@ class LoginLocationPolicy
             $capturedAt = CarbonImmutable::instance($parsed)->utc();
         }
 
-        $maxAge = (int) config('auth.location.max_age_seconds', 120);
-        $futureSkew = (int) config('auth.location.future_skew_seconds', 10);
+        $maxAge = app(PolicySettings::class)->loginLocationMaxAgeSeconds();
+        $futureSkew = app(PolicySettings::class)->loginLocationFutureSkewSeconds();
         $age = (float) $now->format('U.u') - (float) $capturedAt->format('U.u');
 
         return $maxAge < 1 || $futureSkew < 0 || $age < -$futureSkew || $age > $maxAge

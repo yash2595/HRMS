@@ -28,7 +28,7 @@ class OfficeGeofenceService
     /** @param array{latitude: float, longitude: float, accuracy_meters: float, captured_at: string} $location
      * @return array{office_id: int, distance_meters: float, radius_meters: int}
      */
-    public function verify(Employee $employee, array $location, CarbonImmutable $at, ?int $requestedOfficeId = null, bool $allowAccuracyOverlap = false): array
+    public function verify(Employee $employee, array $location, CarbonImmutable $at, ?int $requestedOfficeId = null, ?bool $allowAccuracyOverlap = null): array
     {
         $office = $this->effectiveOffice($employee, $at);
         if ($requestedOfficeId !== null && $requestedOfficeId !== (int) $office->getKey()) {
@@ -53,10 +53,10 @@ class OfficeGeofenceService
         $bypassUntil = $this->attendanceTestBypassExpiry($at);
         $result = $this->measureAgainstOffice($office, $location, $bypassUntil !== null);
 
-        if ($bypassUntil !== null && $result['distance_meters'] > $result['radius_meters']) {
+        if ($bypassUntil !== null && $result['boundary_distance_meters'] > $result['radius_meters']) {
             if ($result['distance_meters'] > self::ATTENDANCE_TEST_MAX_DISTANCE_METERS) {
                 throw ValidationException::withMessages([
-                    'location' => sprintf('The location cannot be verified inside the assigned office (measured %d m from %s; allowed radius %d m).', (int) round($result['distance_meters']), $office->name ?: 'office', $result['radius_meters']),
+                    'location' => $this->outsideMessage($office, $result['distance_meters'], (float) $location['accuracy_meters'], $result['radius_meters']),
                 ]);
             }
 
@@ -92,7 +92,7 @@ class OfficeGeofenceService
         }
 
         $result = $this->measureAgainstOffice($office, $location, true);
-        $result['location_status'] = $result['distance_meters'] <= $result['radius_meters'] ? 'INSIDE' : 'OUTSIDE';
+        $result['location_status'] = $result['boundary_distance_meters'] <= $result['radius_meters'] ? 'INSIDE' : 'OUTSIDE';
 
         return $result;
     }
@@ -100,7 +100,7 @@ class OfficeGeofenceService
     /** @param array{latitude: float, longitude: float, accuracy_meters: float, captured_at: string} $location
      * @return array{office_id: int, distance_meters: float, radius_meters: int}
      */
-    private function measureAgainstOffice(Office $office, array $location, bool $allowOutsideRadiusForTest, bool $allowAccuracyOverlap = false): array
+    private function measureAgainstOffice(Office $office, array $location, bool $allowOutsideRadiusForTest, ?bool $allowAccuracyOverlap = null): array
     {
         if ($office->status !== 'active' || $office->trashed()) {
             throw ValidationException::withMessages(['office_id' => 'The selected office is not active.']);
@@ -108,33 +108,55 @@ class OfficeGeofenceService
         if ($office->latitude === null || $office->longitude === null || $office->geofence_radius_meters === null) {
             throw ValidationException::withMessages(['location' => 'The assigned office has no approved geofence.']);
         }
-        $maximumRadius = (int) config('auth.location.max_office_radius_meters', 5000);
+        $maximumRadius = app(PolicySettings::class)->loginGeofenceMaxOfficeRadiusMeters();
         if ($maximumRadius < 1 || $maximumRadius > 100000
             || (int) $office->geofence_radius_meters < 1 || (int) $office->geofence_radius_meters > $maximumRadius) {
             throw ValidationException::withMessages(['location' => 'The assigned office geofence is not valid.']);
         }
 
-        $maximumAccuracy = (float) config('auth.location.max_accuracy_meters', 100);
+        $maximumAccuracy = app(PolicySettings::class)->loginLocationMaxAccuracyMeters();
         $accuracy = $location['accuracy_meters'] ?? null;
         if (! is_numeric($accuracy) || ! is_finite((float) $accuracy)
             || $maximumAccuracy <= 0 || ! is_finite($maximumAccuracy)
             || (float) $accuracy <= 0 || (float) $accuracy > $maximumAccuracy) {
-            throw ValidationException::withMessages(['location' => 'The location accuracy is outside the permitted limit.']);
+            throw ValidationException::withMessages(['location' => sprintf(
+                'Location accuracy is too low: your browser reported ±%d m and the maximum accepted is %d m. Turn on Windows Location services, allow location for this site, keep Wi-Fi on, and retry.',
+                is_numeric($accuracy) ? (int) round((float) $accuracy) : 0, (int) round($maximumAccuracy),
+            )]);
         }
 
         $distance = $this->distanceMeters((float) $location['latitude'], (float) $location['longitude'],
             (float) $office->latitude, (float) $office->longitude);
         $radius = (int) $office->geofence_radius_meters;
-        // Accuracy is independently capped above. Keep the configured radius as the distance boundary;
-        // adding the accuracy estimate here would silently shrink that boundary for ordinary browsers.
-        $distanceForBoundary = $allowAccuracyOverlap ? max(0, $distance - (float) $accuracy) : $distance;
+        // Uncertainty-aware boundary (default ON, env
+        // LOGIN_LOCATION_ALLOW_ACCURACY_OVERLAP=false disables): a desktop
+        // browser fix is an estimate ±accuracy, so the employee is inside
+        // when distance - accuracy <= radius and definitely outside only
+        // when distance - accuracy > radius. Accuracy stays capped above,
+        // so this cannot be stretched beyond the configured cap.
+        $overlap = $allowAccuracyOverlap ?? (bool) config('auth.location.allow_accuracy_overlap', true);
+        $distanceForBoundary = $overlap ? max(0.0, $distance - (float) $accuracy) : $distance;
         if ($distanceForBoundary > $radius && ! $allowOutsideRadiusForTest) {
             throw ValidationException::withMessages([
-                'location' => sprintf('The location cannot be verified inside the assigned office (measured %d m from %s; allowed radius %d m).', (int) round($distance), $office->name ?: 'office', $radius),
+                'location' => $this->outsideMessage($office, $distance, (float) $accuracy, $radius),
             ]);
         }
 
-        return ['office_id' => (int) $office->getKey(), 'distance_meters' => $distance, 'radius_meters' => $radius];
+        return [
+            'office_id' => (int) $office->getKey(),
+            'distance_meters' => $distance,
+            'boundary_distance_meters' => $distanceForBoundary,
+            'accuracy_meters' => (float) $accuracy,
+            'radius_meters' => $radius,
+        ];
+    }
+
+    private function outsideMessage(Office $office, float $distance, float $accuracy, int $radius): string
+    {
+        return sprintf(
+            'You appear to be outside the office area: measured %d m from %s (browser accuracy ±%d m), allowed radius %d m. If you are inside the office, allow precise location for this site, keep Wi-Fi on, and retry; otherwise move inside the office area or use approved WFH.',
+            (int) round($distance), $office->name ?: 'office', (int) round($accuracy), $radius,
+        );
     }
 
     private function attendanceTestBypassExpiry(CarbonImmutable $now): ?CarbonImmutable
@@ -181,6 +203,23 @@ class OfficeGeofenceService
             ->where('captured_at_utc', '<', $capturedAt->addSecond()->format('Y-m-d H:i:s'))
             ->where('latitude', $location['latitude'])->where('longitude', $location['longitude'])->exists()) {
             throw ValidationException::withMessages(['location' => 'A fresh independent location reading is required.']);
+        }
+
+        // M8 (logging-only): identical coordinates re-presented within the
+        // freshness window but with a nudged timestamp pass the replay
+        // check above. That is not blocked — a real user standing at their
+        // desk legitimately re-reads the same fix — but it is logged so a
+        // GPS-spoof replay pattern is visible in the audit trail.
+        $freshnessSeconds = (int) config('auth.location.max_age_seconds', 120);
+        $repeated = DB::table('attendance_location_records')->where('employee_id', $employee->getKey())
+            ->where('latitude', $location['latitude'])->where('longitude', $location['longitude'])
+            ->where('captured_at_utc', '>=', $capturedAt->subSeconds($freshnessSeconds)->format('Y-m-d H:i:s'))
+            ->where('captured_at_utc', '<', $capturedAt->format('Y-m-d H:i:s'))
+            ->exists();
+        if ($repeated) {
+            Log::warning('auth.location_replay_suspect: identical coordinates repeated within the freshness window.', [
+                'employee_id' => $employee->getKey(),
+            ]);
         }
     }
 }

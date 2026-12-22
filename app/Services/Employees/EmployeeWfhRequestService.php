@@ -9,8 +9,10 @@ use App\Models\EmployeeShiftAssignment;
 use App\Models\EmployeeWfhRequest;
 use App\Models\User;
 use App\Services\Attendance\WorkModeLifecycleService;
+use App\Services\Employees\AuditHashChain;
 use App\Services\Projects\EmployeeTaskTimeTrackingService;
 use App\Services\Shifts\ShiftTiming;
+use App\Services\Shifts\WorkScheduleResolver;
 use Carbon\CarbonImmutable;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\Collection;
@@ -84,10 +86,18 @@ class EmployeeWfhRequestService
                 $this->recordApprovalHistory($approval, $currentActor->id, 'created', null, 'pending');
                 $this->recordAudit($currentActor->id, $request, 'wfh.requested', null, $this->state($request));
                 $publisher = app(NotificationPublisher::class);
+                // Team Leader / Manager reporting managers hold
+                // wfh.requests.decide; an Admin/HR reporting manager holds
+                // wfh.requests.decide.all instead.
                 $reviewerId = $publisher->assignedReviewer((int) $employee->id, 'wfh.requests.decide');
+                $reviewerPermission = 'wfh.requests.decide';
+                if ($reviewerId === null) {
+                    $reviewerId = $publisher->assignedReviewer((int) $employee->id, 'wfh.requests.decide.all');
+                    $reviewerPermission = 'wfh.requests.decide.all';
+                }
                 if ($reviewerId !== null && $reviewerId !== (int) $currentActor->id) {
                     $publisher->publish($reviewerId, 'wfh.requested', 'wfh', 'employee_wfh', (int) $request->id,
-                        'WFH request pending', 'A request in your reporting scope needs review.', requiredPermission: 'wfh.requests.decide');
+                        'WFH request pending', 'A request in your reporting scope needs review.', requiredPermission: $reviewerPermission);
                 }
 
                 return $request->refresh();
@@ -121,12 +131,19 @@ class EmployeeWfhRequestService
     {
         $currentActor = $this->activeActor($actor);
         Gate::forUser($currentActor)->authorize('viewReportingCollection', EmployeeWfhRequest::class);
-        $employeeIds = app(EmployeeScopedAuthorization::class)
-            ->employees($currentActor, 'wfh.requests.decide', ['direct_reports'])
-            ->select('employees.id');
+        // Direct reports first; Managers / Team Leaders also see requesters in
+        // their team scope (shared teams / indirect reports) — see
+        // EmployeeWfhRequestPolicy::isTeamScopeRequest. Admin/HR holders of
+        // wfh.requests.decide.all see the whole organisation.
+        $scope = app(EmployeeScopedAuthorization::class);
+        $employeeIds = $scope->hasPermission($currentActor, 'wfh.requests.decide.all')
+            ? $scope->employees($currentActor, 'wfh.requests.decide.all', ['organization'])->select('employees.id')
+            : $scope->employees($currentActor, 'wfh.requests.decide', ['direct_reports', 'shared_teams', 'indirect_reports'])
+                ->select('employees.id');
 
         return EmployeeWfhRequest::query()
             ->whereIn('employee_id', $employeeIds)
+            ->where('requested_by_user_id', '!=', $currentActor->id)
             ->with(['employee:id,employee_number,user_id', 'requestedBy:id,name', 'decidedBy:id,name', 'cancelledBy:id,name', 'revokedBy:id,name'])
             ->orderByRaw("CASE WHEN status = 'pending' THEN 0 ELSE 1 END")
             ->orderByDesc('requested_at_utc')
@@ -286,13 +303,50 @@ class EmployeeWfhRequestService
         CarbonImmutable $endsAt,
     ): string {
         $periodType = $period->type;
-        $assignments = EmployeeShiftAssignment::query()
-            ->where('employee_id', $employee->id)
-            ->whereIn('status', ['active', 'scheduled'])
-            ->with(['schedule.days.shift'])
-            ->get();
-        foreach ($assignments as $assignment) {
-            $schedule = $assignment->schedule;
+        // Common-shift rule (2026-12-14): everyone is on the one common
+        // shift (= office hours, synced onto the published is_default
+        // schedule), so WFH requests validate against it. Legacy individual
+        // assignments are only a fallback for installs where no common
+        // schedule was ever configured.
+        $commonSchedule = app(WorkScheduleResolver::class)->commonSchedule();
+        if ($commonSchedule !== null) {
+            $commonSchedule->loadMissing(['days.shift']);
+            $candidates = [[
+                'schedule' => $commonSchedule,
+                'effective_from' => null,
+                'effective_to' => null,
+                'is_common' => true,
+            ]];
+        } else {
+            $candidates = EmployeeShiftAssignment::query()
+                ->where('employee_id', $employee->id)
+                ->whereIn('status', ['active', 'scheduled'])
+                ->with(['schedule.days.shift'])
+                ->get()
+                ->map(fn ($assignment): array => [
+                    'schedule' => $assignment->schedule,
+                    'effective_from' => $assignment->effective_from?->toDateString(),
+                    'effective_to' => $assignment->effective_to?->toDateString(),
+                    'is_common' => false,
+                ])->all();
+            // C10: no published common schedule (archived/unpublished
+            // default, fresh install) must not make every WFH request
+            // 422 while clock-in resolves the common shift from office
+            // hours. Validate against a synthetic common schedule
+            // (Mon-Sat working, Sunday off) as the last candidate.
+            $candidates[] = [
+                'schedule' => $this->syntheticCommonSchedule(),
+                'effective_from' => null,
+                'effective_to' => null,
+                'is_common' => true,
+            ];
+        }
+        $explicitCoversPeriod = false;
+        foreach ($candidates as $candidate) {
+            if ($candidate['is_common'] && $explicitCoversPeriod) {
+                continue;
+            }
+            $schedule = $candidate['schedule'];
             if ($schedule === null || $schedule->status !== 'published') {
                 continue;
             }
@@ -312,9 +366,12 @@ class EmployeeWfhRequestService
             $firstDate = $localStart->toDateString();
             $lastDate = $localEnd->subMicrosecond()->toDateString();
             $businessEndDate = in_array($periodType, ['full_day', 'partial_day'], true) ? $firstDate : $lastDate;
-            if ($assignment->effective_from->toDateString() > $firstDate
-                || ($assignment->effective_to !== null && $assignment->effective_to->toDateString() < $businessEndDate)) {
+            if (($candidate['effective_from'] !== null && $candidate['effective_from'] > $firstDate)
+                || ($candidate['effective_to'] !== null && $candidate['effective_to'] < $businessEndDate)) {
                 continue;
+            }
+            if (! $candidate['is_common']) {
+                $explicitCoversPeriod = true;
             }
 
             $workdays = $schedule->days->keyBy('day_of_week');
@@ -323,8 +380,9 @@ class EmployeeWfhRequestService
             if ($firstWorkDate === null || $lastWorkDate === null) {
                 continue;
             }
-            if (($schedule->department_id !== null && (int) $employee->designation?->department_id !== (int) $schedule->department_id)
-                || ! $this->isScheduleTeamValid($employee->id, $schedule->team_id, $firstWorkDate, $lastWorkDate)) {
+            if (! $candidate['is_common']
+                && (($schedule->department_id !== null && (int) $employee->designation?->department_id !== (int) $schedule->department_id)
+                || ! $this->isScheduleTeamValid($employee->id, $schedule->team_id, $firstWorkDate, $lastWorkDate))) {
                 continue;
             }
 
@@ -377,7 +435,49 @@ class EmployeeWfhRequestService
             }
         }
 
-        throw ValidationException::withMessages(['period' => 'The requested period must fit an active published employee work schedule and its IANA timezone.']);
+        throw ValidationException::withMessages(['period' => 'The requested period must fit the common shift (office hours) and its timezone.']);
+    }
+
+    /** In-memory common schedule derived from Admin office hours. */
+    private function syntheticCommonSchedule(): \App\Models\WeeklyWorkSchedule
+    {
+        $officeHours = app(OfficeHoursSetting::class)->effective();
+        $shift = new \App\Models\Shift;
+        $shift->forceFill([
+            'code' => 'COMMON-WEEK',
+            'version' => 1,
+            'name' => 'Common shift (office hours)',
+            'start_time' => $officeHours['start'].':00',
+            'end_time' => $officeHours['end'].':00',
+            'break_duration_minutes' => 45,
+            'arrival_grace_minutes' => 10,
+            'departure_grace_minutes' => 0,
+            'status' => 'published',
+        ]);
+        $days = new Collection;
+        for ($dayOfWeek = 0; $dayOfWeek <= 6; $dayOfWeek++) {
+            $day = new \App\Models\WeeklyWorkScheduleDay;
+            $day->forceFill([
+                'day_of_week' => $dayOfWeek,
+                'is_weekly_off' => $dayOfWeek === 0,
+                'shift_id' => null,
+            ]);
+            $day->setRelation('shift', $dayOfWeek === 0 ? null : $shift);
+            $days->push($day);
+        }
+        $schedule = new \App\Models\WeeklyWorkSchedule;
+        $schedule->forceFill([
+            'code' => 'COMMON-WEEK',
+            'version' => 1,
+            'name' => 'Common shift (office hours)',
+            'timezone' => $officeHours['timezone'],
+            'status' => 'published',
+            'department_id' => null,
+            'team_id' => null,
+        ]);
+        $schedule->setRelation('days', $days);
+
+        return $schedule;
     }
 
     private function findWorkDate(string $from, string $to, Collection $days, bool $forward): ?string
@@ -502,7 +602,8 @@ class EmployeeWfhRequestService
 
     private function recordAudit(int $actorId, EmployeeWfhRequest $request, string $action, ?array $before, array $after): void
     {
-        DB::table('audit_logs')->insert([
+        // M7: chained insert (tamper-evident audit trail).
+        AuditHashChain::insertChained([
             'actor_user_id' => $actorId,
             'action' => $action,
             'entity_type' => 'employee_wfh_request',

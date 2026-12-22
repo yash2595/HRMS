@@ -2,18 +2,21 @@
 
 namespace App\Services\Employees;
 
+use App\Support\RequestMemo;
+
 use App\Models\Employee;
 use App\Models\User;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 class AuthenticationSecurityAudit
 {
     public function record(User $user, string $action, ?string $reason = null): void
     {
-        DB::table('audit_logs')->insert([
+        // M7: chained insert (tamper-evident); plain insert fallback on
+        // pre-migration databases without the hash columns.
+        AuditHashChain::insertChained([
             'actor_user_id' => $user->id,
             'action' => $action,
             'entity_type' => 'user',
@@ -33,6 +36,8 @@ class AuthenticationSecurityAudit
             'allowed' => (bool) ($decision['allowed'] ?? false),
             'location_required' => (bool) ($decision['location_required'] ?? false),
             'distance_meters' => isset($decision['distance_meters']) ? round((float) $decision['distance_meters'], 1) : null,
+            'boundary_distance_meters' => isset($decision['boundary_distance_meters']) ? round((float) $decision['boundary_distance_meters'], 1) : null,
+            'radius_meters' => isset($decision['radius_meters']) ? (int) $decision['radius_meters'] : null,
             'accuracy_meters' => isset($decision['accuracy_meters']) ? round((float) $decision['accuracy_meters'], 1) : null,
             'device' => mb_substr((string) $request->userAgent(), 0, 255),
         ];
@@ -48,13 +53,15 @@ class AuthenticationSecurityAudit
             'occurred_at_utc' => CarbonImmutable::parse($after['server_now_utc'])->utc(),
         ];
 
-        if (Schema::hasColumn('audit_logs', 'actor_role')) {
+        if (RequestMemo::hasColumn('audit_logs', 'actor_role')) {
             $row['actor_role'] = (string) ($user->getRoleNames()->first() ?? '');
         }
-        if (Schema::hasColumn('audit_logs', 'ip_address')) {
+        if (RequestMemo::hasColumn('audit_logs', 'ip_address')) {
             $row['ip_address'] = $request->ip();
         }
 
-        DB::table('audit_logs')->insert($row);
+        // M7: chained insert (tamper-evident); plain insert fallback on
+        // pre-migration databases without the hash columns.
+        AuditHashChain::insertChained($row);
     }
 }

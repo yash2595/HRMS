@@ -5,6 +5,7 @@ namespace App\Services\Employees;
 use App\Models\Employee;
 use App\Models\EmployeeInvitation;
 use App\Models\User;
+use App\Services\Employees\AuditHashChain;
 use Carbon\CarbonImmutable;
 use Carbon\CarbonInterface;
 use Illuminate\Auth\Access\AuthorizationException;
@@ -124,7 +125,7 @@ class EmployeeInvitationService
 
         $tokenHash = hash('sha256', $token);
 
-        return DB::transaction(function () use ($tokenHash, $password, $email): EmployeeInvitation {
+        $invitation = DB::transaction(function () use ($tokenHash, $password, $email): EmployeeInvitation {
             $identity = EmployeeInvitation::query()->where('token_hash', $tokenHash)->first();
             if ($identity === null) {
                 throw ValidationException::withMessages(['invitation' => 'Invalid or expired invitation.']);
@@ -169,6 +170,16 @@ class EmployeeInvitationService
 
             return $invitation->refresh();
         }, 3);
+
+        // Master Drive folder + snapshot on activation (Admin-only,
+        // append-only, queued, idempotent). No-op while disabled.
+        $activatedEmployee = Employee::query()->find($invitation->employee_id);
+        if ($activatedEmployee !== null) {
+            app(\App\Services\Drive\EmployeeDriveSyncService::class)
+                ->provisionEmployee($activatedEmployee, null);
+        }
+
+        return $invitation;
     }
 
     /** @return array{invitation: EmployeeInvitation, token: string} */
@@ -228,7 +239,8 @@ class EmployeeInvitationService
     /** @param array<string, mixed>|null $before @param array<string, mixed> $after */
     private function recordAudit(int $actorId, string $action, int $invitationId, ?array $before, array $after): void
     {
-        DB::table('audit_logs')->insert([
+        // M7: chained insert (tamper-evident audit trail).
+        AuditHashChain::insertChained([
             'actor_user_id' => $actorId,
             'action' => $action,
             'entity_type' => 'employee_invitation',

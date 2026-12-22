@@ -11,47 +11,9 @@ use Illuminate\Support\Facades\DB;
 /** Resolves dated office history; employees.office_id is only a legacy fallback. */
 class EmployeeOfficeAssignmentResolver
 {
-    /**
-     * Resolve an office at an exact instant. Callers processing a bounded batch may
-     * pass a local cache so dated assignments are read once per employee; callers
-     * outside a batch retain the original single-query behavior.
-     *
-     * @param  array<int, list<object>>|null  $assignmentCache
-     */
-    public function officeIdAt(Employee $employee, CarbonImmutable $at, ?array &$assignmentCache = null): ?int
+    public function officeIdAt(Employee $employee, CarbonImmutable $at): ?int
     {
         $instant = $at->utc()->format('Y-m-d H:i:s.u');
-
-        if ($assignmentCache !== null) {
-            $employeeId = (int) $employee->getKey();
-            if (! array_key_exists($employeeId, $assignmentCache)) {
-                $assignmentCache[$employeeId] = DB::table('employee_office_assignments')
-                    ->where('employee_id', $employeeId)
-                    ->whereIn('status', ['active', 'scheduled'])
-                    ->orderByDesc('effective_from_utc')
-                    ->get(['office_id', 'effective_from_utc', 'effective_to_utc'])
-                    ->all();
-            }
-
-            $hasHistory = false;
-            foreach ($assignmentCache[$employeeId] as $assignment) {
-                $effectiveFrom = (string) $assignment->effective_from_utc;
-                if ($effectiveFrom > $instant) {
-                    continue;
-                }
-
-                $hasHistory = true;
-                $effectiveTo = $assignment->effective_to_utc;
-                if ($effectiveTo === null || (string) $effectiveTo > $instant) {
-                    return $assignment->office_id === null ? null : (int) $assignment->office_id;
-                }
-            }
-
-            return $hasHistory || $employee->office_id === null
-                ? null
-                : (int) $employee->office_id;
-        }
-
         $resolved = $this->resolvedOfficeQuery($employee, $instant)->first();
 
         if ($resolved !== null && $resolved->active_office_id !== null) {

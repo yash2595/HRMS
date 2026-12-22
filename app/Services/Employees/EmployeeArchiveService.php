@@ -7,6 +7,7 @@ use App\Models\Employee;
 use App\Models\User;
 use App\Services\Attendance\WorkModeLifecycleService;
 use App\Services\Desktop\DesktopSessionHandoffService;
+use App\Services\Employees\AuditHashChain;
 use App\Services\Projects\EmployeeTaskTimeTrackingService;
 use Carbon\CarbonImmutable;
 use Carbon\CarbonInterface;
@@ -82,6 +83,7 @@ class EmployeeArchiveService
             $restoredStatus = $prior['status'] ?? null;
             abort_unless(in_array($restoredStatus, ['active', 'inactive', 'suspended'], true), 409,
                 'The prior employment status is unavailable for restoration.');
+            $this->assertDesignationRestorable($employee);
             $employee->status = $restoredStatus;
             $employee->archived_at = null;
             $employee->employment_ended_at = $prior['employment_ended_at'] ?? null;
@@ -95,9 +97,13 @@ class EmployeeArchiveService
 
     public function reactivateForAdmin(User $actor, int $employeeId, array $proof): Employee
     {
-        app(EmployeeInvitationDelivery::class)->assertAvailable();
-
-        return $this->structureLock->run(function () use ($actor, $employeeId, $proof): Employee {
+        // Mail unconfigured/failed must not block or roll back
+        // reactivation (same rule as provisioning): the account goes
+        // pending, the invitation is issued, the delivery outcome is
+        // persisted on the invitation row for Admin visibility, and
+        // the authorized Admin gets the manual activation code + OTP.
+        $issued = null;
+        $employee = $this->structureLock->run(function () use ($actor, $employeeId, $proof, &$issued): Employee {
             $actor = User::query()->whereKey($actor->getKey())->lockForUpdate()->firstOrFail();
             $reason = $this->authorizeAdmin($actor, $proof);
             $identity = Employee::query()->whereKey($employeeId)->firstOrFail();
@@ -110,6 +116,7 @@ class EmployeeArchiveService
                 && $employee->employment_ended_at === null && $user->account_status === 'disabled', 409);
             abort_if($employee->employment_started_at->isFuture() || ! $user->roles()->exists(), 409,
                 'Joining eligibility and an explicitly assigned role are required.');
+            $this->assertDesignationRestorable($employee);
             $onboarding = DB::table('employee_onboarding_records')->where('employee_id', $employeeId)
                 ->orderByDesc('submission_version')->first();
             abort_if($onboarding !== null && ! in_array($onboarding->status, ['approved', 'completed'], true), 409,
@@ -131,13 +138,58 @@ class EmployeeArchiveService
             $user->save();
             $issued = app(EmployeeInvitationService::class)->issue($actor, $employeeId,
                 $now->addMinutes((int) config('auth.employee_invitation_expire_minutes', 1440)));
-            event(new EmployeeInvitationIssued($issued['invitation'], $issued['token']));
             $this->recordLifecycle($actor, 'employee.reactivation_invited', $employeeId, $reason,
                 ['status' => $employee->status, 'account_status' => 'disabled'],
                 ['status' => 'active', 'account_status' => 'pending', 'invitation_id' => $issued['invitation']->id]);
 
             return $employee->refresh();
         });
+
+        // Delivery attempt AFTER the business transaction committed:
+        // a transport failure can neither roll it back nor turn a
+        // committed reactivation into a misleading 503 (retrying that
+        // 503 used to 409 because the account was already pending).
+        $delivery = app(EmployeeInvitationDelivery::class);
+        $deliveryStatus = 'not_configured';
+        if ($delivery->isConfigured()) {
+            try {
+                event(new EmployeeInvitationIssued($issued['invitation'], $issued['token']));
+                $deliveryStatus = 'sent';
+            } catch (\Throwable $exception) {
+                \Illuminate\Support\Facades\Log::warning('employee_reactivation.invitation_delivery_failed', [
+                    'invitation_id' => (int) $issued['invitation']->getKey(),
+                    'exception_class' => $exception::class,
+                ]);
+                $deliveryStatus = 'failed';
+            }
+        } else {
+            $delivery->recordOutcome($issued['invitation'], 'not_configured', 'mail_not_configured');
+        }
+        $otp = app(\App\Services\Auth\FirstLoginOtpService::class)
+            ->issueForManualSharing($issued['invitation'], (int) $actor->getKey());
+        $employee->setAttribute('invitation_id', (int) $issued['invitation']->getKey());
+        $employee->setAttribute('invitation_delivery_status', $deliveryStatus);
+        $employee->setAttribute('activation_code', $issued['token']);
+        $employee->setAttribute('otp_code', $otp['code'] ?? null);
+        $employee->setAttribute('otp_expires_at_utc', $otp['expires_at_utc'] ?? null);
+
+        return $employee;
+    }
+
+    /**
+     * C4 (2026-12-16 hardening): a designation archived while the
+     * employee was archived must block restore/reactivate with a clear
+     * 409 instead of resurrecting an employee whose designation
+     * relation is null (500s in biometric/schedule department scope).
+     * Admin must restore/reassign the designation first.
+     */
+    private function assertDesignationRestorable(Employee $employee): void
+    {
+        $designation = DB::table('designations')->where('id', $employee->designation_id)
+            ->first(['status', 'deleted_at']);
+        abort_if($designation === null || $designation->deleted_at !== null
+            || $designation->status !== 'active', 409,
+            'The employee designation is archived or inactive. Restore the designation or assign an active designation before restoring this employee.');
     }
 
     public function archive(
@@ -418,7 +470,8 @@ class EmployeeArchiveService
 
     private function recordLifecycle(User $actor, string $action, int $employeeId, string $reason, array $before, array $after): void
     {
-        DB::table('audit_logs')->insert([
+        // M7: chained insert (tamper-evident audit trail).
+        AuditHashChain::insertChained([
             'actor_user_id' => $actor->getKey(), 'action' => $action,
             'entity_type' => 'employee', 'entity_id' => $employeeId, 'reason' => $reason,
             'before_state' => json_encode($before, JSON_THROW_ON_ERROR),

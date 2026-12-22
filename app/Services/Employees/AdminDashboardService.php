@@ -2,12 +2,17 @@
 
 namespace App\Services\Employees;
 
+use App\Models\Department;
+use App\Models\Designation;
+use App\Models\Employee;
 use App\Models\Project;
 use App\Models\User;
+use App\Services\Attendance\ProductivityAggregator;
 use App\Services\Projects\ProjectAccess;
 use App\Services\Projects\ProjectFinanceService;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Query\Builder;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Throwable;
@@ -19,12 +24,26 @@ class AdminDashboardService
         private readonly ProjectAccess $projectAccess,
         private readonly ProjectFinanceService $finance,
         private readonly CentralApprovalService $approvals,
+        private readonly ProductivityAggregator $productivity,
     ) {}
 
     /** @param array<string, mixed> $filters @return array<string, mixed> */
     public function dashboard(User $actor, array $filters, bool $includeAllFinanceRows = false): array
     {
         abort_unless($this->scope->hasPermission($actor, 'organization.dashboard.view'), 403);
+
+        // 60s cache (2026-12-21 all-portal audit): ye endpoint har poll par
+        // 56 query-calls fresh compute karta tha. Permission check cache se
+        // pehle hai, key actor+filters par hai — scope leak nahi hoga.
+        ksort($filters);
+        $cacheKey = 'admin-dash:'.$actor->getKey().':'.md5(json_encode($filters).':'.($includeAllFinanceRows ? '1' : '0'));
+
+        return Cache::remember($cacheKey, 60, fn (): array => $this->computeDashboard($actor, $filters, $includeAllFinanceRows));
+    }
+
+    /** @param array<string, mixed> $filters @return array<string, mixed> */
+    private function computeDashboard(User $actor, array $filters, bool $includeAllFinanceRows = false): array
+    {
 
         $from = (string) $filters['from'];
         $to = (string) $filters['to'];
@@ -87,6 +106,7 @@ class AdminDashboardService
             'tcr' => $this->widget('tcr', fn (): array => $this->tcrSummary($employeeQuery, $filters, $from, $to)),
             'leave' => $this->widget('leave', fn (): array => $this->leaveSummary($employeeQuery, $from, $to, $asOfDate)),
             'performance' => $this->widget('performance', fn (): array => $this->performanceSummary($employeeQuery, $from, $to, $asOfDate, (int) ($filters['appraisal_per_page'] ?? config('admin_dashboard.default_per_page')))),
+            'department_productivity' => $this->widget('department_productivity', fn (): array => $this->departmentProductivitySummary($actor, $employeeQuery, $from, $to)),
             'approvals' => $this->widget('approvals', fn (): array => $this->approvalSummary($actor, $filters)),
         ];
 
@@ -122,6 +142,7 @@ class AdminDashboardService
                 'probation_employees' => ['employees'],
                 'notice_period' => ['employee_exit_records', 'employees'],
                 'department_headcount' => ['employees', 'designations', 'departments'],
+                'department_productivity' => ['employees', 'designations', 'departments', 'attendance_days', 'attendance_sessions', 'desktop_activity_intervals'],
                 'attendance' => ['attendance_days', 'attendance_reconciliations'],
                 'tcr' => ['daily_tcr_reports', 'tcr_entries'],
                 'leave' => ['leave_applications', 'leave_types'],
@@ -178,11 +199,18 @@ class AdminDashboardService
     /** @return array<string, int> */
     private function officeSummary(): array
     {
-        $query = DB::table('offices')->whereNull('deleted_at');
-        $total = (int) (clone $query)->count('id');
-        $active = (int) (clone $query)->whereIn('status', config('admin_dashboard.office_active_statuses', ['active']))->count('id');
+        $activeStatuses = array_values((array) config('admin_dashboard.office_active_statuses', ['active']));
+        $row = DB::table('offices')->whereNull('deleted_at')
+            ->selectRaw('COUNT(id) AS total')
+            ->when($activeStatuses !== [],
+                fn ($query) => $query->selectRaw(
+                    'COUNT(CASE WHEN status IN ('.implode(',', array_fill(0, count($activeStatuses), '?')).') THEN id END) AS active',
+                    $activeStatuses,
+                ),
+                fn ($query) => $query->selectRaw('0 AS active'))
+            ->first();
 
-        return ['total_offices' => $total, 'active_offices' => $active];
+        return ['total_offices' => (int) ($row->total ?? 0), 'active_offices' => (int) ($row->active ?? 0)];
     }
 
     /** @param callable(): Builder $employeeQuery @param array<string, mixed> $filters @return array<string, mixed> */
@@ -244,6 +272,94 @@ class AdminDashboardService
     }
 
     /** @param callable(): Builder $employeeQuery @return array<string, mixed> */
+    /**
+     * Department analytics beyond the headcount donut (spec-gaps G1, PDF §9):
+     * per-department performance scores (the same productivity % formula —
+     * active / (active+idle), NOT a KPI), worked vs idle hours, and
+     * productive seconds, over the dashboard's selected date range. Same
+     * ProductivityAggregator as monthly analytics, so the numbers reconcile
+     * with the daily work-mode summaries. Bounded at 50 employees: past
+     * that, departments are listed with headcount only and a skipped note.
+     *
+     * @param  callable(): Builder  $employeeQuery
+     * @return array<string, mixed>
+     */
+    private function departmentProductivitySummary(User $actor, callable $employeeQuery, string $from, string $to): array
+    {
+        $timezone = (string) config('app.business_timezone', 'Asia/Kolkata');
+        $first = CarbonImmutable::parse($from, $timezone)->startOfDay();
+        $last = CarbonImmutable::parse($to, $timezone)->endOfDay();
+        $ids = $employeeQuery()->pluck('employees.id')->unique()->values()->all();
+        $employees = $ids === [] ? collect() : Employee::query()->whereIn('id', $ids)->get();
+        $designationIds = $employees->pluck('designation_id')->filter()->unique()->values()->all();
+        $departmentByDesignation = $designationIds === [] ? collect()
+            : Designation::query()->whereIn('id', $designationIds)->pluck('department_id', 'id');
+        $departmentIds = $departmentByDesignation->filter()->unique()->values()->all();
+        $departmentNames = $departmentIds === [] ? collect()
+            : Department::query()->whereIn('id', $departmentIds)->pluck('name', 'id');
+
+        $grouped = [];
+        foreach ($employees as $employee) {
+            $departmentId = $employee->designation_id === null ? null : $departmentByDesignation->get($employee->designation_id);
+            $key = $departmentId === null ? 'unassigned' : 'dept-'.$departmentId;
+            $grouped[$key] ??= ['department_id' => $departmentId, 'members' => collect()];
+            $grouped[$key]['members']->push($employee);
+        }
+
+        $overBudget = $employees->count() > 50;
+        if (! $overBudget) {
+            // One batch for the whole set; per-department group totals
+            // below then cost zero queries.
+            $this->productivity->prime($actor, $employees, $first, $last);
+        }
+        $rows = [];
+        $orgActive = 0;
+        $orgIdle = 0;
+        foreach ($grouped as $group) {
+            $members = $group['members'];
+            $totals = null;
+            $skipped = null;
+            if ($overBudget) {
+                $skipped = 'Department productivity is skipped when more than 50 employees match the filters ('.$employees->count().' matched). Narrow the filters to see scores.';
+            } else {
+                $totals = $this->productivity->dayTotalsForEmployees($members, $first, $last, $timezone, $actor)['totals'];
+                $orgActive += $totals['active_seconds'];
+                $orgIdle += $totals['idle_seconds'];
+            }
+            $rows[] = [
+                'department_id' => $group['department_id'],
+                'department_name' => $group['department_id'] === null ? 'Unassigned' : (string) ($departmentNames->get($group['department_id']) ?? 'Department #'.$group['department_id']),
+                'employee_count' => $members->count(),
+                'active_seconds' => $totals['active_seconds'] ?? null,
+                'idle_seconds' => $totals['idle_seconds'] ?? null,
+                'productive_seconds' => $totals['productive_seconds'] ?? null,
+                'verified_productive_seconds' => $totals['verified_productive_seconds'] ?? null,
+                'break_seconds' => $totals['break_seconds'] ?? null,
+                'worked_hours' => $totals === null ? null : round($totals['active_seconds'] / 3600, 2),
+                'idle_hours' => $totals === null ? null : round($totals['idle_seconds'] / 3600, 2),
+                'worked_days' => $totals['worked_days'] ?? null,
+                'productivity_percent' => $totals['productivity_percent'] ?? null,
+                'skipped' => $skipped,
+            ];
+        }
+        usort($rows, static fn (array $a, array $b): int => ($b['productivity_percent'] ?? -1) <=> ($a['productivity_percent'] ?? -1));
+        foreach ($rows as $index => &$row) {
+            $row['rank'] = $row['productivity_percent'] === null ? null : $index + 1;
+        }
+        unset($row);
+
+        return [
+            'from' => $from,
+            'to' => $to,
+            'departments' => $rows,
+            'organization_productivity_percent' => ProductivityAggregator::productivityPercent($orgActive, $orgIdle),
+            'organization_active_seconds' => $orgActive,
+            'organization_idle_seconds' => $orgIdle,
+            'basis' => 'completed_sessions',
+            'note' => $overBudget ? 'Scores skipped: more than 50 employees match the filters.' : null,
+        ];
+    }
+
     private function performanceSummary(callable $employeeQuery, string $from, string $to, string $asOfDate, int $perPage): array
     {
         $timezone = (string) config('app.business_timezone', 'Asia/Kolkata');

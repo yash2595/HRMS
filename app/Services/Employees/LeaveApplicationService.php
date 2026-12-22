@@ -3,10 +3,10 @@
 namespace App\Services\Employees;
 
 use App\Models\Employee;
+use App\Support\HolidayCalendar;
 use App\Models\User;
 use App\Services\Shifts\WorkScheduleResolver;
 use Carbon\CarbonImmutable;
-use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\ValidationException;
@@ -177,9 +177,12 @@ class LeaveApplicationService
                 ->where('decision', 'pending')->exists()) {
                 throw new ConflictHttpException('A cancellation request is already awaiting review.');
             }
+            // $context was undefined here: cancelling APPROVED leave always
+            // errored before the cancellation approval could be created.
+            $context = $this->contextFromApplication($employee, $application);
             $reviewerId = $this->reviewer($employeeId, $context['starts_on'], $context['ends_on']);
             $approvalId = $this->createApproval($actor, $applicationId, 'leave_cancellation', $reviewerId,
-                (string) $application->requested_days, [], trim($reason), $this->contextFromApplication($employee, $application));
+                (string) $application->requested_days, [], trim($reason), $context);
             $this->audit->record($actor, 'leave.cancellation.requested', 'leave_application', $applicationId, null, [
                 'approval_record_id' => $approvalId, 'reason' => $reason,
             ]);
@@ -468,9 +471,12 @@ class LeaveApplicationService
             && $rangeStart < CarbonImmutable::parse($today, $timezone)->addDays($noticeDays)->toDateString()) {
             throw ValidationException::withMessages(['starts_on' => 'This leave type must be requested with the configured advance notice.']);
         }
+        // C7: calendar-month tenure (Jan 31 + 1 month = Feb 28 eligible),
+        // not float diffInMonths which deferred month-end joiners.
         if ($employee->employment_started_at === null || $rangeStart < $employee->employment_started_at->toDateString()
             || CarbonImmutable::parse($employee->employment_started_at->toDateString(), $timezone)
-                ->diffInMonths(CarbonImmutable::parse($rangeStart, $timezone), true) < (int) $rule->minimum_service_months) {
+                ->addMonthsNoOverflow((int) $rule->minimum_service_months)
+                ->greaterThan(CarbonImmutable::parse($rangeStart, $timezone))) {
             throw ValidationException::withMessages(['starts_on' => 'The employee does not meet the approved service-tenure rule.']);
         }
 
@@ -728,9 +734,34 @@ class LeaveApplicationService
         }
         $shiftStart = $schedule['start_at_utc'] ?? null;
         if ($firstWorkDate === $today && is_string($shiftStart)
-            && CarbonImmutable::now('UTC')->greaterThanOrEqualTo(CarbonImmutable::parse($shiftStart)->utc())) {
+            && CarbonImmutable::now('UTC')->greaterThanOrEqualTo(CarbonImmutable::parse($shiftStart)->utc())
+            && ! $this->isSickOrEmergencyLeave($context)) {
             throw new ConflictHttpException('Leave cannot be approved after its first working shift has started.');
         }
+    }
+
+    /**
+     * Sick/emergency leave is exactly the leave that starts before
+     * anyone can approve it, so it may still be approved after today's
+     * shift has started (a past first working day stays blocked for
+     * every type). Emergency types are the policy's advance-notice
+     * exempt codes (seeded SL/BL); sick/emergency code or name also
+     * counts when a policy renamed its exempt list.
+     *
+     * @param  array<string, mixed>  $context
+     */
+    private function isSickOrEmergencyLeave(array $context): bool
+    {
+        $typeCode = strtoupper((string) ($context['type_code'] ?? ''));
+        $exempt = array_map('strtoupper',
+            (array) ($context['application_rules']['advance_exempt_type_codes'] ?? []));
+        if (in_array($typeCode, $exempt, true)
+            || in_array($typeCode, ['SL', 'SICK', 'EM', 'EMERGENCY'], true)) {
+            return true;
+        }
+        $typeName = strtolower((string) ($context['type_name'] ?? ''));
+
+        return str_contains($typeName, 'sick') || str_contains($typeName, 'emergency');
     }
 
     private function isHoliday(Employee $employee, string $date, string $timezone): bool
@@ -738,9 +769,8 @@ class LeaveApplicationService
         $instant = CarbonImmutable::parse($date.' 12:00:00', $timezone)->utc();
         $officeId = $this->offices->officeIdAt($employee, $instant);
 
-        return DB::table('holidays')->where('holiday_date', $date)->where('status', 'active')
-            ->where(fn (Builder $query) => $query->whereNull('office_id')->when($officeId !== null,
-                fn (Builder $scoped) => $scoped->orWhere('office_id', $officeId)))->exists();
+        // C3: optional holidays are working days for leave counting too.
+        return HolidayCalendar::isHolidayForOffice($date, $officeId);
     }
 
     private function reserve(int $employeeId, array $context): void

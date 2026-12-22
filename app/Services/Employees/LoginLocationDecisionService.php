@@ -2,16 +2,16 @@
 
 namespace App\Services\Employees;
 
+use App\Support\RequestMemo;
+use App\Support\HolidayCalendar;
+
 use App\Models\Employee;
-use App\Models\EmployeeShiftAssignment;
 use App\Models\Office;
 use App\Models\User;
 use App\Services\Shifts\WorkScheduleResolver;
 use Carbon\CarbonImmutable;
-use DateTimeZone;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
 
 /** Applies the server-time login location rule using the employee's effective work schedule. */
@@ -20,7 +20,7 @@ class LoginLocationDecisionService
     /**
      * @return array{allowed: bool, location_required: bool, reason_code: string, window_state: string,
      *     mode: string, message: string, server_now_utc: string, distance_meters: ?float,
-     *     accuracy_meters: ?float, office_id: ?int}
+     *     accuracy_meters: ?float, office_id: ?int, is_overtime: bool}
      */
     public function decide(User $user, Request $request, CarbonImmutable $serverNow, mixed $location = null, bool $initialSetup = false): array
     {
@@ -30,7 +30,7 @@ class LoginLocationDecisionService
 
         if ($initialSetup) {
             $result = $this->exempt($result, 'LOCATION_NOT_REQUIRED_EXEMPT', 'role_exempt', 'initial_setup',
-                'Initial organization setup does not have an assigned office boundary yet.');
+                'Initial organization setup does not have an office boundary yet.');
             return $this->audit($user, $employee, $request, $result);
         }
 
@@ -40,7 +40,7 @@ class LoginLocationDecisionService
         }
 
         if (! $employee instanceof Employee) {
-            $result = $this->exempt($result, 'SHIFT_NOT_CONFIGURED', 'shift_not_configured', 'not_configured', 'No employee shift is configured for this account.');
+            $result = $this->exempt($result, 'SHIFT_NOT_CONFIGURED', 'shift_not_configured', 'not_configured', 'No employee record is configured for this account.');
             return $this->audit($user, null, $request, $result);
         }
 
@@ -51,7 +51,7 @@ class LoginLocationDecisionService
                 return $this->audit($user, $employee, $request, $result);
             }
             if (in_array('official_duty', $exemptionSources, true)
-                && Schema::hasTable('official_duty_requests') && Schema::hasTable('official_duty_intervals')
+                && RequestMemo::hasTable('official_duty_requests') && RequestMemo::hasTable('official_duty_intervals')
                 && app(OfficialDutyEligibilityResolver::class)->approvedFieldAccessId($employee, $serverNow) !== null) {
                 $result = $this->exempt($result, 'LOCATION_NOT_REQUIRED_EXEMPT', 'on_duty_exempt', 'exempt', 'Approved official duty applies now.');
                 return $this->audit($user, $employee, $request, $result);
@@ -63,161 +63,72 @@ class LoginLocationDecisionService
                 return $this->audit($user, $employee, $request, $result);
             }
 
-            $window = $this->currentShiftWindow($employee, $serverNow);
+            // Common-shift rule (2026-12-14): every employee's one common
+            // shift equals the Admin office hours (default 09:00-18:00
+            // Asia/Kolkata when unset) and nobody assigns shifts, so the
+            // login gate always evaluates the effective office-hours
+            // window: inside it the geofence applies (unless approved
+            // WFH/official duty/exemption above), outside it login is
+            // allowed from anywhere and the work counts as overtime.
+            // There is no NO_SHIFT_ASSIGNED state in this path.
+            $officeHours = app(OfficeHoursSetting::class)->effective();
+            $insideOfficeHours = app(OfficeHoursSetting::class)->isInsideOfficeHours($serverNow, $officeHours);
+            $result['is_overtime'] = ! $insideOfficeHours;
+            if (! $insideOfficeHours) {
+                $result = $this->exempt($result, 'LOCATION_NOT_REQUIRED_OFF_HOURS', 'off_hours', 'off_hours',
+                    'Location is not required outside office hours.');
+                return $this->audit($user, $employee, $request, $result);
+            }
+            $officeId = app(EmployeeOfficeAssignmentResolver::class)->officeIdAt($employee, $serverNow->utc());
+            $localNow = $serverNow->setTimezone($officeHours['timezone']);
+            if ($this->isHoliday($localNow->toDateString(), $officeId)
+                || $this->hasApprovedLeave((int) $employee->getKey(), $localNow->toDateString())
+                || $this->isWeeklyOff($employee, $localNow->toDateString())) {
+                $result = $this->exempt($result, 'LOCATION_NOT_REQUIRED_OFF_HOURS', 'off_hours', 'off_hours',
+                    'Location is not required on a holiday, weekly-off or approved leave day.');
+                return $this->audit($user, $employee, $request, $result);
+            }
+            $office = app(EmployeeOfficeAssignmentResolver::class)->officeAt($employee, $serverNow->utc());
+            if (! $office instanceof Office) {
+                $result['allowed'] = false;
+                $result['reason_code'] = 'SHIFT_NOT_CONFIGURED';
+                $result['mode'] = 'shift_not_configured';
+                $result['window_state'] = 'inside_office_hours';
+                $result['message'] = 'Your office is not configured. Contact HR before signing in.';
+                return $this->audit($user, $employee, $request, $result);
+            }
+            $result['window_state'] = 'inside_office_hours';
+            $result['office_id'] = (int) $office->getKey();
+            $result = $this->requireLocation($result, $location, 'inside_office_hours');
+            return $this->audit($user, $employee, $request, $result);
         } catch (\Throwable $exception) {
             report($exception);
             abort(503, 'Sign-in location requirements are temporarily unavailable. Try again shortly.');
         }
-
-        if ($window === null || $window['inside'] === false) {
-            $reason = $window === null ? 'SHIFT_NOT_CONFIGURED' : 'LOCATION_NOT_REQUIRED_OFF_HOURS';
-            $result = $this->exempt($result, $reason, $window === null ? 'shift_not_configured' : 'off_hours',
-                $window === null ? 'not_configured' : 'off_hours',
-                $window === null ? 'No active office shift is configured; location is not required.' : 'Location is not required outside the assigned office shift.');
-            return $this->audit($user, $employee, $request, $result);
-        }
-
-        $result['window_state'] = 'inside_shift';
-        $result['office_id'] = $window['office_id'];
-        if ($window['office_id'] === null) {
-            $result['reason_code'] = 'SHIFT_NOT_CONFIGURED';
-            $result['mode'] = 'shift_not_configured';
-            $result['message'] = 'Your assigned office is not configured. Contact HR before signing in.';
-            return $this->audit($user, $employee, $request, $result);
-        }
-        $result = $this->requireLocation($result, $location, 'inside_shift');
-        if ($result['reason_code'] !== 'LOCATION_OK') {
-            return $this->audit($user, $employee, $request, $result);
-        }
-
-        return $this->audit($user, $employee, $request, $result);
     }
 
-    /** @return array{timezone: string, inside: bool, office_id: ?int}|null */
-    private function currentShiftWindow(Employee $employee, CarbonImmutable $serverNow): ?array
+    private function isWeeklyOff(Employee $employee, string $workDate): bool
     {
-        if (! Schema::hasTable('employee_shift_assignments')) {
-            $timezone = (string) config('auth.location.timezone', 'Asia/Kolkata');
-            $localNow = $serverNow->setTimezone($timezone);
-            if ($localNow->isWeekend() || $this->hasApprovedLeave((int) $employee->getKey(), $localNow->toDateString())) {
-                return ['timezone' => $timezone, 'inside' => false, 'office_id' => $employee->office_id === null ? null : (int) $employee->office_id];
-            }
+        try {
+            $resolved = app(WorkScheduleResolver::class)->resolve($employee, $workDate);
 
-            return null;
+            return ($resolved['is_weekly_off'] ?? false) === true;
+        } catch (\Throwable) {
+            // A schedule lookup failure must not block sign-in with a
+            // shift-assignment prompt; the geofence check still applies.
+            return false;
         }
-
-        $assignments = EmployeeShiftAssignment::query()->with('schedule')
-            ->where('employee_id', $employee->getKey())
-            ->whereIn('status', ['active', 'scheduled'])
-            ->get();
-
-        if ($assignments->isEmpty()) {
-            $timezone = (string) config('auth.location.timezone', 'Asia/Kolkata');
-            if (! in_array($timezone, DateTimeZone::listIdentifiers(DateTimeZone::ALL_WITH_BC), true)) {
-                throw new \RuntimeException('The configured login location timezone is invalid.');
-            }
-            $localNow = $serverNow->setTimezone($timezone);
-            $officeId = app(EmployeeOfficeAssignmentResolver::class)->officeIdAt($employee, $serverNow->utc());
-            if ($localNow->isWeekend() || $this->isHoliday($localNow->toDateString(), $officeId)
-                || $this->hasApprovedLeave((int) $employee->getKey(), $localNow->toDateString())) {
-                return ['timezone' => $timezone, 'inside' => false, 'office_id' => $officeId];
-            }
-
-            return null;
-        }
-
-        $foundApplicableAssignment = false;
-        $fallback = null;
-        foreach ($assignments as $assignment) {
-            $schedule = $assignment->schedule;
-            if ($schedule === null || $schedule->status !== 'published'
-                || ! in_array($schedule->timezone, DateTimeZone::listIdentifiers(DateTimeZone::ALL_WITH_BC), true)) {
-                continue;
-            }
-
-            $timezone = $schedule->timezone;
-            $localNow = $serverNow->setTimezone($timezone);
-            $today = $localNow->toDateString();
-            $candidateDates = [$today, $localNow->subDay()->toDateString()];
-            $effectiveDates = array_filter($candidateDates, static fn (string $date): bool =>
-                $assignment->effective_from->toDateString() <= $date
-                && ($assignment->effective_to === null || $assignment->effective_to->toDateString() >= $date)
-            );
-            if ($effectiveDates === []) {
-                continue;
-            }
-            $foundApplicableAssignment = true;
-            $fallback ??= ['timezone' => $timezone, 'inside' => false, 'office_id' => null];
-            $officeResolver = app(EmployeeOfficeAssignmentResolver::class);
-            $officeId = $officeResolver->officeIdAt(
-                $employee,
-                CarbonImmutable::parse($today.' 12:00:00', $timezone)->utc(),
-            );
-
-            // Weekends, holidays and approved leave are full-day off-hours.
-            if ($localNow->isWeekend() || $this->isHoliday($today, $officeId)
-                || $this->hasApprovedLeave((int) $employee->getKey(), $today)) {
-                return ['timezone' => $timezone, 'inside' => false, 'office_id' => $officeId];
-            }
-
-            $resolvedSchedule = app(WorkScheduleResolver::class);
-            foreach ($candidateDates as $workDate) {
-                $day = $resolvedSchedule->resolve($employee, $workDate, (int) $assignment->getKey());
-                if ($day === null || $day['is_weekly_off']) {
-                    continue;
-                }
-
-                if ($this->isHoliday($workDate, $officeId) || $this->hasApprovedLeave((int) $employee->getKey(), $workDate)) {
-                    continue;
-                }
-
-                $intervals = $day['shift_intervals'] ?? [[
-                    'shift' => $day['shift'],
-                    'start_at_utc' => $day['start_at_utc'],
-                    'end_at_utc' => $day['end_at_utc'],
-                ]];
-                foreach ($intervals as $interval) {
-                    if (! is_array($interval) || ! is_array($interval['shift'] ?? null)
-                        || ! is_string($interval['start_at_utc'] ?? null) || ! is_string($interval['end_at_utc'] ?? null)) {
-                        continue;
-                    }
-
-                    $start = CarbonImmutable::parse($interval['start_at_utc'])->utc()
-                        ->subMinutes((int) ($interval['shift']['arrival_grace_minutes'] ?? 0));
-                    $end = CarbonImmutable::parse($interval['end_at_utc'])->utc()
-                        ->addMinutes((int) ($interval['shift']['departure_grace_minutes'] ?? 0));
-                    if ($serverNow->utc()->greaterThanOrEqualTo($start) && $serverNow->utc()->lessThanOrEqualTo($end)) {
-                        $office = app(EmployeeOfficeAssignmentResolver::class)->officeAt($employee, $serverNow->utc());
-                        if (! $office instanceof Office) {
-                            return ['timezone' => $timezone, 'inside' => true, 'office_id' => null];
-                        }
-
-                        return ['timezone' => $timezone, 'inside' => true, 'office_id' => (int) $office->getKey()];
-                    }
-                }
-            }
-
-            $fallback = ['timezone' => $timezone, 'inside' => false, 'office_id' => $officeId];
-        }
-
-        return $foundApplicableAssignment ? $fallback : null;
     }
 
     private function isHoliday(string $date, ?int $officeId): bool
     {
-        if (! Schema::hasTable('holidays')) {
-            return false;
-        }
-
-        return DB::table('holidays')->where('holiday_date', $date)->where('status', 'active')
-            ->whereIn('holiday_type', ['public', 'company'])
-            ->where(fn ($query) => $query->whereNull('office_id')->when($officeId !== null,
-                fn ($scoped) => $scoped->orWhere('office_id', $officeId)))->exists();
+        // C3: public/company only, everywhere (HolidayCalendar).
+        return HolidayCalendar::isHolidayForOffice($date, $officeId);
     }
 
     private function hasApprovedLeave(int $employeeId, string $date): bool
     {
-        if (! Schema::hasTable('leave_applications')) {
+        if (! RequestMemo::hasTable('leave_applications')) {
             return false;
         }
 
@@ -227,7 +138,7 @@ class LoginLocationDecisionService
 
     private function hasActiveHrExemption(int $employeeId, CarbonImmutable $at): bool
     {
-        if (! Schema::hasTable('login_geofence_exemptions')) {
+        if (! RequestMemo::hasTable('login_geofence_exemptions')) {
             return false;
         }
 
@@ -257,9 +168,13 @@ class LoginLocationDecisionService
         $error = app(LoginLocationPolicy::class)->error($location, $now);
         if ($error === 'inaccurate') {
             $result['reason_code'] = 'LOCATION_LOW_ACCURACY';
-            $result['message'] = 'Location accuracy is too low. Retry location and try again.';
             $result['accuracy_meters'] = is_array($location) && is_numeric($location['accuracy_meters'] ?? null)
                 ? (float) $location['accuracy_meters'] : null;
+            $result['message'] = sprintf(
+                'Location accuracy is too low: your browser reported ±%d m and the maximum accepted is %d m. Turn on Windows Location services, allow location for this site, keep Wi-Fi on, and retry.',
+                (int) round($result['accuracy_meters'] ?? 0),
+                (int) round(app(PolicySettings::class)->loginLocationMaxAccuracyMeters()),
+            );
             return $result;
         }
         if ($error !== null || ! is_array($location)) {
@@ -288,22 +203,33 @@ class LoginLocationDecisionService
                 (float) $location['latitude'], (float) $location['longitude'],
                 (float) $office->latitude, (float) $office->longitude,
             );
-            $distanceForBoundary = (bool) config('auth.location.allow_accuracy_overlap', false)
-                ? max(0, $result['distance_meters'] - (float) $location['accuracy_meters'])
+            $result['radius_meters'] = (int) $office->geofence_radius_meters;
+            // Uncertainty-aware boundary (default ON): inside when
+            // distance - accuracy <= radius; definitely outside only when
+            // distance - accuracy > radius. Desktop Wi-Fi/IP fixes are
+            // estimates, not GPS points (2026-12-15 in-office lockout).
+            $overlap = (bool) config('auth.location.allow_accuracy_overlap', true);
+            $distanceForBoundary = $overlap
+                ? max(0.0, $result['distance_meters'] - (float) $location['accuracy_meters'])
                 : $result['distance_meters'];
+            $result['boundary_distance_meters'] = $distanceForBoundary;
             if ($distanceForBoundary > (int) $office->geofence_radius_meters) {
                 $result['reason_code'] = 'LOCATION_OUTSIDE_BOUNDARY';
-                $result['message'] = 'You are outside the assigned office area. Move inside the office area and retry.';
+                $result['message'] = sprintf(
+                    'You appear to be outside the office area: measured %d m from %s (browser accuracy ±%d m), allowed radius %d m. If you are inside the office, allow precise location for this site, keep Wi-Fi on, and retry; otherwise move inside the office area or use approved WFH.',
+                    (int) round($result['distance_meters']), $office->name ?: 'office',
+                    (int) round((float) $location['accuracy_meters']), (int) $office->geofence_radius_meters,
+                );
                 return $result;
             }
 
             app(OfficeGeofenceService::class)->verify(
-                $employee, $location, $now, $officeId,
-                (bool) config('auth.location.allow_accuracy_overlap', false),
+                $employee, $location, $now, $officeId, $overlap,
             );
-        } catch (ValidationException) {
+        } catch (ValidationException $exception) {
             $result['reason_code'] = 'LOCATION_DENIED_OR_MISSING';
-            $result['message'] = 'This office location could not be verified. Contact HR if the problem continues.';
+            $result['message'] = $exception->validator->errors()->first('location')
+                ?: 'This office location could not be verified. Contact HR if the problem continues.';
             return $result;
         }
 
@@ -326,6 +252,8 @@ class LoginLocationDecisionService
         $result['window_state'] = $state;
         $result['message'] = $message;
         $result['distance_meters'] = null;
+        $result['boundary_distance_meters'] = null;
+        $result['radius_meters'] = null;
         $result['accuracy_meters'] = null;
         $result['office_id'] = null;
 
@@ -334,6 +262,20 @@ class LoginLocationDecisionService
 
     private function hasConfiguredNonOfficeRole(User $user): bool
     {
+        // Partial/fresh schema (permission tables not migrated yet) must
+        // degrade gracefully, never throw during login (2026-12-19).
+        if (! RequestMemo::hasTable('roles') || ! RequestMemo::hasTable('model_has_roles')) {
+            return false;
+        }
+        // Admin is always location-exempt in code (2026-12-19): relying on
+        // the LOGIN_GEOFENCE_NON_OFFICE_ROLES env alone locked the live
+        // Admin out during office hours when the setting was empty.
+        // Employee geofence rules are unchanged.
+        foreach ($user->getRoleNames() as $role) {
+            if (mb_strtolower(trim((string) $role)) === 'admin') {
+                return true;
+            }
+        }
         $roles = config('auth.location.non_office_bound_roles', []);
         if (! is_array($roles) || $roles === []) {
             return false;
@@ -361,9 +303,12 @@ class LoginLocationDecisionService
             'message' => '',
             'server_now_utc' => $serverNow->utc()->toIso8601String(),
             'distance_meters' => null,
+            'boundary_distance_meters' => null,
+            'radius_meters' => null,
             'accuracy_meters' => null,
             'office_id' => null,
             'employee_id' => null,
+            'is_overtime' => false,
         ];
     }
 
