@@ -242,7 +242,6 @@ class ProjectManagementTest extends TestCase
         ])->assertCreated()->json('data');
         $url = '/api/v1/projects/'.$project['id'].'/tasks/'.$task['id'];
         $this->patchJson($url, ['due_on' => now()->addYear()->toDateString()])->assertUnprocessable();
-        config(['employee-documents.scanner_binary' => null]);
         $this->post($url.'/attachments', ['file' => UploadedFile::fake()->createWithContent(
             'synthetic.pdf', "%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n")], ['Accept' => 'application/json'])
             ->assertStatus(503);
@@ -386,6 +385,66 @@ class ProjectManagementTest extends TestCase
         $this->postJson('/api/v1/approvals/tcr/'.$revision['id'].'/decision', [
             'decision' => 'rejected', 'reason' => 'The revised entry still lacks the required task reference.',
         ])->assertOk()->assertJsonPath('data.reviewed_report.status', 'rejected');
+    }
+
+    public function test_tcr_submission_notifies_the_reporting_manager(): void
+    {
+        $org = $this->organization();
+        $manager = $this->employee($org, 'Manager');
+        $worker = $this->employee($org, 'Employee');
+        DB::table('reporting_relationships')->insert([
+            'employee_id' => $worker['employee']->id, 'reports_to_employee_id' => $manager['employee']->id,
+            'relationship_type' => 'primary', 'status' => 'active',
+            'effective_from' => CarbonImmutable::now('UTC')->subDay(),
+            'created_at' => now('UTC'), 'updated_at' => now('UTC'),
+        ]);
+        $workDate = CarbonImmutable::now('Asia/Kolkata')->toDateString();
+        $url = '/api/v1/tcr/daily/'.$workDate;
+
+        $this->authenticate($worker['user'], 'Employee');
+        $draft = $this->putJson($url, ['entries' => [
+            ['work_description' => 'Synthetic work item for manager notification', 'hours' => 2, 'minutes' => 30],
+        ]])->assertOk()->json('data');
+        $reportId = (int) $draft['report']['id'];
+
+        try {
+            $this->postJson('/api/v1/tcr/reports/'.$reportId.'/submit')->assertOk()
+                ->assertJsonPath('data.status', 'submitted');
+
+            // The notification is queued in a DB::afterCommit callback, so
+            // commit the test transaction to flush it (queue is sync in
+            // tests). Mirrors the two-database-connections tests below.
+            DB::commit();
+
+            $notification = DB::table('notifications')->where('notifiable_id', $manager['user']->id)
+                ->where('category', 'tcr')->where('reference_type', 'daily_tcr_report')
+                ->where('reference_id', $reportId)->where('channel', 'in_app')->first();
+            $this->assertNotNull($notification);
+            $data = json_decode($notification->data, true, flags: JSON_THROW_ON_ERROR);
+            $this->assertSame('tcr.submitted', $data['event_key']);
+            $this->assertSame('TCR submitted for review', $data['title']);
+            $this->assertSame('tcr.review.direct', $data['required_permission']);
+            $this->assertSame(1, DB::table('notifications')->where('notifiable_id', $manager['user']->id)
+                ->where('category', 'tcr')->where('reference_type', 'daily_tcr_report')
+                ->where('reference_id', $reportId)->where('channel', 'in_app')->count());
+        } finally {
+            // tearDown's rollback is a no-op after the commit above, so
+            // remove the rows this test created.
+            DB::table('notifications')->where('reference_type', 'daily_tcr_report')
+                ->where('reference_id', $reportId)->delete();
+            DB::table('tcr_entries')->where('daily_tcr_report_id', $reportId)->delete();
+            DB::table('daily_tcr_reports')->where('id', $reportId)->delete();
+            DB::table('audit_logs')->where('entity_type', 'daily_tcr_report')
+                ->where('entity_id', $reportId)->delete();
+            DB::table('reporting_relationships')->where('employee_id', $worker['employee']->id)->delete();
+            DB::table('model_has_roles')->where('model_type', $manager['user']->getMorphClass())
+                ->whereIn('model_id', [$manager['user']->id, $worker['user']->id])->delete();
+            DB::table('employees')->whereIn('id', [$manager['employee']->id, $worker['employee']->id])->delete();
+            DB::table('users')->whereIn('id', [$manager['user']->id, $worker['user']->id])->delete();
+            if (DB::transactionLevel() === 0) {
+                DB::beginTransaction();
+            }
+        }
     }
 
     public function test_two_database_connections_serialize_conflicting_tcr_approval_decisions(): void
@@ -589,6 +648,10 @@ class ProjectManagementTest extends TestCase
             'created_at' => now('UTC'), 'updated_at' => now('UTC'),
         ]);
         $leaves = app(LeaveBalanceService::class);
+        // C7: December accrual first (2025 accrued 4 + 1 = 5), then
+        // January carries min(5, 2) = 2 and expires 3. A January run
+        // before December would defer carry-forward to February.
+        $leaves->accrueMonth('2025-12');
         $leaves->accrueMonth('2026-01');
         $leaves->accrueMonth('2026-01');
 
@@ -596,10 +659,10 @@ class ProjectManagementTest extends TestCase
             ->where('leave_type_id', $type['id'])->where('period_year', 2025)->first();
         $current = DB::table('leave_balances')->where('employee_id', $worker['employee']->id)
             ->where('leave_type_id', $type['id'])->where('period_year', 2026)->first();
-        $this->assertSame('-2.000', number_format((float) $previous->adjusted_days, 3, '.', ''));
+        $this->assertSame('-3.000', number_format((float) $previous->adjusted_days, 3, '.', ''));
         $this->assertSame('2.000', number_format((float) $current->opening_days, 3, '.', ''));
         $this->assertSame('1.000', number_format((float) $current->accrued_days, 3, '.', ''));
-        $this->assertSame(3, DB::table('leave_balance_transactions')->where('employee_id', $worker['employee']->id)
+        $this->assertSame(4, DB::table('leave_balance_transactions')->where('employee_id', $worker['employee']->id)
             ->whereIn('transaction_type', ['accrual', 'expiry', 'adjustment'])->count());
 
         $this->authenticate($worker['user'], 'Employee');
@@ -750,59 +813,6 @@ class ProjectManagementTest extends TestCase
             DB::table('departments')->where('id', $org['designation']->department_id)->delete();
             DB::beginTransaction(); // Match the existing test fixture's tearDown contract.
         }
-    }
-
-    public function test_kpi_drafts_require_approved_weights_and_owner_actuals(): void
-    {
-        $org = $this->organization();
-        $hr = $this->employee($org, 'HR');
-        $worker = $this->employee($org, 'Employee');
-        $outsider = $this->employee($org, 'Employee');
-
-        $this->authenticate($hr['user'], 'HR');
-        $template = $this->postJson('/api/v1/performance/kpi-templates', [
-            'code' => $this->code('KPI'), 'name' => 'Synthetic completed deliverables',
-            'measurement_type' => 'numeric', 'default_target' => 10,
-        ])->assertCreated()->assertJsonPath('data.status', 'inactive')->json('data');
-        $this->postJson('/api/v1/performance/kpi-templates/'.$template['id'].'/activate', [
-            'approval_reason' => 'Synthetic HR approval for this exact KPI version.',
-        ])->assertOk()->assertJsonPath('data.status', 'active');
-
-        $cyclePayload = [
-            'code' => $this->code('CYCLE'), 'name' => 'Synthetic review cycle',
-            'starts_on' => now()->startOfMonth()->toDateString(), 'ends_on' => now()->endOfMonth()->toDateString(),
-        ];
-        $this->postJson('/api/v1/performance/cycles', [
-            ...$cyclePayload, 'score_component_weights' => ['kpi' => 60, 'manager_evaluation' => 30],
-        ])->assertUnprocessable()->assertJsonValidationErrors('score_component_weights');
-        $cycle = $this->postJson('/api/v1/performance/cycles', [
-            ...$cyclePayload, 'score_component_weights' => ['kpi' => 70, 'manager_evaluation' => 30],
-        ])->assertCreated()->assertJsonPath('data.status', 'draft')->json('data');
-        $this->postJson('/api/v1/performance/cycles/'.$cycle['id'].'/open', [
-            'approval_reason' => 'Synthetic HR approval for this cycle weighting model.',
-        ])->assertOk()->assertJsonPath('data.status', 'open');
-        $record = $this->postJson('/api/v1/performance/kpis', [
-            'employee_id' => $worker['employee']->id, 'performance_cycle_id' => $cycle['id'],
-            'kpi_template_id' => $template['id'], 'target_value' => 10, 'weight_percent' => 100,
-        ])->assertCreated()->json('data');
-        $this->postJson('/api/v1/performance/kpis', [
-            'employee_id' => $worker['employee']->id, 'performance_cycle_id' => $cycle['id'],
-            'kpi_template_id' => $template['id'], 'target_value' => 10, 'weight_percent' => 100,
-        ])->assertStatus(409);
-
-        $this->authenticate($outsider['user'], 'Employee');
-        $this->putJson('/api/v1/performance/kpis/'.$record['id'].'/actual', ['actual_value' => 8])->assertNotFound();
-        $this->getJson('/api/v1/performance/cycles/'.$cycle['id'].'/kpis?employee_id='.$worker['employee']->id)->assertNotFound();
-        $this->authenticate($worker['user'], 'Employee');
-        $this->putJson('/api/v1/performance/kpis/'.$record['id'].'/actual', ['actual_value' => 8])
-            ->assertOk()->assertJsonPath('data.actual_value', '8.0000');
-        $this->postJson('/api/v1/performance/cycles/'.$cycle['id'].'/submit')->assertOk();
-        $this->postJson('/api/v1/performance/cycles/'.$cycle['id'].'/submit')->assertStatus(409);
-        $this->authenticate($hr['user'], 'HR');
-        $this->postJson('/api/v1/performance/kpis/'.$record['id'].'/review', [
-            'reviewer_comments' => 'Synthetic achievement evidence reviewed.',
-        ])->assertOk()->assertJsonPath('data.status', 'reviewed');
-        $this->assertNull(DB::table('employee_kpi_records')->where('id', $record['id'])->value('weighted_score'));
     }
 
     public function test_asset_assignment_preserves_transfer_history_and_rejects_duplicate_issue(): void

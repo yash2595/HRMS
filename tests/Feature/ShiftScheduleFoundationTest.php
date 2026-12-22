@@ -338,8 +338,20 @@ class ShiftScheduleFoundationTest extends TestCase
         $this->assertTrue($weeklyOff['is_weekly_off']);
         $this->assertNull($weeklyOff['shift']);
         $this->assertNull($weeklyOff['end_at_utc']);
-        $this->assertNull($resolver->resolve($employee, CarbonImmutable::parse($workDate, 'Asia/Kolkata')->subDay()->toDateString()));
-        $this->assertNull($resolver->resolve($employee, CarbonImmutable::parse($workDate, 'Asia/Kolkata')->addDays(7)->toDateString()));
+        $defaultScheduleIds = Schema::hasColumn('weekly_work_schedules', 'is_default')
+            ? DB::table('weekly_work_schedules')->where('is_default', true)->pluck('id')->all()
+            : [];
+        if ($defaultScheduleIds !== []) {
+            DB::table('weekly_work_schedules')->whereIn('id', $defaultScheduleIds)->update(['is_default' => false]);
+        }
+        try {
+            $this->assertNull($resolver->resolve($employee, CarbonImmutable::parse($workDate, 'Asia/Kolkata')->subDay()->toDateString()));
+            $this->assertNull($resolver->resolve($employee, CarbonImmutable::parse($workDate, 'Asia/Kolkata')->addDays(7)->toDateString()));
+        } finally {
+            if ($defaultScheduleIds !== []) {
+                DB::table('weekly_work_schedules')->whereIn('id', $defaultScheduleIds)->update(['is_default' => true]);
+            }
+        }
 
         $employee->status = 'inactive';
         $employee->save();
@@ -435,6 +447,43 @@ class ShiftScheduleFoundationTest extends TestCase
         ])->assertCreated();
         $this->created['assignments'][] = $bulkResponse->json('data.0.id');
         $this->assertSame($anotherValidTarget->id, $bulkResponse->json('data.0.employee_id'));
+    }
+
+    public function test_same_day_replacement_updates_assignment_in_place(): void
+    {
+        $service = app(WorkScheduleService::class);
+        $globalAdmin = $this->createAuthorizedUser(['schedules.manage.all']);
+        $department = $this->createDepartment('sameday');
+        $employee = $this->createEmployee($department['designation'], 'sameday-target');
+        $firstShift = $service->createShift($globalAdmin, [
+            'code' => 'SAMEDAY-A-'.strtoupper(bin2hex(random_bytes(2))), 'version' => 1, 'name' => 'First version',
+            'start_time' => '08:00', 'end_time' => '16:00', 'break_duration_minutes' => 30,
+            'arrival_grace_minutes' => 0, 'departure_grace_minutes' => 0,
+        ]);
+        $secondShift = $service->createShift($globalAdmin, [
+            'code' => 'SAMEDAY-B-'.strtoupper(bin2hex(random_bytes(2))), 'version' => 1, 'name' => 'Second version',
+            'start_time' => '09:00', 'end_time' => '12:00', 'break_duration_minutes' => 0,
+            'arrival_grace_minutes' => 0, 'departure_grace_minutes' => 0,
+        ]);
+        $service->publishShift($globalAdmin, $firstShift->id);
+        $service->publishShift($globalAdmin, $secondShift->id);
+        $firstSchedule = $this->createPublishedSchedule($service, $globalAdmin, $department['department']->id, null, 'SAMEDAY-A', $firstShift);
+        $secondSchedule = $this->createPublishedSchedule($service, $globalAdmin, $department['department']->id, null, 'SAMEDAY-B', $secondShift);
+
+        $today = CarbonImmutable::now('UTC')->toDateString();
+        $firstAssignment = $service->assignEmployee($globalAdmin, $employee->id, $firstSchedule->id, $today, null);
+        $this->created['assignments'][] = $firstAssignment->id;
+
+        // Same start date previously 422d: (employee_id, effective_from) is
+        // unique, so cancel + re-insert can never succeed for the same date.
+        $replacement = $service->replaceAssignment($globalAdmin, $firstAssignment->id, $secondSchedule->id, $today);
+
+        $this->assertSame($firstAssignment->id, $replacement->id);
+        $this->assertSame('active', $replacement->status);
+        $this->assertSame($secondSchedule->id, $replacement->weekly_work_schedule_id);
+        $this->assertSame($today, $replacement->effective_from->toDateString());
+        $this->assertSame($secondSchedule->id, $service->assignmentForWorkDate($globalAdmin, $employee->id, $today)->weekly_work_schedule_id);
+        $this->assertCount(1, $service->assignmentsForEmployee($globalAdmin, $employee->id)->items());
     }
 
     public function test_team_permissions_cannot_configure_or_assign_across_teams(): void
