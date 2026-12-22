@@ -1,7 +1,10 @@
 /* eslint-disable react-refresh/only-export-components -- exported pure TCR helpers have focused unit coverage. */
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ApiError, api, apiBlob, type CurrentUser } from './api';
+import { Link } from 'react-router-dom';
+import { isMonthLockedError, MONTH_LOCKED_MESSAGE } from './tcrMonthly';
+import { workTasksFromResponse } from './workTasks';
+import { ApiError, api, apiBlob, setSessionExpiryHold, type CurrentUser } from './api';
 import { captureLoginLocation, formatLocationCaptureError } from './auth';
 import {
   cleanRecordFields,
@@ -14,65 +17,45 @@ import {
   formatReadableValue,
   formatTimestamp,
   isHiddenTechnicalKey,
+  isInternalDisplayKey,
   notificationSelectOption,
 } from './format';
+import {
+  ClockOutWorkSummaryForm,
+  composeOvertimeReport,
+  isOvertimeSessionFor,
+  type LogoutWorkSummaryEntry,
+  type OfficeHoursInfo,
+} from './ClockOutWorkSummary';
 import { EmployeePolicyLibrary } from './PolicyLibrary';
+import { MySessionsPanel } from './RoleWorkspacePages';
+import { useDesktopReadiness } from './desktopReadiness';
+import { ProjectExtensionPanel } from './WorkTasksPage';
+import { AssetDocumentsPanel, LocationNoticeBanner, OwnApprovedIncentives } from './SpecCompliancePanels';
+import { navItemForPath } from './navigation';
+import { roleFromWorkspace, type Role } from './workspace';
+import { attendanceDaysFromResponse, type AttendanceDayOption } from './attendanceDays';
+
+export { attendanceDaysFromResponse, type AttendanceDayOption };
 
 type PageItem = { label: string; path: string };
 type PageData = { data?: unknown; meta?: Record<string, unknown> };
 type ProjectOption = { id: number; name: string; project_code: string };
 type TaskOption = { id: number; project_id: number; title: string; task_code: string | null; status: string };
-type TcrEntryDraft = { project_id: string; project_task_id: string; work_description: string; work_completed: string; start_time: string; hours: number; minutes: number; additional_allocation: string; remarks: string };
+type TcrEntryDraft = { project_id: string; project_task_id: string; work_task_id: string; work_description: string; work_completed: string; start_time: string; hours: number; minutes: number; additional_allocation: string; remarks: string };
 const date = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
 const dateOffset = (days: number) => { const d = new Date(); d.setDate(d.getDate() + days); return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(d); };
 export const attendanceHistoryEndpoint = () => `/api/v1/attendance/me/days?from=${dateOffset(-90)}&to=${date()}&per_page=100`;
 
-export type AttendanceDayOption = {
-  id: number; work_date: string; status: string;
-  sessions: Array<{ id: number; check_in_at_utc: string | null; check_out_at_utc: string | null; breaks: Array<{ id: number; started_at_utc: string | null; ended_at_utc: string | null }> }>;
-};
 
-export function attendanceDaysFromResponse(value: unknown): AttendanceDayOption[] {
-  return records(value).flatMap((entry) => {
-    if (!entry || typeof entry !== 'object') return [];
-    const row = entry as Record<string, unknown>;
-    const id = Number(row.id);
-    if (!Number.isSafeInteger(id) || id < 1 || typeof row.work_date !== 'string') return [];
-    const sessions = Array.isArray(row.sessions) ? row.sessions.flatMap((raw) => {
-      if (!raw || typeof raw !== 'object') return [];
-      const session = raw as Record<string, unknown>;
-      const sessionId = Number(session.id);
-      if (!Number.isSafeInteger(sessionId) || sessionId < 1) return [];
-      const breaks = Array.isArray(session.breaks) ? session.breaks.flatMap((rawBreak) => {
-        if (!rawBreak || typeof rawBreak !== 'object') return [];
-        const item = rawBreak as Record<string, unknown>;
-        const breakId = Number(item.id);
-        return Number.isSafeInteger(breakId) && breakId > 0
-          ? [{
-            id: breakId,
-            started_at_utc: typeof item.started_at_utc === 'string' ? item.started_at_utc : null,
-            ended_at_utc: typeof item.ended_at_utc === 'string' ? item.ended_at_utc : null,
-          }]
-          : [];
-      }) : [];
-      return [{
-        id: sessionId,
-        check_in_at_utc: typeof session.check_in_at_utc === 'string' ? session.check_in_at_utc : null,
-        check_out_at_utc: typeof session.check_out_at_utc === 'string' ? session.check_out_at_utc : null,
-        breaks,
-      }];
-    }) : [];
-    return [{ id, work_date: row.work_date, status: String(row.status ?? ''), sessions }];
-  });
-}
-
-const emptyTcrEntry = (): TcrEntryDraft => ({ project_id: '', project_task_id: '', work_description: '', work_completed: '', start_time: '', hours: 0, minutes: 0, additional_allocation: '', remarks: '' });
+const emptyTcrEntry = (): TcrEntryDraft => ({ project_id: '', project_task_id: '', work_task_id: '', work_description: '', work_completed: '', start_time: '', hours: 0, minutes: 0, additional_allocation: '', remarks: '' });
 
 export function tcrEntriesFromResponse(value: unknown): TcrEntryDraft[] {
   if (!Array.isArray(value)) return [];
   return value.filter((entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === 'object').map((entry) => ({
     project_id: entry.project_id == null ? '' : String(entry.project_id),
     project_task_id: entry.project_task_id == null ? '' : String(entry.project_task_id),
+    work_task_id: entry.work_task_id == null ? '' : String(entry.work_task_id),
     work_description: String(entry.work_description ?? ''), work_completed: String(entry.work_completed ?? ''),
     start_time: String(entry.start_time ?? ''), hours: Number(entry.hours ?? 0), minutes: Number(entry.minutes ?? 0),
     additional_allocation: String(entry.additional_allocation ?? ''), remarks: String(entry.remarks ?? ''),
@@ -142,6 +125,14 @@ function records(value: unknown): unknown[] {
   if (Array.isArray(value)) return value;
   if (value && typeof value === 'object') {
     const r = value as Record<string, unknown>;
+    // Laravel paginator wrapped in the API envelope:
+    // { data: { current_page, data: [...rows], total, links, ... } }
+    // Unwrap to the rows only — pagination metadata is never a record.
+    if (r.data && typeof r.data === 'object' && !Array.isArray(r.data)) {
+      const paginator = r.data as Record<string, unknown>;
+      if (Array.isArray(paginator.data)) return paginator.data;
+      if (Array.isArray(paginator.items)) return paginator.items;
+    }
     if (Array.isArray(r.data)) return r.data;
     if (Array.isArray(r.items)) return r.items;
   }
@@ -179,11 +170,12 @@ function employeeCardTitle(path: string): string {
   if (cleanPath.endsWith('/emergency-contacts')) return 'Emergency contacts';
   if (cleanPath.endsWith('/me/workspaces')) return 'Authorized workspaces';
   if (cleanPath.endsWith('/me/mfa')) return 'MFA security status';
+  if (cleanPath.endsWith('/login-geofence-exemptions')) return 'Login geofence exemptions';
   const last = cleanPath.split('/').filter(Boolean).slice(-1)[0] ?? 'Details';
   return formatFieldLabel(last);
 }
 
-function normalizeDisplayRows(path: string, value: unknown): Array<{ id: string; title: string; fields: Array<[string, string]> }> {
+export function normalizeDisplayRows(path: string, value: unknown): Array<{ id: string; title: string; fields: Array<[string, string]> }> {
   const cleanPath = path.split('?')[0];
   const payload = value && typeof value === 'object' && 'data' in (value as Record<string, unknown>)
     ? (value as Record<string, unknown>).data
@@ -240,7 +232,7 @@ function normalizeDisplayRows(path: string, value: unknown): Array<{ id: string;
     if (typeof obj.work_date === 'string') fields.push(['Work date', formatDateOnly(obj.work_date)]);
     fields.push(['Day status', obj.attendance_day_status ? formatEnumText(String(obj.attendance_day_status)) : 'Not recorded']);
     for (const [k, v] of Object.entries(summary)) {
-      if (v !== null && v !== undefined && !isHiddenTechnicalKey(k)) {
+      if (v !== null && v !== undefined && !isHiddenTechnicalKey(k) && !isInternalDisplayKey(k) && !(typeof v === 'string' && /^(?:https?:\/\/|www\.|\/api\/)/i.test(v.trim()))) {
         fields.push([formatFieldLabel(k), formatReadableValue(k, v)]);
       }
     }
@@ -264,6 +256,22 @@ function normalizeDisplayRows(path: string, value: unknown): Array<{ id: string;
       return { id: String(i), title: `Item ${i + 1}`, fields: [['Value', formatReadableValue('value', row)]] };
     }
     const record = row as Record<string, unknown>;
+    if (cleanPath.endsWith('/login-geofence-exemptions')) {
+      const fields: Array<[string, string]> = [];
+      if (record.employee_name) fields.push(['Employee', String(record.employee_name)]);
+      if (record.reason) fields.push(['Reason', String(record.reason)]);
+      if (record.valid_from_utc) fields.push(['Valid from', formatTimestamp(String(record.valid_from_utc))]);
+      if (record.valid_to_utc) fields.push(['Valid through', formatTimestamp(String(record.valid_to_utc))]);
+      fields.push(['Status', formatEnumText(String(record.status ?? 'pending'))]);
+      if (typeof record.decision_reason === 'string' && record.decision_reason !== '') {
+        fields.push(['Decision reason', record.decision_reason]);
+      }
+      return {
+        id: String(record.id ?? i),
+        title: String(record.employee_name ?? record.reason ?? `Exemption ${i + 1}`),
+        fields,
+      };
+    }
     if (cleanPath.endsWith('/me/workspaces')) {
       const perms = Array.isArray(record.permissions) ? record.permissions.length : 0;
       return {
@@ -302,7 +310,7 @@ function formatMinutesLabel(value: unknown): string {
 function AttendanceSummaryCard({ title, value }: { title: string; value: unknown }) {
   const raw = (value && typeof value === 'object' ? (Array.isArray(value) ? value[0] : (value as Record<string, unknown>).data ?? value) : null) as Record<string, unknown> | null;
   if (!raw || typeof raw !== 'object') {
-    return <section className="glass-card employee-data-card"><h2>{title}</h2><p className="status">No summary available.</p></section>;
+    return <section className="glass-card employee-data-card"><h2>{title}</h2><p className="dashboard-empty">No summary available.</p></section>;
   }
   const dayStatus = String(raw.day_status ?? raw.status ?? '—');
   const statusSlug = dayStatus.toLowerCase().replace(/[^a-z]+/g, '-');
@@ -344,7 +352,7 @@ function AttendanceHistoryCard({ title, value, filter }: { title: string; value:
   return <section className="glass-card employee-data-card">
     <h2>{title}</h2>
     {visibleDays.length === 0
-      ? <p className="status">{days.length === 0 ? 'No records returned for this date range.' : 'No matching records for the current filter.'}</p>
+      ? <p className="dashboard-empty">{days.length === 0 ? 'No records returned for this date range.' : 'No matching records for the current filter.'}</p>
       : <div className="att-history-list">{visibleDays.map((day, idx) => {
         const statusStr = String(day.day_status ?? day.status ?? 'open');
         const statusSlug = statusStr.toLowerCase().replace(/[^a-z]+/g, '-');
@@ -381,7 +389,7 @@ function AttendanceHistoryCard({ title, value, filter }: { title: string; value:
 function TaskTimeSummaryCard({ title, value }: { title: string; value: unknown }) {
   const raw = (value && typeof value === 'object' ? (Array.isArray(value) ? value[0] : (value as Record<string, unknown>).data ?? value) : null) as Record<string, unknown> | null;
   if (!raw || typeof raw !== 'object') {
-    return <section className="glass-card employee-data-card"><h2>{title}</h2><p className="status">No task time recorded for this date.</p></section>;
+    return <section className="glass-card employee-data-card"><h2>{title}</h2><p className="dashboard-empty">No task time recorded for this date.</p></section>;
   }
   const recordedSec = Number(raw.task_time_recorded_seconds ?? raw.recorded_seconds ?? 0);
   const recordedLabel = recordedSec < 60 ? `${recordedSec}s` : formatMinutesLabel(Math.round(recordedSec / 60));
@@ -400,12 +408,40 @@ function TaskTimeSummaryCard({ title, value }: { title: string; value: unknown }
   </section>;
 }
 
+function notificationPayload(n: Record<string, unknown>): Record<string, unknown> {
+  // The API stores title/body inside the `data` JSON column; older
+  // responses send it as a JSON string, newer ones also expose
+  // title/body at the top level. Parse either shape so the real
+  // message always shows instead of a bare "Notification".
+  if (n.data && typeof n.data === 'object' && !Array.isArray(n.data)) return n.data as Record<string, unknown>;
+  if (typeof n.data === 'string' && n.data.trim().startsWith('{')) {
+    try {
+      const parsed: unknown = JSON.parse(n.data);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
+    } catch { /* fall through to top-level fields */ }
+  }
+  return {};
+}
+
 function NotificationsFeedCard({ title, value, filter }: { title: string; value: unknown; filter: string }) {
   const items = records(value).filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'));
   const q = filter.trim().toLowerCase();
+  // Clean list: drop exact duplicate rows (same category + title + body)
+  // left behind by older repeated alerts; keep the newest one.
+  const seen = new Set<string>();
+  const deduped = items.filter((n) => {
+    const payload = notificationPayload(n);
+    const key = `${n.category ?? ''}|${n.title ?? payload.title ?? ''}|${n.body ?? payload.body ?? ''}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
   const visible = q
-    ? items.filter((n) => `${n.title ?? ''} ${n.body ?? ''} ${n.category ?? ''}`.toLowerCase().includes(q))
-    : items;
+    ? deduped.filter((n) => {
+      const payload = notificationPayload(n);
+      return `${n.title ?? payload.title ?? ''} ${n.body ?? payload.body ?? ''} ${n.category ?? ''}`.toLowerCase().includes(q);
+    })
+    : deduped;
 
   return <section className="glass-card employee-data-card">
     <div className="att-card-header">
@@ -413,12 +449,13 @@ function NotificationsFeedCard({ title, value, filter }: { title: string; value:
       <span className="att-flag-chip">{visible.length} {visible.length === 1 ? 'item' : 'items'}</span>
     </div>
     {visible.length === 0
-      ? <p className="status">{items.length === 0 ? 'You are all caught up.' : 'No matching notifications.'}</p>
+      ? <p className="dashboard-empty">{items.length === 0 ? 'You are all caught up.' : 'No matching notifications.'}</p>
       : <div className="notif-feed">{visible.map((n, idx) => {
         const unread = !n.read_at_utc && !n.read_at;
+        const payload = notificationPayload(n);
         const category = n.category ? formatEnumText(String(n.category)) : 'Update';
-        const heading = String(n.title ?? n.subject ?? 'Notification');
-        const body = String(n.body ?? n.message ?? '');
+        const heading = String(n.title ?? payload.title ?? n.subject ?? payload.subject ?? category);
+        const body = String(n.body ?? payload.body ?? n.message ?? payload.message ?? '');
         const when = n.created_at_utc ?? n.created_at;
         return <article className={`notif-item${unread ? ' unread' : ''}`} key={String(n.id ?? idx)}>
           <div className="notif-dot" aria-hidden="true" />
@@ -450,7 +487,7 @@ function DataCard({ path, value, filter }: { path: string; value: unknown; filte
     : allRows;
 
   return <section className="glass-card employee-data-card"><h2>{title}</h2>{visibleRows.length === 0
-    ? <p className="status">{allRows.length === 0 ? 'No records returned for this date range.' : 'No matching records for the current filter.'}</p>
+    ? <p className="dashboard-empty">{allRows.length === 0 ? (cleanPath.endsWith('/login-geofence-exemptions') ? 'No exemptions yet.' : 'No records returned for this date range.') : 'No matching records for the current filter.'}</p>
     : <div className="data-card-list">{visibleRows.map((row) => {
       const cleanFields = row.fields.filter(([label, val]) => !(label === 'Name' && val === row.title) && !(label === 'Title' && val === row.title));
       const nonTimestamp = cleanFields.filter(([label]) => label !== 'Created' && label !== 'Updated');
@@ -465,8 +502,8 @@ function DataCard({ path, value, filter }: { path: string; value: unknown; filte
         </header>
         {detailFields.length > 0 && (
           <dl className="data-card-grid">
-            {detailFields.map(([label, val]) => (
-              <div className="data-card-kv" key={label}>
+            {detailFields.map(([label, val], fieldIndex) => (
+              <div className="data-card-kv" key={`${label}:${fieldIndex}`}>
                 <dt>{label}</dt>
                 <dd>{val}</dd>
               </div>
@@ -490,7 +527,7 @@ function RequestForm({ kind, onDone }: { kind: 'leave' | 'wfh' | 'overtime' | 'o
   const toApiIso = (value: string) => new Date(value).toISOString().replace(/\.\d{3}Z$/, '+00:00');
   const mutation = useMutation({ mutationFn: async () => {
     if (kind === 'leave') return api('/api/v1/leave/applications', { method: 'POST', body: JSON.stringify({ leave_type_id: Number(form.leave_type_id), starts_on: form.starts_on, ends_on: form.ends_on, reason: form.reason, half_day: form.half_day === 'true', half_day_period: form.half_day === 'true' ? form.half_day_period : null, pay_classification: form.pay_classification || 'paid', supporting_document_id: form.supporting_document_id ? Number(form.supporting_document_id) : null }) });
-    if (kind === 'wfh') return api('/api/v1/wfh-requests', { method: 'POST', body: JSON.stringify({ period_type: 'partial_day', starts_at: toApiIso(form.starts_at), ends_at: toApiIso(form.ends_at), reason: form.reason }) });
+    if (kind === 'wfh') return api('/api/v1/wfh-requests', { method: 'POST', body: JSON.stringify({ period_type: form.wfh_period_type || 'full_day', starts_at: toApiIso(form.starts_at), ends_at: toApiIso(form.ends_at), reason: form.reason }) });
     if (kind === 'overtime') return api('/api/v1/overtime/requests', { method: 'POST', body: JSON.stringify({ attendance_day_id: Number(form.attendance_day_id), attendance_session_ids: selectedSessionIds.map(Number), requested_minutes: Number(form.requested_minutes), reason: form.reason, regular_work_summary: form.regular_work_summary, overtime_work_summary: form.overtime_work_summary }) });
     return api('/api/v1/official-duty-requests', { method: 'POST', body: JSON.stringify({ duty_date: form.duty_date, period_type: form.period_type, work_timezone: form.timezone, purpose: form.purpose, work_description: form.work_description, intervals: [{ starts_at: toApiIso(form.starts_at), ends_at: toApiIso(form.ends_at), visit_location: form.visit_location, work_description: form.work_description }] }) });
   }, onSuccess: () => { setMessage('Request submitted to the server.'); onDone(); }, onError: (error) => setMessage(error instanceof ApiError ? error.message : 'Request failed. Your entries are still available to retry.') });
@@ -504,7 +541,7 @@ function RequestForm({ kind, onDone }: { kind: 'leave' | 'wfh' | 'overtime' | 'o
   const selectedLeaveType = leaveTypes.find((value) => String(value.id) === form.leave_type_id);
   const verifiedDocuments = records(documentQuery.data?.data).map((value) => value as Record<string, unknown>)
     .filter((value) => value.verification_status === 'verified');
-  return <form className="employee-action-form" onSubmit={(event: FormEvent) => { event.preventDefault(); setMessage(''); mutation.mutate(); }}>
+  return <form className="employee-action-form role-form role-form-grid" onSubmit={(event: FormEvent) => { event.preventDefault(); setMessage(''); mutation.mutate(); }}>
     <h3>New {kind === 'official' ? 'official duty' : kind === 'wfh' ? 'WFH' : kind} request</h3>
     {kind === 'leave' && <>
       <label>Leave type<select required value={form.leave_type_id ?? ''} onChange={(e) => setForm({ ...form, leave_type_id: e.target.value })}><option value="">Choose a type</option>{records(query.data?.data).map((r) => <option key={String((r as Record<string, unknown>).id)} value={String((r as Record<string, unknown>).id)}>{String((r as Record<string, unknown>).name ?? (r as Record<string, unknown>).code)}</option>)}</select></label>
@@ -512,38 +549,46 @@ function RequestForm({ kind, onDone }: { kind: 'leave' | 'wfh' | 'overtime' | 'o
       <label style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}><input type="checkbox" style={{ width: 'auto' }} checked={form.half_day === 'true'} onChange={(e) => setForm((s) => ({ ...s, half_day: e.target.checked ? 'true' : 'false', half_day_period: e.target.checked ? (s.half_day_period || 'first_half') : '', ends_on: e.target.checked ? s.starts_on : s.ends_on }))} /> Half-day leave</label>
       {form.half_day === 'true' && <label>Half-day period<select required value={form.half_day_period ?? 'first_half'} onChange={(e) => setForm({ ...form, half_day_period: e.target.value })}><option value="first_half">First half</option><option value="second_half">Second half</option></select></label>}
       <label>Verified supporting document<select required={Boolean(selectedLeaveType?.requires_supporting_document)} disabled={Boolean(selectedLeaveType?.requires_supporting_document) && (documentQuery.isPending || documentQuery.isError)} value={form.supporting_document_id ?? ''} onChange={(e) => setForm({ ...form, supporting_document_id: e.target.value })}><option value="">{selectedLeaveType?.requires_supporting_document ? 'Choose verified document' : 'No document'}</option>{verifiedDocuments.map((document) => <option key={String(document.id)} value={String(document.id)}>{String(document.document_type)} · {String(document.id)}</option>)}</select></label>
-      {documentQuery.isError && <p role="alert">Verified private documents could not be loaded. Upload and verify a document in the Documents section, then retry.</p>}
+      {documentQuery.isError && <p role="alert" className="status error role-form-full">Verified private documents could not be loaded. Upload and verify a document in the Documents section, then retry.</p>}
     </>}
     {kind === 'overtime' && <>
-      {attendanceQuery.isError && <p role="alert">Your attendance sessions could not be loaded. Overtime submission is unavailable.</p>}
-      {attendanceQuery.isPending && <p role="status">Loading your attendance sessions…</p>}
+      {attendanceQuery.isError && <p role="alert" className="status error role-form-full">Your attendance sessions could not be loaded. Overtime submission is unavailable.</p>}
+      {attendanceQuery.isPending && <p role="status" className="dashboard-empty role-form-full">Loading your attendance sessions…</p>}
       <label>Attendance day<select required value={form.attendance_day_id ?? ''} disabled={attendanceQuery.isPending || attendanceQuery.isError} onChange={(e) => setForm({ ...form, attendance_day_id: e.target.value, attendance_session_ids: '' })}><option value="">Choose a work date</option>{attendanceDays.map((day) => <option key={day.id} value={day.id}>{formatDateOnly(day.work_date)}</option>)}</select></label>
       <label>Attendance sessions<select required multiple value={selectedSessionIds} disabled={!selectedAttendanceDay} onChange={(e) => setForm({ ...form, attendance_session_ids: Array.from(e.target.selectedOptions, (option) => option.value).join(',') })}>{selectedAttendanceDay?.sessions.map((session) => <option key={session.id} value={session.id}>{session.check_in_at_utc ? formatTimestamp(session.check_in_at_utc) : `Session ${session.id}`}{session.check_out_at_utc ? ` – ${formatTimestamp(session.check_out_at_utc)}` : ' – in progress'}</option>)}</select></label>
-      {selectedAttendanceDay && selectedAttendanceDay.sessions.length === 0 && <p className="status">No sessions were recorded on this work date.</p>}
+      {selectedAttendanceDay && selectedAttendanceDay.sessions.length === 0 && <p className="dashboard-empty role-form-full">No sessions were recorded on this work date.</p>}
     </>}
-    {kind === 'wfh' && <label>Timezone<input value={form.timezone} onChange={(e) => setForm({ ...form, timezone: e.target.value })} /></label>}
+    {kind === 'wfh' && <label>WFH period<select value={form.wfh_period_type || 'full_day'} onChange={(e) => setForm({ ...form, wfh_period_type: e.target.value })}><option value="full_day">Full day</option><option value="partial_day">Partial day (within one shift)</option><option value="multi_day">Multiple days</option></select></label>}
     {kind === 'official' && <><label>Period<select value={form.period_type} onChange={(e) => setForm({ ...form, period_type: e.target.value })}><option value="full_day">Full day</option><option value="partial_day">Partial day</option></select></label><label>Timezone<input value={form.timezone} onChange={(e) => setForm({ ...form, timezone: e.target.value })} /></label></>}
-    {fields[kind].map(([key, label, type]) => <label key={key}>{label}{type === 'textarea' ? <textarea required={key !== 'work_description' && key !== 'regular_work_summary'} value={form[key] ?? ''} onChange={(e) => setForm({ ...form, [key]: e.target.value })} /> : <input required type={type} min={kind === 'leave' && key === 'starts_on' ? date() : kind === 'leave' && key === 'ends_on' ? form.starts_on : undefined} disabled={kind === 'leave' && key === 'ends_on' && form.half_day === 'true'} value={form[key] ?? ''} onChange={(e) => setForm((s) => ({ ...s, [key]: e.target.value, ...(kind === 'leave' && key === 'starts_on' && s.half_day === 'true' ? { ends_on: e.target.value } : {}) }))} />}</label>)}
-    {kind === 'leave' && <p className="status">The server calculates working days from your shift, weekly offs, holidays and leave policy. A paid/unpaid split, if allowed by the policy, is shown after submission.</p>}
-    <button className="primary-button" disabled={mutation.isPending || (kind === 'overtime' && (attendanceQuery.isPending || attendanceQuery.isError || attendanceDays.length === 0))}>{mutation.isPending ? 'Submitting…' : 'Submit request'}</button>{message && <p role={mutation.isError ? 'alert' : 'status'}>{message}</p>}
+    {fields[kind].map(([key, label, type]) => <label key={key} className={type === 'textarea' ? 'role-form-full' : undefined}>{label}{type === 'textarea' ? <textarea required={key !== 'work_description'} minLength={3} value={form[key] ?? ''} onChange={(e) => setForm({ ...form, [key]: e.target.value })} /> : <input required type={type} min={kind === 'leave' && key === 'starts_on' ? date() : kind === 'leave' && key === 'ends_on' ? form.starts_on : undefined} disabled={kind === 'leave' && key === 'ends_on' && form.half_day === 'true'} value={form[key] ?? ''} onChange={(e) => setForm((s) => ({ ...s, [key]: e.target.value, ...(kind === 'leave' && key === 'starts_on' && s.half_day === 'true' ? { ends_on: e.target.value } : {}) }))} />}</label>)}
+    {kind === 'leave' && <p className="status role-form-full">The server calculates working days from your shift, weekly offs, holidays and leave policy. A paid/unpaid split, if allowed by the policy, is shown after submission.</p>}
+    <button className="primary-button" disabled={mutation.isPending || (kind === 'overtime' && (attendanceQuery.isPending || attendanceQuery.isError || attendanceDays.length === 0))}>{mutation.isPending ? 'Submitting…' : 'Submit request'}</button>{message && <p role={mutation.isError ? 'alert' : 'status'} className={mutation.isError ? 'status error role-form-full' : 'status role-form-full'}>{message}</p>}
   </form>;
 }
 
-export function EmployeeWorkspacePage({ item, user }: { item: PageItem; user: CurrentUser }) {
+export function EmployeeWorkspacePage({ item, user, role }: { item: PageItem; user: CurrentUser; role?: Role }) {
+  // One-line "what is this page for" under the heading, from the same
+  // nav metadata as the sidebar. Role comes from the caller when it
+  // has one (profile/security render here for every role); otherwise
+  // fall back to the active workspace, then Employee.
+  const pageDescription = navItemForPath(role ?? roleFromWorkspace(user.active_workspace) ?? 'Employee', item.path)?.description;
   const paths = useMemo(() => employeeWorkspaceEndpoints(item.path, user.employee?.id), [item.path, user.employee?.id]);
   const liveInterval = item.path === '/notifications' ? 60_000 : ['/attendance', '/tasks'].includes(item.path) ? 45_000 : false;
+  // Per-endpoint failure isolation (overnight audit 2026-12-14): one
+  // failing endpoint must not blank the whole page — its section shows an
+  // error card while the rest renders normally.
   const queries = useQuery({ queryKey: ['employee-page', item.path, paths], queryFn: async () => Promise.all(paths.map(async (path) => {
     try {
-      return { path, payload: await api<PageData>(path) };
+      return { path, payload: await api<PageData>(path), error: null as string | null };
     } catch (error) {
       if (error instanceof ApiError && error.status === 404 && (
         (item.path === '/work-summary' && path.endsWith('/work-summary'))
         || path.includes('/tcr/daily/')
         || path.includes('/salary-documents')
       )) {
-        return { path, payload: { data: [] } };
+        return { path, payload: { data: [] }, error: null as string | null };
       }
-      throw error;
+      return { path, payload: { data: [] }, error: error instanceof ApiError ? error.message : 'This section could not be loaded.' };
     }
   })), enabled: paths.length > 0, refetchInterval: liveInterval, refetchIntervalInBackground: false });
   const client = useQueryClient();
@@ -555,30 +600,39 @@ export function EmployeeWorkspacePage({ item, user }: { item: PageItem; user: Cu
         : item.path === '/on-duty' ? '/api/v1/official-duty-requests'
           : item.path === '/meetings' ? '/api/v1/meetings' : '';
   const requestList = queries.data?.find(({ path }) => path.split('?')[0] === requestListPath)?.payload;
-  const notificationList = queries.data?.find(({ path }) => path.startsWith('/api/v1/notifications'))?.payload;
-  const leaveTypesPayload = queries.data?.find(({ path }) => path.split('?')[0] === '/api/v1/leave/types')?.payload;
-  const cardPaths = queries.data?.filter(({ path }) => !path.includes('/salary-documents') && !path.includes('/tcr/daily/') && !path.endsWith('/me/mfa') && !(item.path === '/leave-calendar' && path.split('?')[0] === '/api/v1/calendar') && !(item.path === '/leave' && path.split('?')[0] === '/api/v1/leave/types')) ?? [];
-  return <main className="employee-module"><header className="hero compact"><div><div className="hero-kicker">Employee workspace</div><h1>{item.label}</h1></div><label className="employee-filter">Filter rows<input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Search visible results" /></label></header>
-    {queries.isPending && <p role="status">Loading current records…</p>}{queries.isError && <div role="alert" className="inline-error">{queries.error instanceof ApiError && queries.error.status === 403 ? 'This account cannot access these records in the active workspace.' : 'The service is unavailable. Your current page data was not changed.'}<button onClick={() => void queries.refetch()}>Retry</button></div>}
+  const notificationEntry = queries.data?.find(({ path }) => path.startsWith('/api/v1/notifications'));
+  const notificationList = notificationEntry?.payload;
+  const requestListEntry = queries.data?.find(({ path }) => path.split('?')[0] === requestListPath);
+  const leaveTypesEntry = queries.data?.find(({ path }) => path.split('?')[0] === '/api/v1/leave/types');
+  const salaryDocumentsEntry = queries.data?.find(({ path }) => path.includes('/salary-documents'));
+  const cardPaths = queries.data?.filter(({ path }) => !path.includes('/salary-documents') && !path.includes('/tcr/daily/') && !path.endsWith('/me/mfa') && !path.endsWith('/me/login-geofence-exemptions') && !(item.path === '/leave-calendar' && path.split('?')[0] === '/api/v1/calendar') && !(item.path === '/leave' && path.split('?')[0] === '/api/v1/leave/types')) ?? [];
+  return <main className="employee-module"><header className="hero compact"><div><div className="hero-kicker">Employee workspace</div><h1>{item.label}</h1>{pageDescription && <p>{pageDescription}</p>}</div><label className="employee-filter">Filter rows<input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Search visible results" /></label></header>
+    <LocationNoticeBanner />
+    {queries.isPending && <p role="status" className="dashboard-empty">Loading current records…</p>}{queries.isError && <div role="alert" className="inline-error">{queries.error instanceof ApiError && queries.error.status === 403 ? 'This account cannot access these records in the active workspace.' : 'The service is unavailable. Your current page data was not changed.'}<button onClick={() => void queries.refetch()}>Retry</button></div>}
     {item.path === '/leave-calendar' && <MonthlyCalendarCard filter={filter} />}
-    {item.path === '/leave' && leaveTypesPayload && <LeaveTypesCard value={leaveTypesPayload} filter={filter} />}
-    {cardPaths.map(({ path, payload }) => <DataCard key={path} path={path} value={payload} filter={filter} />)}
+    {item.path === '/leave' && <LeaveTypesCard value={leaveTypesEntry?.payload} filter={filter} pending={queries.isPending} error={leaveTypesEntry?.error ?? null} onRetry={() => void queries.refetch()} />}
+    {cardPaths.map(({ path, payload, error }) => error ? <section className="glass-card" key={path}><p role="alert" className="status error">This section could not be loaded: {error}</p><button type="button" className="secondary-button" onClick={() => void queries.refetch()}>Retry</button></section> : <DataCard key={path} path={path} value={payload} filter={filter} />)}
     {item.path === '/policies' && <EmployeePolicyLibrary />}
-    {item.path === '/notifications' && <NotificationActions notifications={notificationList} onChanged={() => void queries.refetch()} />}
+    {item.path === '/sessions' && <MySessionsPanel />}
+    {item.path === '/notifications' && <NotificationActions notifications={notificationList} pending={queries.isPending} error={notificationEntry?.error ?? null} onRetry={() => void queries.refetch()} onChanged={() => void queries.refetch()} />}
     {item.path === '/profile' && user.employee?.id && <ProfileEditor employeeId={user.employee.id} onSaved={() => void queries.refetch()} />}
-    {item.path === '/salary' && user.employee?.id && <SalaryDocumentDownloads employeeId={user.employee.id} documents={queries.data?.find(({ path }) => path.includes('/salary-documents'))?.payload.data} />}
+    {item.path === '/salary' && user.employee?.id && <SalaryDocumentDownloads employeeId={user.employee.id} documents={salaryDocumentsEntry?.payload.data} pending={queries.isPending} error={salaryDocumentsEntry?.error ?? null} onRetry={() => void queries.refetch()} />}
+    {item.path === '/salary' && <OwnApprovedIncentives />}
+    {item.path === '/assets' && <AssetDocumentsPanel assetIds={records(queries.data?.find(({ path }) => path.split('?')[0].endsWith('/assets'))?.payload.data).map((row) => Number((row as Record<string, unknown>).asset_id)).filter((id) => Number.isSafeInteger(id) && id > 0)} />}
     {item.path === '/security' && <MfaControls />}
     {item.path === '/security' && <EmployeeLocationExemption />}
-    {['/leave','/wfh','/overtime','/on-duty','/meetings'].includes(item.path) && <ExistingRequestActions kind={item.path} requests={requestList} onDone={() => void queries.refetch()} />}
-    {paths.length === 0 && <section className="glass-card"><p>No records are available for this section.</p></section>}
+    {['/leave','/wfh','/overtime','/on-duty','/meetings'].includes(item.path) && <ExistingRequestActions kind={item.path} requests={requestList} pending={queries.isPending} error={requestListEntry?.error ?? null} onRetry={() => void queries.refetch()} onDone={() => void queries.refetch()} />}
+    {paths.length === 0 && item.path === '/profile' && !user.employee?.id && <section className="glass-card"><p role="alert" className="status error">No employee record is linked to this account yet, so there is no profile to show. Ask HR or Admin to link your employee record, then sign in again.</p></section>}
+    {paths.length === 0 && item.path !== '/sessions' && item.path !== '/profile' && <section className="glass-card"><p className="dashboard-empty">No records are available for this section.</p></section>}
     {kind && <section className="glass-card"><RequestForm kind={kind} onDone={() => { void queries.refetch(); void client.invalidateQueries({ queryKey: ['workspace-dashboard'] }); }} /></section>}
     {item.path === '/tasks' && user.employee?.id && <TaskTimer
       employeeId={user.employee.id}
       onChanged={() => void queries.refetch()}
     />}
     {(item.path === '/projects' || item.path === '/tasks') && <EmployeeProjectDashboardPanel onChanged={() => { void queries.refetch(); void client.invalidateQueries({ queryKey: ['workspace-dashboard'] }); }} />}
+    {item.path === '/projects' && <ProjectExtensionPanel />}
     {item.path === '/attendance' && <AttendanceCorrection onDone={() => void queries.refetch()} />}
-    {item.path === '/attendance' && <AttendanceControls assignedOfficeId={user.employee?.office_id ?? null} assignedOfficeName={user.employee?.office ?? null} onChanged={() => void queries.refetch()} />}
+    {item.path === '/attendance' && <AttendanceControls employeeId={user.employee?.id ?? null} assignedOfficeId={user.employee?.office_id ?? null} assignedOfficeName={user.employee?.office ?? null} onChanged={() => void queries.refetch()} />}
     {item.path === '/work-summary' && <SessionSummaryEditor />}
     {item.path === '/tcr' && user.employee?.id && <TcrEditor employeeId={user.employee.id} onSaved={() => void queries.refetch()} />}
   </main>;
@@ -691,8 +745,8 @@ function EmployeeProjectDashboardPanel({ onChanged }: { onChanged: () => void })
   const totalTaskPages = tasksMeta ? Math.max(1, Math.ceil(tasksMeta.total / Math.max(1, tasksMeta.per_page))) : 1;
 
   return (
-    <section className="glass-card" style={{ display: 'grid', gap: 16 }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+    <section className="glass-card employee-data-card">
+      <div className="att-card-header">
         <div>
           <h2>Employee Project Dashboard</h2>
           <p className="status">
@@ -703,7 +757,7 @@ function EmployeeProjectDashboardPanel({ onChanged }: { onChanged: () => void })
         <button type="button" className="secondary-button" onClick={() => void dash.refetch()}>Refresh</button>
       </div>
 
-      {dash.isPending && <p role="status">Loading project dashboard…</p>}
+      {dash.isPending && <p role="status" className="dashboard-empty">Loading project dashboard…</p>}
       {dash.isError && <div role="alert" className="status error">Unable to load project dashboard. <button type="button" className="secondary-button" onClick={() => void dash.refetch()}>Retry</button></div>}
 
       {summary && (
@@ -725,21 +779,21 @@ function EmployeeProjectDashboardPanel({ onChanged }: { onChanged: () => void })
       </div>
 
       <h3>Assigned Projects</h3>
-      {projects.length === 0 ? <p className="status">No projects match this filter.</p> : (
+      {projects.length === 0 ? <p className="dashboard-empty">No projects match this filter.</p> : (
         <div className="role-panel-grid">
           {projects.map((proj) => (
-            <article key={proj.project_id} className="glass-card" style={{ padding: 14 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center' }}>
-                <strong>{proj.project_code ? `${proj.project_code} · ` : ''}{proj.name}</strong>
-                <span>{formatEnumText(proj.status)}</span>
+            <article key={proj.project_id} className="data-card-item">
+              <div className="data-card-head">
+                <strong className="data-card-title">{proj.project_code ? `${proj.project_code} · ` : ''}{proj.name}</strong>
+                <span className={`role-field role-status-badge status-${String(proj.status).replaceAll('_', '-')}`}>{formatEnumText(proj.status)}</span>
               </div>
-              {proj.client_or_partner && <small>Client: {proj.client_or_partner}</small>}
-              <p style={{ margin: '6px 0' }}>
+              {proj.client_or_partner && <span className="att-flag-chip">Client: <b>{proj.client_or_partner}</b></span>}
+              <p>
                 <strong>PM:</strong> {proj.project_manager ? `${proj.project_manager.name}${proj.project_manager.official_email ? ` (${proj.project_manager.official_email})` : ''}` : 'Not assigned'}
               </p>
-              <p style={{ margin: '6px 0' }}><strong>Responsibilities:</strong> {proj.responsibilities || proj.project_role || 'Team Member'}</p>
-              <p style={{ margin: '6px 0' }}><strong>Timeline:</strong> {proj.starts_on ? formatDateOnly(proj.starts_on) : '—'} – {proj.ends_on ? formatDateOnly(proj.ends_on) : '—'}</p>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <p><strong>Responsibilities:</strong> {proj.responsibilities || proj.project_role || 'Team Member'}</p>
+              <p><strong>Timeline:</strong> {proj.starts_on ? formatDateOnly(proj.starts_on) : '—'} – {proj.ends_on ? formatDateOnly(proj.ends_on) : '—'}</p>
+              <div className="role-inline">
                 <progress max={100} value={proj.completion_percent} style={{ flex: 1 }} />
                 <span>{proj.completion_percent}%</span>
               </div>
@@ -749,34 +803,34 @@ function EmployeeProjectDashboardPanel({ onChanged }: { onChanged: () => void })
       )}
 
       <h3>Deliverables</h3>
-      {deliverables.length === 0 ? <p className="status">No deliverables configured for your assigned projects.</p> : (
+      {deliverables.length === 0 ? <p className="dashboard-empty">No deliverables configured for your assigned projects.</p> : (
         <div className="employee-table-wrap"><table><thead><tr><th>Deliverable</th><th>Project</th><th>Due date</th><th>Status</th></tr></thead><tbody>
           {deliverables.map((del) => (
-            <tr key={del.id}><td>{del.title}</td><td>{projectMap.get(del.project_id) ?? `Project ${del.project_id}`}</td><td>{del.due_on ? formatDateOnly(del.due_on) : '—'}</td><td>{formatEnumText(del.status)}</td></tr>
+            <tr key={del.id}><td><strong className="role-record-title">{del.title}</strong></td><td>{projectMap.get(del.project_id) ?? `Project ${del.project_id}`}</td><td>{del.due_on ? formatDateOnly(del.due_on) : '—'}</td><td><span className={`role-field role-status-badge status-${String(del.status).replaceAll('_', '-')}`}>{formatEnumText(del.status)}</span></td></tr>
           ))}
         </tbody></table></div>
       )}
 
       <h3>Tasks &amp; Pending Work</h3>
-      {tasks.length === 0 ? <p className="status">No tasks match your current filters.</p> : (
-        <div style={{ display: 'grid', gap: 10 }}>
+      {tasks.length === 0 ? <p className="dashboard-empty">No tasks match your current filters.</p> : (
+        <div className="data-card-list">
           {tasks.map((task) => {
             const draftPct = progressDrafts[task.id] ?? task.completion_percent;
             const isOverdue = task.deadline_flag === 'overdue' || task.effective_status === 'delayed';
             return (
-              <article key={task.id} className="glass-card" style={{ padding: 14, borderColor: isOverdue ? '#c0392b' : undefined }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+              <article key={task.id} className="data-card-item" style={isOverdue ? { borderColor: 'rgba(239, 68, 68, .45)' } : undefined}>
+                <div className="data-card-head">
                   <div>
-                    <strong>{task.title}</strong> · <small>{projectMap.get(task.project_id) ?? `Project ${task.project_id}`}</small>
-                    {task.description && <p style={{ margin: '4px 0' }}>{task.description}</p>}
+                    <strong className="data-card-title">{task.title}</strong> · <small>{projectMap.get(task.project_id) ?? `Project ${task.project_id}`}</small>
+                    {task.description && <p className="notif-body">{task.description}</p>}
                   </div>
-                  <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                    <span>Priority: <strong>{formatEnumText(task.priority)}</strong></span>
-                    <span>Status: <strong>{formatEnumText(task.effective_status)}</strong></span>
+                  <div className="role-inline">
+                    <span>Priority: <strong className={`role-field role-status-badge status-${String(task.priority).replaceAll('_', '-')}`}>{formatEnumText(task.priority)}</strong></span>
+                    <span>Status: <strong className={`role-field role-status-badge status-${String(task.effective_status).replaceAll('_', '-')}`}>{formatEnumText(task.effective_status)}</strong></span>
                     {task.due_on && <span>Due: <strong>{formatDateOnly(task.due_on)}</strong>{task.deadline_flag && task.deadline_flag !== 'on_track' ? ` (${formatEnumText(task.deadline_flag)})` : ''}</span>}
                   </div>
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 8, flexWrap: 'wrap' }}>
+                <div className="role-inline">
                   <progress max={100} value={task.completion_percent} style={{ flex: 1, minWidth: 120 }} />
                   <span>{task.completion_percent}%</span>
                   {['not_started', 'in_progress', 'pending_review'].includes(task.status) && (
@@ -787,7 +841,7 @@ function EmployeeProjectDashboardPanel({ onChanged }: { onChanged: () => void })
                   )}
                 </div>
                 {task.status !== 'completed' && (
-                  <div className="employee-actions" style={{ marginTop: 8, flexWrap: 'wrap' }}>
+                  <div className="employee-actions">
                     {['not_started', 'on_hold', 'delayed'].includes(task.status) && (
                       <button type="button" className="secondary-button" disabled={changeStatus.isPending} onClick={() => changeStatus.mutate({ projectId: task.project_id, taskId: task.id, status: 'in_progress' })}>Start / Resume</button>
                     )}
@@ -808,7 +862,7 @@ function EmployeeProjectDashboardPanel({ onChanged }: { onChanged: () => void })
           {totalTaskPages > 1 && (
             <div className="employee-actions">
               <button type="button" className="secondary-button" disabled={taskPage <= 1} onClick={() => setTaskPage((p) => Math.max(1, p - 1))}>Previous</button>
-              <span>Page {taskPage} of {totalTaskPages}</span>
+              <span className="att-flag-chip">Page <b>{taskPage}</b> of <b>{totalTaskPages}</b></span>
               <button type="button" className="secondary-button" disabled={taskPage >= totalTaskPages} onClick={() => setTaskPage((p) => p + 1)}>Next</button>
             </div>
           )}
@@ -824,15 +878,10 @@ function TaskTimer({ employeeId, onChanged }: { employeeId: number; onChanged: (
   const projects = useQuery({ queryKey: ['employee-task-timer-projects'], queryFn: async () => { const page = await pagedRecords('/api/v1/projects'); return { options: projectOptionsFromResponse(page.rows), truncated: page.truncated }; } });
   const tasks = useQuery({ queryKey: ['employee-task-timer-tasks', project, employeeId], enabled: Boolean(project), queryFn: async () => { const page = await pagedRecords(`/api/v1/projects/${Number(project)}/tasks?assignee_employee_id=${employeeId}`); return { options: taskOptionsFromResponse(page.rows, employeeId), truncated: page.truncated }; } });
   const current = useQuery({ queryKey: ['employee-task-timer'], queryFn: () => api<{data?: Record<string, unknown> | null}>('/api/v1/attendance/me/task-time/current'), refetchInterval: 15_000 });
-  const desktopReadiness = useQuery({
-    queryKey: ['desktop-readiness-status'],
-    queryFn: () => api<{data?: {connected?: boolean; state?: string; message?: string}}>('/api/v1/desktop/status'),
-    enabled: employeeId > 0,
-    staleTime: 5_000,
-    refetchIntervalInBackground: false,
-    retry: false,
-  });
-  const desktopHeartbeatFresh = desktopReadiness.data?.data?.connected === true;
+  // Shared readiness truth — same resolver as App banner/topbar and the
+  // EmployeeWorkspace clock-in gate.
+  const { query: desktopReadinessQuery, readiness: desktopReadiness } = useDesktopReadiness({ enabled: employeeId > 0 });
+  const desktopHeartbeatFresh = desktopReadiness.connected;
   const active = current.data?.data;
   const currentProject = Number(active?.project_id ?? 0);
   const currentTask = Number(active?.project_task_id ?? 0);
@@ -855,7 +904,7 @@ function TaskTimer({ employeeId, onChanged }: { employeeId: number; onChanged: (
   const selectedProject = Number(project);
   const selectedTask = Number(task);
   const canSelect = selectedProject > 0 && selectedTask > 0 && !act.isPending;
-  const canStartOrResume = canSelect && !current.isPending && !current.isError && desktopReadiness.isSuccess && desktopHeartbeatFresh;
+  const canStartOrResume = canSelect && !current.isPending && !current.isError && desktopReadinessQuery.isSuccess && desktopHeartbeatFresh;
   const canCurrent = currentProject > 0 && currentTask > 0 && !act.isPending;
   const selectedProjectName = projects.data?.options.find((item) => item.id === currentProject)?.name;
   const activeTaskTitle = typeof active?.task_title === 'string'
@@ -868,7 +917,7 @@ function TaskTimer({ employeeId, onChanged }: { employeeId: number; onChanged: (
   return <section className="glass-card employee-action-form">
     <div className="att-card-header">
       <h2>Task timer</h2>
-      {desktopReadiness.isError
+      {desktopReadinessQuery.isError
         ? <span className="role-field role-status-badge status-rejected">Desktop unavailable</span>
         : !desktopHeartbeatFresh
           ? <span className="role-field role-status-badge status-pending">Desktop offline</span>
@@ -880,21 +929,23 @@ function TaskTimer({ employeeId, onChanged }: { employeeId: number; onChanged: (
       <span className="att-stat-label">Timer status</span>
       <strong className="att-stat-value">{current.isPending ? 'Loading timer…' : current.isError ? 'Current timer could not be verified.' : activeTimerSummary}</strong>
     </div>
-    {current.isError && <p role="alert">Timer state is unavailable; start, resume, pause and stop are disabled until it can be checked. <button onClick={() => void current.refetch()}>Retry</button></p>}
-    {desktopReadiness.isError && <p role="alert">EEV Workforce Desktop status could not be verified. Start, resume and switch stay disabled until status is available. <button onClick={() => void desktopReadiness.refetch()}>Retry</button></p>}
-    {!desktopReadiness.isError && !desktopHeartbeatFresh && <p role="status">{desktopReadiness.data?.data?.message ?? 'To start, resume or switch a task timer, pair and connect EEV Workforce Desktop. Pause and stop remain available for a running timer.'}</p>}
-    {projects.isError && <p role="alert">Assigned projects could not be loaded. <button onClick={() => void projects.refetch()}>Retry</button></p>}
+    {current.isError && <p role="alert" className="inline-error">Timer state is unavailable; start, resume, pause and stop are disabled until it can be checked. <button onClick={() => void current.refetch()}>Retry</button></p>}
+    {desktopReadinessQuery.isError && <p role="alert" className="inline-error">E2V Workforce Desktop status could not be verified. Start, resume and switch stay disabled until status is available. <button onClick={() => void desktopReadinessQuery.refetch()}>Retry</button></p>}
+    {!desktopReadinessQuery.isError && !desktopHeartbeatFresh && <p role="status" className="form-note">{desktopReadiness.reason === 'device_mismatch'
+      ? 'A different E2V desktop is connected, not the one bound to this browser. Connect this device from the desktop banner to start, resume or switch a task timer. Pause and stop remain available for a running timer.'
+      : desktopReadiness.message ?? 'To start, resume or switch a task timer, pair and connect E2V Workforce Desktop. Pause and stop remain available for a running timer.'}</p>}
+    {projects.isError && <p role="alert" className="inline-error">Assigned projects could not be loaded. <button onClick={() => void projects.refetch()}>Retry</button></p>}
     <div className="att-controls-row">
       <label>Active project<select value={project} onChange={(e) => { setProject(e.target.value); setTask(''); }} disabled={projects.isPending || act.isPending}><option value="">Choose a project</option>{projects.data?.options.map((item) => <option key={item.id} value={item.id}>{item.project_code ? `${item.project_code} · ` : ''}{item.name}</option>)}</select></label>
-      <label>Assigned task<select value={task} onChange={(e) => setTask(e.target.value)} disabled={!project || tasks.isPending || act.isPending}><option value="">{!project ? 'Select a project first' : tasks.isPending ? 'Loading assigned tasks…' : 'Choose an assigned task'}</option>{tasks.data?.options.map((item) => <option key={item.id} value={item.id}>{item.task_code ? `${item.task_code} · ` : ''}{item.title} ({item.status.replaceAll('_', ' ')})</option>)}</select></label>
+      <label>Assigned task<select value={task} onChange={(e) => setTask(e.target.value)} disabled={!project || tasks.isPending || act.isPending}><option value="">{!project ? 'Select a project first' : tasks.isPending ? 'Loading assigned tasks…' : 'Choose an assigned task'}</option>{tasks.data?.options.map((item) => <option key={item.id} value={item.id}>{item.task_code ? `${item.task_code} · ` : ''}{item.title} ({formatEnumText(item.status)})</option>)}</select></label>
     </div>
-    {tasks.isError && <p role="alert">Tasks for this project could not be loaded. <button onClick={() => void tasks.refetch()}>Retry</button></p>}
-    <div className="employee-actions"><button className="primary-button" disabled={!canStartOrResume} onClick={() => act.mutate({ action: 'start', projectId: selectedProject, taskId: selectedTask })}>Start</button><button disabled={!canStartOrResume} onClick={() => act.mutate({ action: 'resume', projectId: selectedProject, taskId: selectedTask })}>Resume</button>
-      <button disabled={!canCurrent} onClick={() => act.mutate({ action: 'pause', projectId: currentProject, taskId: currentTask })}>Pause</button><button disabled={!canCurrent} onClick={() => act.mutate({ action: 'stop', projectId: currentProject, taskId: currentTask })}>Stop</button>
-      <button disabled={!canCurrent || !canStartOrResume || (currentProject === selectedProject && currentTask === selectedTask)} onClick={() => act.mutate({ action: 'switch', projectId: currentProject, taskId: currentTask })}>Switch task</button></div>
-    {projects.data?.truncated && <p>Showing the first 1,000 visible projects. Ask an authorized manager to narrow your active assignments.</p>}
-    {tasks.data?.truncated && <p>Showing the first 1,000 eligible tasks in this project. Ask an authorized manager to narrow task assignments.</p>}
-    {projects.data?.options.length === 0 && !projects.isPending && <p>No active assigned projects are available.</p>}{tasks.data?.options.length === 0 && project && !tasks.isPending && <p>No eligible employee-assigned tasks are available in this project.</p>}{notice && <p role="status">{notice}</p>}</section>;
+    {tasks.isError && <p role="alert" className="inline-error">Tasks for this project could not be loaded. <button onClick={() => void tasks.refetch()}>Retry</button></p>}
+    <div className="employee-actions"><button className="primary-button" disabled={!canStartOrResume} onClick={() => act.mutate({ action: 'start', projectId: selectedProject, taskId: selectedTask })}>Start</button><button className="secondary-button" disabled={!canStartOrResume} onClick={() => act.mutate({ action: 'resume', projectId: selectedProject, taskId: selectedTask })}>Resume</button>
+      <button className="secondary-button" disabled={!canCurrent} onClick={() => act.mutate({ action: 'pause', projectId: currentProject, taskId: currentTask })}>Pause</button><button className="secondary-button" disabled={!canCurrent} onClick={() => act.mutate({ action: 'stop', projectId: currentProject, taskId: currentTask })}>Stop</button>
+      <button className="secondary-button" disabled={!canCurrent || !canStartOrResume || (currentProject === selectedProject && currentTask === selectedTask)} onClick={() => act.mutate({ action: 'switch', projectId: currentProject, taskId: currentTask })}>Switch task</button></div>
+    {projects.data?.truncated && <p className="form-note">Showing the first 1,000 visible projects. Ask an authorized manager to narrow your active assignments.</p>}
+    {tasks.data?.truncated && <p className="form-note">Showing the first 1,000 eligible tasks in this project. Ask an authorized manager to narrow task assignments.</p>}
+    {projects.data?.options.length === 0 && !projects.isPending && <p className="dashboard-empty">No active assigned projects are available.</p>}{tasks.data?.options.length === 0 && project && !tasks.isPending && <p className="dashboard-empty">No eligible employee-assigned tasks are available in this project.</p>}{notice && <p role={act.isError ? 'alert' : 'status'} className={act.isError ? 'status error' : 'status'}>{notice}</p>}</section>;
 }
 
 function AttendanceCorrection({ onDone }: { onDone: () => void }) {
@@ -915,8 +966,8 @@ function AttendanceCorrection({ onDone }: { onDone: () => void }) {
   }, onSuccess: () => { setNotice('Correction request submitted.'); void queryClient.invalidateQueries({ queryKey: ['employee-attendance-option-days'] }); onDone(); }, onError: (e) => setNotice(e instanceof ApiError ? e.message : 'Correction request failed.') });
   const formatTime = (value: string | null) => value ? new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Kolkata' }).format(new Date(value)) : 'Time not recorded';
   return <section className="glass-card employee-action-form"><h2>Request attendance correction</h2>
-    {history.isError && <p role="alert">Your attendance history could not be loaded. A correction request cannot be linked to a valid session.</p>}
-    {history.isPending && <p role="status">Loading your attendance days…</p>}
+    {history.isError && <p role="alert" className="inline-error">Your attendance history could not be loaded. A correction request cannot be linked to a valid session.</p>}
+    {history.isPending && <p role="status" className="dashboard-empty">Loading your attendance days…</p>}
     <form onSubmit={(e) => { e.preventDefault(); mutation.mutate(); }}>
       <label>Attendance day<select required value={fields.attendance_day_id} disabled={history.isPending || history.isError} onChange={(e) => setFields({ ...fields, attendance_day_id: e.target.value, attendance_session_id: '' })}><option value="">Choose a work date</option>{days.map((day) => <option key={day.id} value={day.id}>{formatDateOnly(day.work_date)}</option>)}</select></label>
       <label>Attendance session<select required value={fields.attendance_session_id} disabled={!selectedDay} onChange={(e) => setFields({ ...fields, attendance_session_id: e.target.value })}><option value="">Choose a session</option>{selectedDay?.sessions.map((session) => <option key={session.id} value={session.id}>{formatTime(session.check_in_at_utc)}</option>)}</select></label>
@@ -924,20 +975,40 @@ function AttendanceCorrection({ onDone }: { onDone: () => void }) {
       <label>Action<select value={fields.action} onChange={(e) => setFields({ ...fields, action: e.target.value })}><option value="change">Change</option><option value="add">Add</option><option value="remove">Remove</option></select></label>
       {fields.action !== 'remove' && <label>Proposed time (Asia/Kolkata)<input required type="datetime-local" value={fields.proposed_at_utc} onChange={(e) => setFields({ ...fields, proposed_at_utc: e.target.value })} /></label>}
       <label>Reason<textarea required minLength={3} value={fields.reason} onChange={(e) => setFields({ ...fields, reason: e.target.value })} /></label>
-      <button disabled={mutation.isPending || history.isPending || history.isError || !selectedDay?.sessions.length}>{mutation.isPending ? 'Submitting…' : 'Submit correction request'}</button>
-    </form>{notice && <p role={mutation.isError ? 'alert' : 'status'}>{notice}</p>}</section>;
+      <div className="employee-actions"><button className="primary-button" disabled={mutation.isPending || history.isPending || history.isError || !selectedDay?.sessions.length}>{mutation.isPending ? 'Submitting…' : 'Submit correction request'}</button></div>
+    </form>{notice && <p role={mutation.isError ? 'alert' : 'status'} className={mutation.isError ? 'status error' : 'status'}>{notice}</p>}</section>;
 }
 
-function AttendanceControls({ assignedOfficeId, assignedOfficeName, onChanged }: { assignedOfficeId: number | null; assignedOfficeName: string | null; onChanged: () => void }) {
+function AttendanceControls({ employeeId, assignedOfficeId, assignedOfficeName, onChanged }: { employeeId: number | null; assignedOfficeId: number | null; assignedOfficeName: string | null; onChanged: () => void }) {
   const [mode, setMode] = useState(() => (assignedOfficeId ? 'office' : 'remote')); const [sessionId, setSessionId] = useState(''); const [breakId, setBreakId] = useState(''); const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false); const [workMode, setWorkMode] = useState('SYSTEM_WORK'); const [category, setCategory] = useState(''); const [description, setDescription] = useState('');
+  // Mandatory logout work summary: ending a session first opens the
+  // task-wise summary form; the server rejects clock-out without it.
+  const [summaryOpen, setSummaryOpen] = useState(false); const [summaryError, setSummaryError] = useState<string | null>(null);
+  const [summaryFieldErrors, setSummaryFieldErrors] = useState<Record<string, string[]> | null>(null);
+  const [noticeError, setNoticeError] = useState(false);
   const queryClient = useQueryClient();
+  const { readiness: desktopReadiness, refetchReadiness } = useDesktopReadiness();
   const history = useQuery({ queryKey: ['employee-attendance-option-days'], queryFn: () => api<PageData>(attendanceHistoryEndpoint()) });
+  const officeHoursQuery = useQuery({
+    queryKey: ['office-hours'],
+    queryFn: () => api<{ data?: OfficeHoursInfo }>('/api/v1/office-hours'),
+    staleTime: 60_000,
+    refetchInterval: 60_000,
+    retry: false,
+  });
   const days = attendanceDaysFromResponse(history.data?.data);
   const activeSessions = days.flatMap((day) => day.sessions.filter((session) => session.check_in_at_utc !== null && session.check_out_at_utc === null)
-    .map((session) => ({ ...session, work_date: day.work_date })));
+    .map((session) => ({ ...session, work_date: day.work_date, day_id: day.id })));
   const selectedSession = activeSessions.find((session) => String(session.id) === sessionId);
+  const isOvertimeSession = isOvertimeSessionFor(selectedSession?.check_in_at_utc, officeHoursQuery.data?.data);
   const activeBreaks = selectedSession?.breaks.filter((item) => item.ended_at_utc === null) ?? [];
+  useEffect(() => {
+    if (!sessionId && activeSessions.length === 1) setSessionId(String(activeSessions[0].id));
+  }, [sessionId, activeSessions]);
+  useEffect(() => {
+    if (!breakId && activeBreaks.length === 1) setBreakId(String(activeBreaks[0].id));
+  }, [breakId, activeBreaks]);
   async function location() {
     try {
       return await captureLoginLocation();
@@ -945,23 +1016,99 @@ function AttendanceControls({ assignedOfficeId, assignedOfficeName, onChanged }:
       throw new Error(formatLocationCaptureError(error), { cause: error });
     }
   }
-  async function act(action: 'start'|'end'|'break'|'end-break') {
-    setBusy(true); setNotice('');
+  async function act(action: 'start'|'end'|'break'|'end-break', workSummary?: LogoutWorkSummaryEntry[], overtimeNote = '') {
+    setBusy(true); setNotice(''); setNoticeError(false);
     try {
+      let outcomeNote = '';
       if (action === 'start') {
-        const loc = await location();
-        const result = await api<{ data?: { id?: number } }>('/api/v1/attendance/work-sessions', { method: 'POST', body: JSON.stringify({ work_mode: mode, ...(mode === 'office' ? { office_id: assignedOfficeId } : {}), location: loc }) });
+        // Shared clock-in gate with a fresh recheck before POST (same
+        // as the dashboard): mismatch/stale/error blocks with a reason.
+        const freshReadiness = await refetchReadiness();
+        if (!freshReadiness.connected) {
+          throw new Error(freshReadiness.reason === 'device_mismatch'
+            ? 'Clock-in blocked — a different desktop is connected, not the one bound to this browser. Connect this device from the desktop banner, then clock in.'
+            : `Clock-in blocked — ${freshReadiness.message ?? 'E2V Workforce Desktop is not connected. Connect it from the desktop banner, then clock in.'}`);
+        }
+        // Mirror the dashboard flow (overnight audit 2026-12-14): POST
+        // without location first — outside the shift the server needs
+        // none and the browser must not prompt — capture only on a 422
+        // location validation error (inside shift).
+        const postStart = (loc?: Awaited<ReturnType<typeof location>>) =>
+          api<{ data?: { id?: number } }>('/api/v1/attendance/work-sessions', {
+            method: 'POST',
+            body: JSON.stringify({
+              work_mode: mode,
+              activity_mode: 'SYSTEM_WORK',
+              ...(mode === 'office' && assignedOfficeId ? { office_id: assignedOfficeId } : {}),
+              ...(loc ? { location: loc } : {}),
+            }),
+          });
+        let result: Awaited<ReturnType<typeof postStart>>;
+        try {
+          result = await postStart();
+        } catch (error) {
+          const needsLocation = error instanceof ApiError && error.status === 422
+            && Array.isArray(error.errors?.location) && error.errors.location.length > 0;
+          if (!needsLocation) throw error;
+          result = await postStart(await location());
+        }
         if (result.data?.id) setSessionId(String(result.data.id));
       } else if (action === 'end') {
-        const loc = await location(); await api(`/api/v1/attendance/work-sessions/${Number(sessionId)}/end`, { method: 'POST', body: JSON.stringify({ location: loc }) });
+        // The task-wise work summary is mandatory (server 422s without it
+        // and adds the entries to the day's TCR draft). Clock-out NEVER
+        // requires location (whoever clocked in can always clock out) —
+        // no location capture or retry here.
+        const result = await api<{ data?: { work_summary_outcome?: { note?: string } } }>(`/api/v1/attendance/work-sessions/${Number(sessionId)}/end`, {
+          method: 'POST',
+          body: JSON.stringify({ work_summary: workSummary ?? [] }),
+        });
+        outcomeNote = result.data?.work_summary_outcome?.note ? ` ${result.data.work_summary_outcome.note}` : '';
+        setSummaryOpen(false); setSummaryError(null); setSummaryFieldErrors(null);
+        // After-hours overtime logout (dashboard parity): the session just
+        // closed, so the collected work description becomes the overtime
+        // request sent to the Team Lead (fallback: direct manager).
+        // Local pending report: only sent after a successful end, and
+        // discarded (cleared) if the end is rejected — see catch below.
+        const pendingOvertimeReport = isOvertimeSession && selectedSession
+          ? {
+            dayId: selectedSession.day_id,
+            sessionId: selectedSession.id,
+            workSummary: composeOvertimeReport(workSummary ?? [], overtimeNote),
+          }
+          : null;
+        if (pendingOvertimeReport) {
+          try {
+            await api('/api/v1/overtime/requests/logout-report', {
+              method: 'POST',
+              body: JSON.stringify({
+                attendance_day_id: pendingOvertimeReport.dayId,
+                attendance_session_ids: [pendingOvertimeReport.sessionId],
+                work_summary: pendingOvertimeReport.workSummary,
+              }),
+            });
+            outcomeNote = `${outcomeNote} Your overtime report was sent to your Team Lead for approval — it counts as overtime once approved.`;
+          } catch (reportError) {
+            outcomeNote = `${outcomeNote} The overtime report could not be sent (${reportError instanceof ApiError ? reportError.message : 'unknown error'}). Submit it from the Overtime page.`;
+          }
+        }
       } else if (action === 'break') {
         const result = await api<{ data?: { id?: number } }>(`/api/v1/attendance/work-sessions/${Number(sessionId)}/breaks`, { method: 'POST', body: JSON.stringify({ break_type: 'unscheduled' }) });
         if (result.data?.id) setBreakId(String(result.data.id));
       } else await api(`/api/v1/attendance/work-sessions/${Number(sessionId)}/breaks/${Number(breakId)}/end`, { method: 'POST', body: '{}' });
       await history.refetch();
       await queryClient.invalidateQueries({ queryKey: ['employee-attendance-option-days'] });
-      setNotice('Attendance change recorded by the server.'); onChanged();
-    } catch (error) { setNotice(error instanceof ApiError ? error.message : error instanceof Error ? error.message : 'Attendance action failed.'); }
+      setNotice(`Attendance change recorded by the server.${outcomeNote}`); onChanged();
+    } catch (error) {
+      const message = error instanceof ApiError ? error.message : error instanceof Error ? error.message : 'Attendance action failed.';
+      // A rejected clock-out keeps the summary form open with the server's
+      // message inside it (row errors mapped onto entries); the session is
+      // still open on the server and no overtime report may linger.
+      if (action === 'end') {
+        setSummaryError(message);
+        setSummaryFieldErrors(error instanceof ApiError ? error.errors ?? null : null);
+      }
+      setNotice(message); setNoticeError(true);
+    }
     finally { setBusy(false); }
   }
   async function switchMode() {
@@ -978,48 +1125,72 @@ function AttendanceControls({ assignedOfficeId, assignedOfficeName, onChanged }:
       {mode === 'office' && <span className="att-flag-chip">Office: <b>{assignedOfficeName ?? (assignedOfficeId ? `Office ${assignedOfficeId}` : 'Unassigned')}</b></span>}
     </div>
     <p className="status" style={{ margin: 0 }}>Location is captured only when an attendance action is submitted. Server geofence and WFH checks remain authoritative.</p>
-    {history.isError && <p role="alert">Active attendance could not be verified; session actions are disabled. <button type="button" onClick={() => void history.refetch()}>Retry</button></p>}
+    {history.isError && <p role="alert" className="inline-error">Active attendance could not be verified; session actions are disabled. <button type="button" onClick={() => void history.refetch()}>Retry</button></p>}
     {activeSessions.length === 0 ? (
       <div className="att-controls-row">
         <label>Work mode<select value={mode} onChange={(e) => setMode(e.target.value)}><option value="office">Office</option><option value="remote">Remote</option><option value="field">Field</option></select></label>
-        <button type="button" className="primary-button" disabled={busy || history.isPending || history.isError || (mode === 'office' && assignedOfficeId === null)} onClick={() => void act('start')}>Start work session</button>
+        <button type="button" className="primary-button" disabled={busy || history.isPending || history.isError || !desktopReadiness.connected || (mode === 'office' && assignedOfficeId === null)} title={!desktopReadiness.connected ? 'Connect E2V Workforce Desktop before clocking in.' : undefined} onClick={() => void act('start')}>Start work session</button>
+        {!desktopReadiness.connected && <p role="status" className="form-note">Clock-in is blocked — {desktopReadiness.reason === 'device_mismatch' ? 'a different desktop is connected, not the one bound to this browser. Connect this device from the desktop banner.' : desktopReadiness.message ?? 'E2V Workforce Desktop must be paired, open and connected before clock-in.'}</p>}
       </div>
     ) : (
       <div className="att-controls-stack">
         <div className="att-controls-row">
           <label>Active session<select value={sessionId} onChange={(e) => { setSessionId(e.target.value); setBreakId(''); }} disabled={history.isPending || history.isError}><option value="">Choose an active session</option>{activeSessions.map((session) => <option key={session.id} value={session.id}>{formatDateOnly(session.work_date)} · {session.check_in_at_utc ? new Date(session.check_in_at_utc).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' }) : `Session ${session.id}`}</option>)}</select></label>
           <div className="employee-actions">
-            <button type="button" disabled={busy || !selectedSession} onClick={() => void act('end')}>End session</button>
-            <button type="button" disabled={busy || !selectedSession || activeBreaks.length > 0} onClick={() => void act('break')}>Start break</button>
+            <button type="button" className="secondary-button" disabled={busy || !selectedSession} onClick={() => { setSummaryError(null); setSummaryFieldErrors(null); setSummaryOpen(true); }}>End session</button>
+            <button type="button" className="secondary-button" disabled={busy || !selectedSession || activeBreaks.length > 0} onClick={() => void act('break')}>Start break</button>
           </div>
         </div>
+        {summaryOpen && selectedSession && (
+          <div className="att-controls-subcard">
+            <ClockOutWorkSummaryForm
+              key={selectedSession.id}
+              title={isOvertimeSession ? 'Overtime logout — work summary' : 'End session — work summary'}
+              workDate={selectedSession.work_date}
+              sessionId={selectedSession.id}
+              sessionStartedAtUtc={selectedSession.check_in_at_utc}
+              employeeId={employeeId}
+              overtime={isOvertimeSession}
+              submitLabel={isOvertimeSession ? 'End session & send overtime report' : 'End session'}
+              submitting={busy}
+              serverError={summaryError}
+              serverFieldErrors={summaryFieldErrors}
+              onClearServerError={() => setSummaryError(null)}
+              onSubmit={(entries, overtimeNote) => {
+                setSummaryError(null); setSummaryFieldErrors(null);
+                void act('end', entries, overtimeNote);
+              }}
+              onCancel={() => { setSummaryOpen(false); setSummaryError(null); setSummaryFieldErrors(null); }}
+            />
+          </div>
+        )}
         {activeBreaks.length > 0 && (
           <div className="att-controls-row">
             <label>Active break<select value={breakId} onChange={(e) => setBreakId(e.target.value)} disabled={!selectedSession}><option value="">Choose an active break</option>{activeBreaks.map((item) => <option key={item.id} value={item.id}>Break {item.id}</option>)}</select></label>
-            <button type="button" disabled={busy || !selectedSession || !breakId} onClick={() => void act('end-break')}>End break</button>
+            <button type="button" className="secondary-button" disabled={busy || !selectedSession || !breakId} onClick={() => void act('end-break')}>End break</button>
           </div>
         )}
         <div className="att-controls-subcard">
           <h3>Work Activity Mode</h3>
           <div className="att-controls-row">
             <label>Mode<select value={workMode} onChange={(e) => setWorkMode(e.target.value)}><option value="SYSTEM_WORK">System Work</option><option value="NON_SYSTEM_WORK">Non-System Work</option></select></label>
-            <button type="button" disabled={busy || !selectedSession || (workMode === 'NON_SYSTEM_WORK' && (!category || description.trim().length < 3))} onClick={() => void switchMode()}>Change work mode</button>
+            <button type="button" className="secondary-button" disabled={busy || !selectedSession || (workMode === 'NON_SYSTEM_WORK' && (!category || description.trim().length < 3))} onClick={() => void switchMode()}>Change work mode</button>
           </div>
           {workMode === 'NON_SYSTEM_WORK' && <div className="att-controls-non-system"><label>Category<input value={category} onChange={(e) => setCategory(e.target.value)} /></label><label>Description<textarea value={description} onChange={(e) => setDescription(e.target.value)} /></label></div>}
         </div>
       </div>
     )}
-    {notice && <p role="status">{notice}</p>}
+    {notice && <p role={noticeError ? 'alert' : 'status'} className={noticeError ? 'status error' : 'status'}>{notice}</p>}
   </section>;
 }
 
 function ProfileEditor({ employeeId, onSaved }: { employeeId: number; onSaved: () => void }) {
   const [values, setValues] = useState({ personal_email: '', mobile_number: '', alternate_number: '' }); const [notice, setNotice] = useState('');
   const mutation = useMutation({ mutationFn: () => api(`/api/v1/employees/${employeeId}/profile`, { method: 'PATCH', body: JSON.stringify(Object.fromEntries(Object.entries(values).filter(([,v])=>v.trim()!==''))) }), onSuccess: () => { setNotice('Permitted profile fields updated.'); onSaved(); }, onError: (e) => setNotice(e instanceof ApiError ? e.message : 'Profile update failed.') });
-  return <section className="glass-card employee-action-form"><h2>Update permitted profile details</h2><form onSubmit={(e)=>{e.preventDefault();mutation.mutate();}}>{([['personal_email','Personal email','email'],['mobile_number','Mobile number','tel'],['alternate_number','Alternate number','tel']] as const).map(([key,label,type])=><label key={key}>{label}<input type={type} maxLength={type==='tel'?10:undefined} pattern={type==='tel'?'[0-9]{10}':undefined} placeholder={type==='tel'?'10-digit phone number':undefined} value={values[key]} onChange={(e)=>setValues({...values,[key]:type==='tel'?e.target.value.replace(/\D/g,'').slice(0,10):e.target.value})}/></label>)}<button disabled={mutation.isPending}>Save profile</button></form>{notice&&<p role="status">{notice}</p>}</section>;
+  return <section className="glass-card employee-action-form"><h2>Update permitted profile details</h2><form onSubmit={(e)=>{e.preventDefault();mutation.mutate();}}>{([['personal_email','Personal email','email'],['mobile_number','Mobile number','tel'],['alternate_number','Alternate number','tel']] as const).map(([key,label,type])=><label key={key}>{label}<input type={type} maxLength={type==='tel'?10:undefined} pattern={type==='tel'?'[0-9]{10}':undefined} placeholder={type==='tel'?'10-digit phone number':undefined} value={values[key]} onChange={(e)=>setValues({...values,[key]:type==='tel'?e.target.value.replace(/\D/g,'').slice(0,10):e.target.value})}/></label>)}<div className="employee-actions"><button className="primary-button" disabled={mutation.isPending}>Save profile</button></div></form>{notice&&<p role={mutation.isError?'alert':'status'} className={mutation.isError?'status error':'status'}>{notice}</p>}</section>;
 }
 
-function SalaryDocumentDownloads({ employeeId, documents }: { employeeId: number; documents: unknown }) {
+function SalaryDocumentDownloads({ employeeId, documents, pending, error, onRetry }: { employeeId: number; documents: unknown; pending: boolean; error: string | null; onRetry: () => void }) {
   const [busy, setBusy] = useState(''); const [notice, setNotice] = useState('');
   const value = documents && typeof documents === 'object' ? documents as Record<string, unknown> : {};
   const slips = Array.isArray(value.salary_slips) ? value.salary_slips as Record<string, unknown>[] : [];
@@ -1037,15 +1208,19 @@ function SalaryDocumentDownloads({ employeeId, documents }: { employeeId: number
     } catch (error) { setNotice(error instanceof ApiError ? error.message : 'The document could not be downloaded.'); }
     finally { setBusy(''); }
   }
-  if (slips.length === 0 && forms.length === 0) return <section className="glass-card"><h2>Salary documents</h2><p className="status">No available salary slips or Form 16 documents were returned for this account.</p></section>;
-  return <section className="glass-card employee-action-form"><h2>Download salary documents</h2><p>Files are fetched through the authenticated private API; no public storage URL is exposed.</p>
-    {slips.map((slip) => <div className="employee-actions" key={`slip:${String(slip.id)}`}><span>Salary slip · {String(slip.period_year)}-{String(slip.period_month).padStart(2, '0')}</span><button type="button" disabled={Boolean(busy)} onClick={() => void download('slip', slip.id)}>{busy === `slip:${String(slip.id)}` ? 'Downloading…' : 'Download slip'}</button></div>)}
-    {forms.map((form) => <div className="employee-actions" key={`form16:${String(form.id)}`}><span>Form 16 · AY {String(form.assessment_year)}</span><button type="button" disabled={Boolean(busy)} onClick={() => void download('form16', form.id)}>{busy === `form16:${String(form.id)}` ? 'Downloading…' : 'Download Form 16'}</button></div>)}
-    {notice && <p role="status">{notice}</p>}
+  // Pending/error must never read as "no documents": the empty state
+  // below is only for a successful response with nothing in it.
+  if (pending) return <section className="glass-card"><h2>Salary documents</h2><p role="status" className="dashboard-empty">Loading salary documents…</p></section>;
+  if (error) return <section className="glass-card"><h2>Salary documents</h2><p role="alert" className="status error">Salary documents could not be loaded: {error}</p><button type="button" className="secondary-button" onClick={onRetry}>Retry</button></section>;
+  if (slips.length === 0 && forms.length === 0) return <section className="glass-card"><h2>Salary documents</h2><p className="dashboard-empty">No available salary slips or Form 16 documents were returned for this account.</p></section>;
+  return <section className="glass-card employee-action-form"><h2>Download salary documents</h2><p className="status">Files are fetched through the authenticated private API; no public storage URL is exposed.</p>
+    {slips.map((slip) => <div className="employee-actions" key={`slip:${String(slip.id)}`}><span className="att-flag-chip">Salary slip · <b>{String(slip.period_year)}-{String(slip.period_month).padStart(2, '0')}</b></span><button type="button" className="secondary-button" disabled={Boolean(busy)} onClick={() => void download('slip', slip.id)}>{busy === `slip:${String(slip.id)}` ? 'Downloading…' : 'Download slip'}</button></div>)}
+    {forms.map((form) => <div className="employee-actions" key={`form16:${String(form.id)}`}><span className="att-flag-chip">Form 16 · AY <b>{String(form.assessment_year)}</b></span><button type="button" className="secondary-button" disabled={Boolean(busy)} onClick={() => void download('form16', form.id)}>{busy === `form16:${String(form.id)}` ? 'Downloading…' : 'Download Form 16'}</button></div>)}
+    {notice && <p role="status" className="status">{notice}</p>}
   </section>;
 }
 
-function NotificationActions({ notifications, onChanged }: { notifications: unknown; onChanged: () => void }) {
+function NotificationActions({ notifications, onChanged, pending = false, error = null, onRetry }: { notifications: unknown; onChanged: () => void; pending?: boolean; error?: string | null; onRetry?: () => void }) {
   const client = useQueryClient();
   const [id, setId] = useState(''); const [notice, setNotice] = useState('');
   const options = records(notifications).flatMap((value) => {
@@ -1063,14 +1238,51 @@ function NotificationActions({ notifications, onChanged }: { notifications: unkn
     },
     onError: (e) => setNotice(e instanceof ApiError ? e.message : 'Could not update notification.'),
   });
-  return <section className="glass-card employee-action-form"><h2>Mark notification read</h2><label>Notification<select required value={id} onChange={(e) => setId(e.target.value)}><option value="">Choose a notification</option>{options.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label><button disabled={!id || mutation.isPending} onClick={() => mutation.mutate()}>{mutation.isPending ? 'Saving…' : 'Mark read'}</button>{notice && <p role="status">{notice}</p>}</section>;
+  if (pending) return <section className="glass-card employee-action-form"><h2>Mark notification read</h2><p role="status" className="dashboard-empty">Loading notifications…</p></section>;
+  if (error) return <section className="glass-card employee-action-form"><h2>Mark notification read</h2><p role="alert" className="status error">Notifications could not be loaded, so none can be marked read yet. {onRetry && <button type="button" className="secondary-button" onClick={onRetry}>Retry</button>}</p></section>;
+  if (options.length === 0) return <section className="glass-card employee-action-form"><h2>Mark notification read</h2><p className="dashboard-empty">No notifications available to update.</p></section>;
+  return <section className="glass-card employee-action-form"><h2>Mark notification read</h2><label>Notification<select required value={id} onChange={(e) => setId(e.target.value)}><option value="">Choose a notification</option>{options.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label><div className="employee-actions"><button className="primary-button" disabled={!id || mutation.isPending} onClick={() => mutation.mutate()}>{mutation.isPending ? 'Saving…' : 'Mark read'}</button></div>{notice && <p role={mutation.isError ? 'alert' : 'status'} className={mutation.isError ? 'status error' : 'status'}>{notice}</p>}</section>;
 }
 
 export type MfaStatusResponse = {
   enabled: boolean;
   confirmed_at: string | null;
   recovery_codes_remaining: number;
+  // Grace-mode requirement reported on every status read: a required
+  // Admin/HR account without MFA enrolled is `missing` until it
+  // enrols; enforcement (hard block) is reported separately.
+  required?: boolean;
+  missing?: boolean;
+  enforcement_enabled?: boolean;
+  mfa_enrol_url?: string | null;
 };
+
+/**
+ * Recovery codes from an enrolment-confirm (or regeneration)
+ * response. Confirm returns the initial set exactly once, in the
+ * same response that logs the session out — dropping it here loses
+ * the codes forever. Tolerates a `data` wrapper defensively.
+ */
+export function mfaRecoveryCodesFromResponse(value: unknown): string[] {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return [];
+  const record = value as Record<string, unknown>;
+  const codes = Array.isArray(record.recovery_codes)
+    ? record.recovery_codes
+    : record.data && typeof record.data === 'object' && !Array.isArray(record.data)
+      ? (record.data as Record<string, unknown>).recovery_codes
+      : null;
+  return Array.isArray(codes)
+    ? codes.filter((code): code is string => typeof code === 'string' && code.trim().length > 0)
+    : [];
+}
+
+/** Grace-nag copy for a required-but-not-enrolled account, else null. */
+export function mfaMissingNag(value: MfaStatusResponse | undefined): string | null {
+  if (!value?.missing) return null;
+  return value.enforcement_enabled
+    ? 'MFA is required for your Admin/HR account and enforcement is on. Enrol an authenticator app now to keep access.'
+    : 'Your Admin/HR account must use MFA. You are signed in for now, but enrol an authenticator app before enforcement begins.';
+}
 
 export type MfaEnrollmentResponse = {
   enabled: false;
@@ -1134,23 +1346,22 @@ function EmployeeLocationExemption() {
   return <section className="glass-card employee-data-card">
     <h2>Location exemption request</h2>
     <p className="status">Requests need HR or Admin approval. An approval applies only during the dates you provide.</p>
-    <form className="employee-action-form" onSubmit={(event) => { event.preventDefault(); setNotice(''); request.mutate(); }}>
-      <label>Reason<textarea required minLength={10} maxLength={2000} value={reason} onChange={(event) => setReason(event.target.value)} /></label>
+    <form className="employee-action-form role-form role-form-grid" onSubmit={(event) => { event.preventDefault(); setNotice(''); request.mutate(); }}>
+      <label className="role-form-full">Reason<textarea required minLength={10} maxLength={2000} value={reason} onChange={(event) => setReason(event.target.value)} /></label>
       <label>Valid from<input type="datetime-local" required value={validFrom} onChange={(event) => setValidFrom(event.target.value)} /></label>
       <label>Valid through<input type="datetime-local" required min={validFrom || undefined} value={validTo} onChange={(event) => setValidTo(event.target.value)} /></label>
       <button className="primary-button" type="submit" disabled={request.isPending || reason.trim().length < 10 || !validFrom || !validTo}>{request.isPending ? 'Submitting…' : 'Request exemption'}</button>
     </form>
     {notice && <p role={request.isError ? 'alert' : 'status'} className={request.isError ? 'status error' : 'status'}>{notice}</p>}
     <h3>Your exemption requests</h3>
-    {query.isPending && <p role="status">Loading requests…</p>}
+    {query.isPending && <p role="status" className="dashboard-empty">Loading requests…</p>}
     {query.isError && <div role="alert" className="inline-error">Requests could not be loaded.<button type="button" onClick={() => void query.refetch()}>Retry</button></div>}
-    {!query.isPending && !query.isError && entries.length === 0 && <p className="status">No location exemption requests yet.</p>}
-    {entries.map((entry) => <article className="glass-card" key={String(entry.id)}>
-      <strong>{formatEnumText(String(entry.status ?? 'pending'))}</strong>
+    {!query.isPending && !query.isError && entries.length === 0 && <p className="dashboard-empty">No location exemption requests yet.</p>}
+    {entries.length > 0 && <div className="data-card-list">{entries.map((entry) => <article className="data-card-item" key={String(entry.id)}>
+      <div className="data-card-head"><strong className="data-card-title">{formatTimestamp(String(entry.valid_from_utc ?? ''))} – {formatTimestamp(String(entry.valid_to_utc ?? ''))}</strong><span className={`role-field role-status-badge status-${String(entry.status ?? 'pending').replaceAll('_', '-')}`}>{formatEnumText(String(entry.status ?? 'pending'))}</span></div>
       <p>{String(entry.reason ?? '')}</p>
-      <p className="status">{formatTimestamp(String(entry.valid_from_utc ?? ''))} – {formatTimestamp(String(entry.valid_to_utc ?? ''))}</p>
       {typeof entry.decision_reason === 'string' && entry.decision_reason !== '' && <p className="status">Decision: {entry.decision_reason}</p>}
-    </article>)}
+    </article>)}</div>}
   </section>;
 }
 
@@ -1166,6 +1377,14 @@ function MfaControls() {
     ? URL.createObjectURL(new Blob([qrCodeSvg], { type: 'image/svg+xml' }))
     : '', [qrCodeSvg]);
   useEffect(() => () => { if (qrCodeUrl) URL.revokeObjectURL(qrCodeUrl); }, [qrCodeUrl]);
+  // Enrolment confirm logs this session out server-side; without the
+  // hold, background polling would flip to the login screen and the
+  // one-time recovery codes below would vanish before being saved.
+  useEffect(() => {
+    if (recoveryCodes.length === 0) return;
+    setSessionExpiryHold(true);
+    return () => setSessionExpiryHold(false);
+  }, [recoveryCodes.length]);
 
   const begin = useMutation({
     mutationFn: () => api<MfaEnrollmentResponse>('/api/v1/me/mfa/enrollment', {
@@ -1190,13 +1409,18 @@ function MfaControls() {
       method: 'POST',
       body: mfaConfirmationRequestBody(currentPassword, proof),
     }),
-    onSuccess: () => {
-      setNotice('MFA enrollment confirmed. Your sessions were signed out; sign in again with your authenticator code.');
+    onSuccess: (response) => {
+      const codes = mfaRecoveryCodesFromResponse(response);
+      setRecoveryCodes(codes);
+      setNotice(codes.length > 0
+        ? 'MFA enrollment confirmed. Save the recovery codes below now — they are shown only once. Your sessions were signed out; after saving them, sign in again with your authenticator code.'
+        : 'MFA enrollment confirmed. Your sessions were signed out; sign in again with your authenticator code.');
       setCurrentPassword('');
       setProof('');
       setSecret('');
       setQrCodeSvg('');
-      void query.refetch();
+      // No status refetch: confirm logged this session out, so it
+      // would 401 and replace this page (and the codes) with login.
     },
     onError: (error) => setNotice(error instanceof ApiError ? error.message : 'MFA confirmation failed.'),
   });
@@ -1211,7 +1435,7 @@ function MfaControls() {
       });
     },
     onSuccess: (response) => {
-      setRecoveryCodes(Array.isArray(response.recovery_codes) ? response.recovery_codes : []);
+      setRecoveryCodes(mfaRecoveryCodesFromResponse(response));
       setCurrentPassword('');
       setProof('');
       setNotice('New recovery codes are ready. Store them somewhere private; previous codes no longer work.');
@@ -1244,33 +1468,44 @@ function MfaControls() {
 
   return <section className="glass-card employee-action-form">
     <h2>Multi-factor authentication</h2>
-    {query.isPending ? <p>Loading MFA status…</p> : query.isError ? <p>MFA status unavailable.</p> : <p>{mfaStatusSummary(query.data)}</p>}
+    {query.isPending ? <p role="status" className="dashboard-empty">Loading MFA status…</p> : query.isError ? <p role="alert" className="status error">MFA status unavailable.</p> : <p className="status">{mfaStatusSummary(query.data)}</p>}
+    {!query.isPending && !query.isError && mfaMissingNag(query.data) && <p role="alert" className="status error">{mfaMissingNag(query.data)}</p>}
     <label htmlFor="employee-mfa-current-password">Current password</label>
     <input id="employee-mfa-current-password" type="password" autoComplete="current-password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} />
-    {!enabled && !secret && <button disabled={!currentPassword || busy || query.isPending} onClick={() => begin.mutate()}>{begin.isPending ? 'Starting…' : 'Start enrollment'}</button>}
+    {!enabled && !secret && <div className="employee-actions"><button className="primary-button" disabled={!currentPassword || busy || query.isPending} onClick={() => begin.mutate()}>{begin.isPending ? 'Starting…' : 'Start enrollment'}</button></div>}
     {secret && <>
-      {qrCodeUrl && <img src={qrCodeUrl} alt="Authenticator app setup QR code" width="180" height="180" />}
-      <p>Setup key: <code>{secret}</code></p>
+      <div className="data-card-item">
+        {qrCodeUrl && <img src={qrCodeUrl} alt="Authenticator app setup QR code" width="180" height="180" />}
+        <p className="invitation-code-line">Setup key: <code>{secret}</code></p>
+      </div>
       <label htmlFor="employee-mfa-confirm-code">Authenticator code</label>
       <input id="employee-mfa-confirm-code" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={proof} onChange={(event) => setProof(event.target.value.replace(/\D/g, '').slice(0, 6))} />
-      <button disabled={!currentPassword || !/^\d{6}$/.test(proof) || busy} onClick={() => confirm.mutate()}>{confirm.isPending ? 'Confirming…' : 'Confirm enrollment'}</button>
-      <button disabled={busy} onClick={() => { setSecret(''); setQrCodeSvg(''); setProof(''); setNotice('MFA setup cancelled.'); }}>Cancel setup</button>
+      <div className="employee-actions">
+        <button className="primary-button" disabled={!currentPassword || !/^\d{6}$/.test(proof) || busy} onClick={() => confirm.mutate()}>{confirm.isPending ? 'Confirming…' : 'Confirm enrollment'}</button>
+        <button className="secondary-button" disabled={busy} onClick={() => { setSecret(''); setQrCodeSvg(''); setProof(''); setNotice('MFA setup cancelled.'); }}>Cancel setup</button>
+      </div>
     </>}
     {enabled && <>
       <label htmlFor="employee-mfa-proof">Authenticator or recovery code</label>
       <input id="employee-mfa-proof" autoComplete="one-time-code" maxLength={64} value={proof} onChange={(event) => setProof(event.target.value)} />
-      <button disabled={!recoveryProof || busy} onClick={() => regenerate.mutate()}>{regenerate.isPending ? 'Generating…' : 'Regenerate recovery codes'}</button>
-      <button disabled={!recoveryProof || busy} onClick={() => disable.mutate()}>{disable.isPending ? 'Disabling…' : 'Disable MFA'}</button>
+      <div className="employee-actions">
+        <button className="primary-button" disabled={!recoveryProof || busy} onClick={() => regenerate.mutate()}>{regenerate.isPending ? 'Generating…' : 'Regenerate recovery codes'}</button>
+        <button className="secondary-button" disabled={!recoveryProof || busy} onClick={() => disable.mutate()}>{disable.isPending ? 'Disabling…' : 'Disable MFA'}</button>
+      </div>
     </>}
-    {recoveryCodes.length > 0 && <div role="group" aria-label="New recovery codes">
-      <p>Save these recovery codes now. They are shown only after regeneration.</p>
-      <ul>{recoveryCodes.map((code) => <li key={code}><code>{code}</code></li>)}</ul>
+    {recoveryCodes.length > 0 && <div role="group" aria-label="New recovery codes" className="data-card-item">
+      <p className="status" role="alert">Save these {recoveryCodes.length} recovery codes now, somewhere private. They are shown only once — each code can sign you in one time if you lose your authenticator, and anyone with a code can use it.</p>
+      <div className="role-fields-wrap">{recoveryCodes.map((code) => <span className="role-field" key={code}><code>{code}</code></span>)}</div>
+      <div className="employee-actions">
+        <button className="secondary-button" type="button" onClick={() => { void navigator.clipboard?.writeText(recoveryCodes.join('\n')).catch(() => undefined); }}>Copy all codes</button>
+        <button className="primary-button" type="button" onClick={() => setRecoveryCodes([])}>I have saved these codes</button>
+      </div>
     </div>}
-    {notice && <p role="status">{notice}</p>}
+    {notice && <p role={begin.isError || confirm.isError || regenerate.isError || disable.isError ? 'alert' : 'status'} className={begin.isError || confirm.isError || regenerate.isError || disable.isError ? 'status error' : 'status'}>{notice}</p>}
   </section>;
 }
 
-function ExistingRequestActions({kind,requests,onDone}:{kind:string;requests:unknown;onDone:()=>void}){
+function ExistingRequestActions({kind,requests,onDone,pending=false,error=null,onRetry}:{kind:string;requests:unknown;onDone:()=>void;pending?:boolean;error?:string|null;onRetry?:()=>void}){
   const [id,setId]=useState('');const [reason,setReason]=useState('');const [response,setResponse]=useState('');const [notice,setNotice]=useState('');
   const [leaveForm,setLeaveForm]=useState<Record<string,string>>({starts_on:date(),ends_on:date(),half_day:'false',pay_classification:'paid'});
   const options = records(requests).flatMap((value) => {
@@ -1283,6 +1518,7 @@ function ExistingRequestActions({kind,requests,onDone}:{kind:string;requests:unk
   const timeline = Array.isArray(selected?.row.status_timeline)
     ? selected.row.status_timeline as Array<Record<string, unknown>> : [];
   const isLeave = kind === '/leave';
+  const requestKindLabel = kind === '/leave' ? 'leave' : kind === '/wfh' ? 'work-from-home' : kind === '/overtime' ? 'overtime' : kind === '/on-duty' ? 'official-duty' : 'meeting';
   const canEdit = isLeave && selected?.status === 'pending';
   const canRespond = isLeave && selected?.status === 'clarification_required';
   const leaveTypesQuery = useQuery({ queryKey: ['employee-request-options','leave'], enabled: isLeave && Boolean(id) && (canEdit || canRespond), queryFn: () => api<PageData>('/api/v1/leave/types') });
@@ -1309,6 +1545,8 @@ function ExistingRequestActions({kind,requests,onDone}:{kind:string;requests:unk
       reason:String(row.reason??''),half_day:row.half_day?'true':'false',half_day_period:String(row.half_day_period??'first_half'),
       pay_classification:String(row.pay_classification??'paid'),supporting_document_id:String(row.supporting_document_id??'')});
   }
+  if (pending) return <section className="glass-card employee-action-form"><h2>Update an existing request</h2><p role="status" className="dashboard-empty">Loading your {requestKindLabel} requests…</p></section>;
+  if (error) return <section className="glass-card employee-action-form"><h2>Update an existing request</h2><p role="alert" className="status error">Your {requestKindLabel} request history could not be loaded, so no request can be updated yet. {onRetry && <button type="button" className="secondary-button" onClick={onRetry}>Retry</button>}</p></section>;
   if (options.length === 0) return null;
   return <section className="glass-card employee-action-form"><h2>Update an existing request</h2><label>Request<select required value={id} onChange={(e)=>chooseRequest(e.target.value)}><option value="">Choose a request</option>{options.map((item)=><option key={item.id} value={item.id}>{formatDateOnly(item.label)} · {formatEnumText(item.status)}</option>)}</select></label>{id && <>
     {(canEdit||canRespond)&&<>
@@ -1320,19 +1558,19 @@ function ExistingRequestActions({kind,requests,onDone}:{kind:string;requests:unk
       <label style={{flexDirection:'row',alignItems:'center',gap:8}}><input type="checkbox" style={{width:'auto'}} checked={leaveForm.half_day==='true'} onChange={(e)=>setLeaveForm({...leaveForm,half_day:e.target.checked?'true':'false',half_day_period:e.target.checked?(leaveForm.half_day_period||'first_half'):'',ends_on:e.target.checked?leaveForm.starts_on:leaveForm.ends_on})}/> Half-day leave</label>
       {leaveForm.half_day==='true'&&<label>Half-day period<select required value={leaveForm.half_day_period??'first_half'} onChange={(e)=>setLeaveForm({...leaveForm,half_day_period:e.target.value})}><option value="first_half">First half</option><option value="second_half">Second half</option></select></label>}
       <label>Verified supporting document<select required={Boolean(selectedLeaveType?.requires_supporting_document)} value={leaveForm.supporting_document_id??''} onChange={(e)=>setLeaveForm({...leaveForm,supporting_document_id:e.target.value})}><option value="">No document</option>{documents.map((doc)=><option key={String(doc.id)} value={String(doc.id)}>{String(doc.document_type)} · {String(doc.id)}</option>)}</select></label>
-      {documentQuery.isError&&<p role="alert">Verified documents could not be loaded.</p>}
+      {documentQuery.isError&&<p role="alert" className="status error">Verified documents could not be loaded.</p>}
     </>}
     {canRespond&&<label>Response to the Team Lead<textarea required minLength={5} value={response} onChange={(e)=>setResponse(e.target.value)}/></label>}
-    {timeline.length>0&&<div className="status"><strong>Request status history</strong>{timeline.map((event,index)=><p key={`${String(event.step_number)}-${index}`}>{formatEnumText(String(event.event_type??event.to_decision??'updated'))} · {String(event.occurred_at_utc??'')}{event.reason?` · ${String(event.reason)}`:''}</p>)}</div>}
-    {selected?.status==='approved'&&<p>This approved leave can only be cancelled through a Team Lead review and balance reversal.</p>}
+    {timeline.length>0&&<div className="dashboard-group"><h3>Request status history</h3><ul>{timeline.map((event,index)=><li key={`${String(event.step_number)}-${index}`}>{formatEnumText(String(event.event_type??event.to_decision??'updated'))} · {String(event.occurred_at_utc??'')}{event.reason?` · ${String(event.reason)}`:''}</li>)}</ul></div>}
+    {selected?.status==='approved'&&<p className="form-note">This approved {requestKindLabel} request can only be cancelled through a Team Lead review{isLeave ? ' and balance reversal' : ''}.</p>}
     {['pending','clarification_required','approved'].includes(selected?.status??'')&&<label>Cancellation reason<textarea value={reason} onChange={(e)=>setReason(e.target.value)}/></label>}
     <div className="employee-actions">
-      {canEdit&&<button type="button" disabled={mutation.isPending||!leaveForm.leave_type_id||!leaveForm.reason?.trim()} onClick={()=>mutation.mutate('edit')}>Save and resubmit</button>}
-      {['pending','clarification_required'].includes(selected?.status??'')&&<button type="button" disabled={!reason.trim()||mutation.isPending} onClick={()=>{if(window.confirm('Cancel this pending leave request?')) mutation.mutate('cancel')}}>Cancel request</button>}
-      {selected?.status==='approved'&&<button type="button" disabled={!reason.trim()||mutation.isPending} onClick={()=>{if(window.confirm('Request cancellation of this approved leave? Your Team Lead must review it.')) mutation.mutate('cancel')}}>Request cancellation</button>}
-      {canRespond&&<button type="button" disabled={response.trim().length<5||mutation.isPending||!leaveForm.leave_type_id||!leaveForm.reason?.trim()} onClick={()=>mutation.mutate('clarification')}>Edit and resubmit</button>}
+      {canEdit&&<button type="button" className="primary-button" disabled={mutation.isPending||!leaveForm.leave_type_id||!leaveForm.reason?.trim()} onClick={()=>mutation.mutate('edit')}>Save and resubmit</button>}
+      {['pending','clarification_required'].includes(selected?.status??'')&&<button type="button" className="secondary-button" disabled={!reason.trim()||mutation.isPending} onClick={()=>{if(window.confirm(`Cancel this pending ${requestKindLabel} request?`)) mutation.mutate('cancel')}}>Cancel request</button>}
+      {selected?.status==='approved'&&<button type="button" className="secondary-button" disabled={!reason.trim()||mutation.isPending} onClick={()=>{if(window.confirm(`Request cancellation of this approved ${requestKindLabel} request? Your Team Lead must review it.`)) mutation.mutate('cancel')}}>Request cancellation</button>}
+      {canRespond&&<button type="button" className="primary-button" disabled={response.trim().length<5||mutation.isPending||!leaveForm.leave_type_id||!leaveForm.reason?.trim()} onClick={()=>mutation.mutate('clarification')}>Edit and resubmit</button>}
     </div>
-  </>}{notice&&<p role={mutation.isError?'alert':'status'}>{notice}</p>}</section>;
+  </>}{notice&&<p role={mutation.isError?'alert':'status'} className={mutation.isError?'status error':'status'}>{notice}</p>}</section>;
 }
 
 function TcrEditor({ employeeId, onSaved }: { employeeId: number; onSaved: () => void }) {
@@ -1348,6 +1586,14 @@ function TcrEditor({ employeeId, onSaved }: { employeeId: number; onSaved: () =>
   const projectTasks = useQueries({ queries: projectIds.map((projectId) => ({ queryKey: ['employee-tcr-task-options', projectId, employeeId], queryFn: async () => { const page = await pagedRecords(`/api/v1/projects/${Number(projectId)}/tasks?assignee_employee_id=${employeeId}`); return { options: taskOptionsFromResponse(page.rows, employeeId), truncated: page.truncated }; } })) });
   const tasksByProject = new Map(projectIds.map((projectId, index) => [projectId, projectTasks[index]?.data?.options ?? []]));
   const history = useQuery({ queryKey: ['employee-tcr-history'], queryFn: () => api<PageData>(`/api/v1/tcr/history?from=${dateOffset(-90)}&to=${date()}&per_page=50`) });
+  // Auto-pull: work tasks assigned to me that are active on the chosen
+  // date, offered as one-click pre-filled entries carrying work_task_id.
+  const assignedWorkTasks = useQuery({
+    queryKey: ['employee-tcr-work-tasks-for-date', workDate],
+    enabled: /^\d{4}-\d{2}-\d{2}$/.test(workDate),
+    queryFn: async () => workTasksFromResponse(await api(`/api/v1/work-tasks/for-date/${encodeURIComponent(workDate)}`)),
+    retry: false,
+  });
   const dataOf = (response: PageData) => response.data && typeof response.data === 'object' ? response.data as Record<string, unknown> : {};
   const setFromResponse = (data: Record<string, unknown>) => {
     const draft = tcrDraftFromResponse(data);
@@ -1370,12 +1616,13 @@ function TcrEditor({ employeeId, onSaved }: { employeeId: number; onSaved: () =>
     mutationFn: () => api<PageData>(`/api/v1/tcr/daily/${encodeURIComponent(workDate)}`, { method: 'PUT', body: JSON.stringify({ entries: entries.map((entry) => ({
       project_id: entry.project_id ? Number(entry.project_id) : null,
       project_task_id: entry.project_task_id ? Number(entry.project_task_id) : null,
+      work_task_id: entry.work_task_id ? Number(entry.work_task_id) : null,
       work_description: entry.work_description.trim(), work_completed: entry.work_completed.trim() || null,
       start_time: entry.start_time || null, hours: Number(entry.hours), minutes: Number(entry.minutes),
       additional_allocation: entry.additional_allocation.trim() || null, remarks: entry.remarks.trim() || null,
     })) }) }),
     onSuccess: (response) => { const draft = tcrDraftFromResponse(dataOf(response)); setEntries(draft.entries); setReportId(draft.reportId); setReportStatus(draft.status || 'draft'); setNotice('Draft saved by the server.'); void client.invalidateQueries({ queryKey: ['employee-tcr-history'] }); onSaved(); },
-    onError: (error) => setNotice(error instanceof ApiError ? error.message : 'Draft could not be saved. Your edits are still present.'),
+    onError: (error) => setNotice(isMonthLockedError(error) ? MONTH_LOCKED_MESSAGE : error instanceof ApiError ? error.message : 'Draft could not be saved. Your edits are still present.'),
   });
   const prepare = useMutation({
     mutationFn: () => api<PageData>(`/api/v1/tcr/daily/${encodeURIComponent(workDate)}/prepare`, { method: 'POST', body: '{}' }),
@@ -1413,27 +1660,43 @@ function TcrEditor({ employeeId, onSaved }: { employeeId: number; onSaved: () =>
   const edit = (index: number, key: keyof TcrEntryDraft, value: string | number) => setEntries((current) => current.map((entry, entryIndex) => entryIndex === index ? { ...entry, [key]: value } : entry));
   const historyRows = records(history.data?.data) as Record<string, unknown>[];
   return <section className="glass-card employee-action-form">
-    <h2>Daily TCR</h2><p>Prepare and review your daily task completion report from submitted work summaries.</p>
+    <h2>Daily TCR</h2><p>Prepare and review your daily task completion report from submitted work summaries. Daily reports stay in your account — at month end they compile into the <Link to="/tcr-monthly">TCR Monthly</Link> report you submit to your Team Lead, Manager and Admin.</p>
     <div className="att-controls-row"><label>Work date<input type="date" max={date()} value={workDate} onChange={(event) => { setWorkDate(event.target.value); setReportId(null); setReportStatus(''); setEntries([]); setNotice(''); }} /></label>
-      <div className="employee-actions"><button type="button" disabled={!workDate || load.isPending} onClick={() => load.mutate(workDate)}>{load.isPending ? 'Loading…' : 'Load saved report'}</button><button type="button" className="secondary-button" disabled={!workDate || prepare.isPending} onClick={() => prepare.mutate()}>{prepare.isPending ? 'Preparing…' : 'Prepare from evidence'}</button></div></div>
+      <div className="employee-actions"><button type="button" className="secondary-button" disabled={!workDate || load.isPending} onClick={() => load.mutate(workDate)}>{load.isPending ? 'Loading…' : 'Load saved report'}</button><button type="button" className="secondary-button" disabled={!workDate || prepare.isPending} onClick={() => prepare.mutate()}>{prepare.isPending ? 'Preparing…' : 'Prepare from evidence'}</button></div></div>
     {reportId !== null && <p className="status">Report · {formatEnumText(reportStatus || 'draft')} · {formatDurationMinutes(totalMinutes)} allocated</p>}
     {editable && <>
+      <div className="form-note" aria-label="Assigned work tasks for this date">
+        <strong>Assigned work tasks active on {formatDateOnly(workDate)}</strong>
+        {assignedWorkTasks.isPending && <p role="status" className="status">Loading your assigned tasks…</p>}
+        {assignedWorkTasks.isError && <p role="alert" className="status error">Your assigned work tasks could not be loaded. Entries can still be added manually below. <button type="button" className="text-button" onClick={() => void assignedWorkTasks.refetch()}>Retry</button></p>}
+        {assignedWorkTasks.data && assignedWorkTasks.data.length === 0 && <p className="status">No assigned work tasks are active on this date.</p>}
+        {(assignedWorkTasks.data ?? []).length > 0 && <div className="employee-actions">
+          {(assignedWorkTasks.data ?? []).map((task) => {
+            const alreadyAdded = entries.some((entry) => entry.work_task_id === String(task.id));
+            return <button key={task.id} type="button" className="secondary-button" disabled={alreadyAdded || entries.length >= 50}
+              onClick={() => setEntries((current) => [...current, { ...emptyTcrEntry(), work_task_id: String(task.id), work_description: task.title }])}>
+              {alreadyAdded ? `Added: ${task.title}` : `Add entry: ${task.title}`}
+            </button>;
+          })}
+        </div>}
+      </div>
       {entries.map((entry, index) => <fieldset className="tcr-entry" key={index}><legend>Work entry {index + 1}</legend>
         <label>Work description<input maxLength={1000} required value={entry.work_description} onChange={(event) => edit(index, 'work_description', event.target.value)} /></label>
         <label>Work completed<textarea maxLength={10000} value={entry.work_completed} onChange={(event) => edit(index, 'work_completed', event.target.value)} /></label>
         <div className="role-form role-filter-bar"><label>Project (optional, allocated projects only)<select value={entry.project_id} disabled={projects.isPending || projects.isError || !editable} onChange={(event) => { edit(index, 'project_id', event.target.value); edit(index, 'project_task_id', ''); }}><option value="">No project allocation</option>{projects.data?.options.map((project) => <option key={project.id} value={project.id}>{project.project_code ? `${project.project_code} · ` : ''}{project.name}</option>)}</select></label><label>Task (optional, assigned tasks only)<select value={entry.project_task_id} disabled={!entry.project_id || projectTasks[projectIds.indexOf(entry.project_id)]?.isPending || projectTasks[projectIds.indexOf(entry.project_id)]?.isError || !editable} onChange={(event) => edit(index, 'project_task_id', event.target.value)}><option value="">No task</option>{(tasksByProject.get(entry.project_id) ?? []).map((task) => <option key={task.id} value={task.id}>{task.task_code ? `${task.task_code} · ` : ''}{task.title}</option>)}</select></label>
+          <label>Assigned work task (optional)<select value={entry.work_task_id} disabled={assignedWorkTasks.isPending || assignedWorkTasks.isError || !editable} onChange={(event) => edit(index, 'work_task_id', event.target.value)}><option value="">No work task</option>{(assignedWorkTasks.data ?? []).map((task) => <option key={task.id} value={task.id}>{task.title}</option>)}{entry.work_task_id && !(assignedWorkTasks.data ?? []).some((task) => String(task.id) === entry.work_task_id) && <option value={entry.work_task_id}>Work task #{entry.work_task_id}</option>}</select></label>
           <label>Start time in work timezone<input type="time" value={entry.start_time} onChange={(event) => edit(index, 'start_time', event.target.value)} /></label><label>Hours<input type="number" min={0} max={24} value={entry.hours} onChange={(event) => edit(index, 'hours', Number(event.target.value))} /></label><label>Minutes<input type="number" min={0} max={59} value={entry.minutes} onChange={(event) => edit(index, 'minutes', Number(event.target.value))} /></label></div>
         {projects.isError && <p role="alert">Authorized projects could not be loaded; project selection is disabled.</p>}
         {entry.project_id && projectTasks[projectIds.indexOf(entry.project_id)]?.isError && <p role="alert">Assigned tasks for this project could not be loaded; task selection is disabled.</p>}
         <label>Additional allocation<input maxLength={190} value={entry.additional_allocation} onChange={(event) => edit(index, 'additional_allocation', event.target.value)} /></label><label>Remarks<textarea maxLength={5000} value={entry.remarks} onChange={(event) => edit(index, 'remarks', event.target.value)} /></label>
         <button className="text-button" type="button" onClick={() => setEntries((current) => current.filter((_, entryIndex) => entryIndex !== index))}>Remove entry</button></fieldset>)}
-      <div className="employee-actions"><button type="button" disabled={entries.length >= 50} onClick={() => setEntries((current) => [...current, emptyTcrEntry()])}>Add work entry</button><button className="secondary-button" type="button" disabled={mutation.isPending || !valid} onClick={() => mutation.mutate()}>{mutation.isPending ? 'Saving…' : 'Save draft'}</button><button className="primary-button" type="button" disabled={!reportId || !valid || submit.isPending || reportStatus !== 'draft'} onClick={() => submit.mutate()}>{submit.isPending ? 'Submitting…' : 'Submit report'}</button></div>
+      <div className="employee-actions"><button type="button" className="secondary-button" disabled={entries.length >= 50} onClick={() => setEntries((current) => [...current, emptyTcrEntry()])}>Add work entry</button><button className="secondary-button" type="button" disabled={mutation.isPending || !valid} onClick={() => mutation.mutate()}>{mutation.isPending ? 'Saving…' : 'Save draft'}</button><button className="primary-button" type="button" disabled={!reportId || !valid || submit.isPending || reportStatus !== 'draft'} onClick={() => submit.mutate()}>{submit.isPending ? 'Submitting…' : 'Submit report'}</button></div>
       {totalMinutes > 1440 && <p role="alert" className="status error">Daily allocation exceeds 24 hours. Review entries before saving.</p>}
       {overlapError && <p role="alert" className="status error">{overlapError}</p>}
     </>}
     {!editable && <><p className="status">This report is {formatEnumText(reportStatus).toLowerCase()}. Submitted records are read-only; use a controlled revision when the backend permits it.</p>{revisionAllowed && <><label>Revision reason<textarea minLength={3} maxLength={2000} value={revisionReason} onChange={(event) => setRevisionReason(event.target.value)} /></label><button type="button" disabled={!reportId || revisionReason.trim().length < 3 || revise.isPending} onClick={() => revise.mutate()}>{revise.isPending ? 'Creating…' : 'Create revision draft'}</button></>}</>}
     {history.isPending && <p role="status">Loading recent TCR history…</p>}{history.isError && <p role="alert" className="status error">TCR history is unavailable.</p>}
-    {historyRows.length > 0 && <div className="employee-table-wrap"><table><thead><tr><th>Work date</th><th>Version</th><th>Status</th><th>Allocated time</th><th>Action</th></tr></thead><tbody>{historyRows.map((row, index) => <tr key={String(row.id ?? index)}><td>{typeof row.work_date === 'string' ? formatDateOnly(row.work_date) : '—'}</td><td>{String(row.version ?? '—')}</td><td>{row.status ? formatEnumText(String(row.status)) : '—'}</td><td>{typeof row.total_minutes === 'number' ? formatDurationMinutes(row.total_minutes) : '—'}</td><td><button type="button" disabled={load.isPending} onClick={() => { if (typeof row.work_date === 'string') { setWorkDate(row.work_date); setReportId(null); setEntries([]); setReportStatus(''); load.mutate(row.work_date); } }}>Open report</button></td></tr>)}</tbody></table></div>}
+    {historyRows.length > 0 && <div className="employee-table-wrap"><table><thead><tr><th>Work date</th><th>Version</th><th>Status</th><th>Allocated time</th><th>Action</th></tr></thead><tbody>{historyRows.map((row, index) => <tr key={String(row.id ?? index)}><td>{typeof row.work_date === 'string' ? formatDateOnly(row.work_date) : '—'}</td><td>{String(row.version ?? '—')}</td><td>{row.status ? formatEnumText(String(row.status)) : '—'}</td><td>{typeof row.total_minutes === 'number' ? formatDurationMinutes(row.total_minutes) : '—'}</td><td><button type="button" className="secondary-button" disabled={load.isPending} onClick={() => { if (typeof row.work_date === 'string') { setWorkDate(row.work_date); setReportId(null); setEntries([]); setReportStatus(''); load.mutate(row.work_date); } }}>Open report</button></td></tr>)}</tbody></table></div>}
     {notice && <p role={mutation.isError || load.isError || prepare.isError || submit.isError || revise.isError ? 'alert' : 'status'} className={mutation.isError || load.isError || prepare.isError || submit.isError || revise.isError ? 'status error' : 'status'}>{notice}</p>}
   </section>;
 }
@@ -1448,8 +1711,8 @@ function SessionSummaryEditor(){
   return <section className="glass-card employee-action-form"><h2>Session work summary</h2><p>Save a draft or submit your work summary for any recorded attendance session.</p>
     {history.isError&&<p role="alert">Your attendance sessions could not be loaded. Summary actions are unavailable.</p>}
     <label>Attendance session<select required value={session} onChange={(e)=>setSession(e.target.value)} disabled={history.isPending||history.isError}><option value="">Choose a session</option>{sessionOptions.map((item)=><option key={item.id} value={item.id}>{formatDateOnly(item.work_date)} · {item.check_in_at_utc ? formatTimestamp(item.check_in_at_utc) : `Session ${item.id}`}</option>)}</select></label>
-    <button type="button" disabled={!session||load.isPending||history.isPending||history.isError} onClick={()=>load.mutate()}>Load existing draft</button>
-    <form onSubmit={(e)=>{e.preventDefault();save.mutate(false)}}>{keys.map(([key,label])=><label key={key}>{label}{key.endsWith('minutes')?<input type="number" min={0} max={1440} value={fields[key]} onChange={(e)=>setFields({...fields,[key]:e.target.value})}/>:<textarea value={fields[key]} onChange={(e)=>setFields({...fields,[key]:e.target.value})}/>}</label>)}<button disabled={!session||save.isPending||history.isError}>Save draft</button><button type="button" disabled={!session||save.isPending||history.isError||fields.completed_work.trim().length<3} onClick={()=>save.mutate(true)}>Submit summary</button></form>
+    <button type="button" className="secondary-button" disabled={!session||load.isPending||history.isPending||history.isError} onClick={()=>load.mutate()}>Load existing draft</button>
+    <form onSubmit={(e)=>{e.preventDefault();save.mutate(false)}}>{keys.map(([key,label])=><label key={key}>{label}{key.endsWith('minutes')?<input type="number" min={0} max={1440} value={fields[key]} onChange={(e)=>setFields({...fields,[key]:e.target.value})}/>:<textarea value={fields[key]} onChange={(e)=>setFields({...fields,[key]:e.target.value})}/>}</label>)}<div className="employee-actions"><button className="secondary-button" disabled={!session||save.isPending||history.isError}>Save draft</button><button type="button" className="primary-button" disabled={!session||save.isPending||history.isError||fields.completed_work.trim().length<3} onClick={()=>save.mutate(true)}>Submit summary</button></div></form>
     {(notice||load.isError||save.isError)&&<p role={load.isError||save.isError?'alert':'status'}>{notice}</p>}</section>
 }
 
@@ -1507,7 +1770,11 @@ function MonthlyCalendarCard({ filter }: { filter: string }) {
         <button type="button" className="secondary-button" onClick={() => setMonthOffset((m) => m + 1)}>Next</button>
       </div>
     </div>
-    {calQuery.isPending && <p role="status">Loading calendar…</p>}
+    {/* Pending/error replace the grid + day detail: an unloaded month
+        must not read as a month with no leave or events. */}
+    {calQuery.isPending && <p role="status" className="dashboard-empty">Loading calendar…</p>}
+    {calQuery.isError && <><p role="alert" className="status error">The leave calendar could not be loaded{calQuery.error instanceof ApiError ? `: ${calQuery.error.message}` : '.'}</p><button type="button" className="secondary-button" onClick={() => void calQuery.refetch()}>Retry</button></>}
+    {!calQuery.isPending && !calQuery.isError && <>
     <div className="employee-cal-grid" role="grid" aria-label={monthLabel}>
       {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((w) => <div key={w} className="employee-cal-weekday">{w}</div>)}
       {Array.from({ length: startWeekday }).map((_, i) => <div key={`empty-${i}`} className="employee-cal-cell empty" />)}
@@ -1531,11 +1798,12 @@ function MonthlyCalendarCard({ filter }: { filter: string }) {
         ? <p className="status">{selectedIsSunday ? 'Sunday weekly off.' : 'No scheduled events or leaves on this date.'}</p>
         : <ul className="employee-cal-list">{selectedEvents.map((ev) => <li key={ev.id}><strong>{ev.title}</strong> <span>· {formatEnumText(ev.source)}{ev.status ? ` (${formatEnumText(ev.status)})` : ''}</span></li>)}</ul>}
     </div>
+    </>}
   </section>;
 }
 
 
-function LeaveTypesCard({ value, filter }: { value: unknown; filter: string }) {
+function LeaveTypesCard({ value, filter, pending, error, onRetry }: { value: unknown; filter: string; pending: boolean; error: string | null; onRetry: () => void }) {
   const queryText = filter.trim().toLowerCase();
   const rows = (records(value) as Array<Record<string, unknown>>).filter((row) => {
     if (!queryText) return true;
@@ -1545,7 +1813,11 @@ function LeaveTypesCard({ value, filter }: { value: unknown; filter: string }) {
 
   return <section className="glass-card employee-data-card">
     <h2>Leave Types</h2>
-    {rows.length === 0 ? <p className="status">No leave types available.</p> : <div className="leave-types-grid">
+    {/* Pending/error must never read as "no leave types": the empty
+        state below is only for a successful response. */}
+    {pending ? <p role="status" className="dashboard-empty">Loading leave types…</p>
+      : error ? <><p role="alert" className="status error">Leave types could not be loaded: {error}</p><button type="button" className="secondary-button" onClick={onRetry}>Retry</button></>
+      : rows.length === 0 ? <p className="dashboard-empty">No leave types available.</p> : <div className="leave-types-grid">
       {rows.map((row, idx) => {
         const paid = Boolean(Number(row.is_paid ?? 1));
         return <article className="leave-type-item" key={String(row.id ?? row.code ?? idx)}>

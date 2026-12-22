@@ -70,6 +70,8 @@ export function OrientationVideoPlayer({
   onCompleted,
   onProgressSync,
 }: OrientationPlayerProps) {
+  const onCompletedRef = useRef(onCompleted);
+  onCompletedRef.current = onCompleted;
   const containerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const progressBarRef = useRef<HTMLDivElement | null>(null);
@@ -137,7 +139,7 @@ export function OrientationVideoPlayer({
         setResumePromptAt(d.resume_at);
       }
       if (d.completed) {
-        onCompleted();
+        onCompletedRef.current();
       }
     }).catch((err) => {
       if (!cancelled) {
@@ -145,7 +147,9 @@ export function OrientationVideoPlayer({
       }
     });
     return () => { cancelled = true; };
-  }, [onCompleted]);
+    // Session lease is created once per mount; parent re-renders must not recreate it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const sendHeartbeat = useCallback(async (overrideState?: OrientationHeartbeatPayload['state']) => {
     const el = videoRef.current;
@@ -241,11 +245,11 @@ export function OrientationVideoPlayer({
     return () => window.removeEventListener('online', onOnline);
   }, [sessionId]);
 
-  // Pagehide beacon + visibility integrity pause
+  // Pagehide keepalive heartbeat + visibility integrity pause
   useEffect(() => {
     const onPageHide = () => {
       const el = videoRef.current;
-      if (!sessionId || !el || typeof navigator.sendBeacon !== 'function') return;
+      if (!sessionId || !el) return;
       const payload: OrientationHeartbeatPayload = {
         session_id: sessionId,
         seq: seqRef.current++,
@@ -260,7 +264,12 @@ export function OrientationVideoPlayer({
         client_mono: Math.round(performance.now()),
         events: [{ type: 'PAGE_HIDE', at_s: Math.floor(el.currentTime || 0) }],
       };
-      navigator.sendBeacon('/api/v1/onboarding/orientation/heartbeat', new Blob([JSON.stringify(payload)], { type: 'application/json' }));
+      // fetch keepalive, NOT navigator.sendBeacon: beacon cannot set the
+      // X-XSRF-TOKEN header, so the stateful Sanctum CSRF check 419'd and
+      // the final position + PAGE_HIDE event were silently dropped.
+      void api('/api/v1/onboarding/orientation/heartbeat', {
+        method: 'POST', keepalive: true, body: JSON.stringify(payload),
+      }).catch(() => {});
     };
 
     const pauseOnFocusLoss = () => {
@@ -377,7 +386,7 @@ export function OrientationVideoPlayer({
     <div
       ref={containerRef}
       className="orientation-player-shell"
-      style={{ display: 'grid', gap: 10, background: 'rgba(6, 14, 18, 0.92)', padding: 14, borderRadius: 12 }}
+      style={{ display: 'grid', gap: 10, background: 'rgba(6, 14, 18, 0.92)', color: '#eef7f4', padding: 14, border: '1px solid rgba(255,255,255,0.14)', borderRadius: 16 }}
       onKeyDown={(e) => {
         if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
         if (e.key === ' ' || e.key.toLowerCase() === 'k') { e.preventDefault(); togglePlay(); }
@@ -530,7 +539,7 @@ export function OrientationVideoPlayer({
       )}
 
       {attentionPrompt && (
-        <div className="onboarding-stage" role="alertdialog" aria-label="Attention check" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+        <div className="onboarding-stage" role="alertdialog" aria-label="Attention check" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
           <span>Are you still watching? Confirm to continue playback credit.</span>
           <button type="button" className="primary-button" style={{ minHeight: 44 }} onClick={() => {
             lastInteractionRef.current = Date.now();
