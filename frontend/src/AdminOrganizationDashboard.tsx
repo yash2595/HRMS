@@ -1,9 +1,10 @@
 import { useState, type CSSProperties } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
-import { ApiError, api } from './api';
+import { ApiError, api, apiBlob } from './api';
+import { AdminLivePanels, AnalyticsRangeSwitcher, DepartmentScores, TeamRanking } from './AdminLivePanels';
 import { DonutChart } from './charts';
-import { formatEnumText, formatTimestamp } from './format';
+import { formatEnumText, formatSecondsClock, formatTimestamp } from './format';
 
 type RecordValue = Record<string, unknown>;
 type ApiPayload = { data?: unknown };
@@ -153,6 +154,8 @@ function queryString(filters: Filters): string {
 
 export function AdminOrganizationDashboard({ name }: { name: string }) {
   const [applied, setApplied] = useState<Filters>({});
+  const [exportError, setExportError] = useState('');
+  const [exporting, setExporting] = useState(false);
   const search = queryString(applied);
   const dashboard = useQuery({
     queryKey: ['admin-organization-dashboard', search],
@@ -200,7 +203,7 @@ export function AdminOrganizationDashboard({ name }: { name: string }) {
     setApplied((current) => ({ ...current, page: String(nextPage) }));
   }
 
-  if (dashboard.isPending) return <p className="status" role="status">Loading Admin organization dashboard…</p>;
+  if (dashboard.isPending) return <p className="dashboard-empty" role="status">Loading Admin organization dashboard…</p>;
   if (dashboard.isError) return <div className="c status error" role="alert">
     <p>{dashboard.error instanceof ApiError && dashboard.error.status === 403
       ? 'This account is not authorized to view the Admin dashboard.'
@@ -211,6 +214,8 @@ export function AdminOrganizationDashboard({ name }: { name: string }) {
   const departmentRows = records(headcount?.department_headcount);
   const departmentTotal = count(headcount?.department_headcount_total);
   const activeDepartmentTotal = count(headcount?.active_department_headcount_total);
+  const departmentProductivity = section(overview.department_productivity);
+  const departmentProductivityRows = records(departmentProductivity?.departments);
   const leaveTypeRows = records(leave?.by_leave_type);
   const approvalRows = records(approvals?.by_category);
   const approvalTotal = count(approvals?.total);
@@ -251,6 +256,9 @@ export function AdminOrganizationDashboard({ name }: { name: string }) {
       <MetricCard label="Employees on approved leave" value={leave ? String(count(leave.employees_on_leave_as_of_end_date)) : null} note="As of selected end date; unpaid leave is reported separately." />
     </div>
 
+    {/* Dec 2026 spec-gaps Group 4: live presence, late logins, overtime — 15s refresh. */}
+    <AdminLivePanels />
+
     <section className="c" style={{ marginBottom: 14 }}>
       <div className="hd"><div><h3>Quick Actions</h3><div className="s">Jump directly to key organization workflows</div></div></div>
       <div className="r" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', margin: 0 }}>
@@ -281,6 +289,26 @@ export function AdminOrganizationDashboard({ name }: { name: string }) {
       </section>}
     </div>
 
+    {!departmentProductivity ? <DataUnavailable name="Department Productivity" message={String(record(overview.department_productivity).message ?? '')} /> : <section className="c">
+      <div className="hd"><h3>Department Productivity</h3><Link className="vd-link" to="/team-comparison">Team &amp; department comparison</Link></div>
+      <p className="admin-dashboard-muted">Performance scores use the same active / (active + idle) productivity formula as the daily work-mode summary — not a KPI. {String(departmentProductivity.from ?? '')} to {String(departmentProductivity.to ?? '')}
+        {typeof departmentProductivity.organization_productivity_percent === 'number' ? <> · Organisation: <b>{departmentProductivity.organization_productivity_percent}%</b></> : null}
+      </p>
+      {departmentProductivity.note ? <p className="status">{String(departmentProductivity.note)}</p> : null}
+      {departmentProductivityRows.length === 0 ? <p className="dashboard-empty">No department records match these filters.</p> : <div className="employee-table-wrap"><table>
+        <thead><tr><th>#</th><th>Department</th><th>Employees</th><th>Worked hours</th><th>Idle hours</th><th>Productive</th><th>Productivity</th></tr></thead>
+        <tbody>{departmentProductivityRows.map((item, index) => <tr key={`${String(item.department_id ?? item.department_name)}:${index}`}>
+          <td>{item.rank === null || item.rank === undefined ? '—' : count(item.rank)}</td>
+          <td>{String(item.department_name ?? 'Unassigned')}</td>
+          <td>{count(item.employee_count)}</td>
+          <td>{typeof item.worked_hours === 'number' ? `${item.worked_hours}h` : '—'}</td>
+          <td>{typeof item.idle_hours === 'number' ? `${item.idle_hours}h` : '—'}</td>
+          <td>{typeof item.productive_seconds === 'number' ? formatSecondsClock(item.productive_seconds) : '—'}</td>
+          <td>{typeof item.productivity_percent === 'number' ? `${item.productivity_percent}%` : '—'}{item.skipped ? <><br /><small>{String(item.skipped)}</small></> : null}</td>
+        </tr>)}</tbody>
+      </table></div>}
+    </section>}
+
     <div className="cl" style={{ '--w': '1fr 1fr 1fr' } as CSSProperties}>
       {!tcr ? <DataUnavailable name="TCR Summary" message={String(record(overview.tcr).message ?? '')} /> : <section className="c"><h3>TCR Summary</h3>
         <p className="admin-dashboard-muted">Reports by status, for the selected employee and work-date filters.</p><StatusList title="Report status" values={tcrStatusCounts} />
@@ -288,7 +316,7 @@ export function AdminOrganizationDashboard({ name }: { name: string }) {
       {!leave ? <DataUnavailable name="Leave Summary" message={String(record(overview.leave).message ?? '')} /> : <section className="c"><h3>Leave Summary</h3>
         <p className="admin-dashboard-muted">Approved unpaid leave is included in the separate LOP count below.</p><StatusList title="Application status" values={leaveStatusCounts} />
         <p className="admin-dashboard-muted">Approved unpaid applications: {count(leave.approved_unpaid_application_count)} · approved LOP days: {String(leave.approved_unpaid_days ?? '0.000')} · pending unpaid applications: {count(leave.pending_unpaid_application_count)} · pending unpaid days: {String(leave.pending_unpaid_days ?? '0.000')}</p>
-        {leaveTypeRows.length > 0 ? <div className="employee-table-wrap"><table><thead><tr><th>Leave type</th><th>Status</th><th>Requests</th><th>Paid days</th><th>Unpaid days</th></tr></thead><tbody>{leaveTypeRows.map((item, index) => <tr key={`${String(item.leave_type_id)}:${String(item.status)}:${index}`}><td>{String(item.name ?? item.code ?? '')}</td><td>{formatEnumText(String(item.status ?? ''))}</td><td>{count(item.application_count)}</td><td>{String(item.paid_days ?? '0')}</td><td>{String(item.unpaid_days ?? '0')}</td></tr>)}</tbody></table></div> : null}
+        {leaveTypeRows.length > 0 ? <div className="employee-table-wrap"><table><thead><tr><th>Leave type</th><th>Status</th><th>Requests</th><th>Paid days</th><th>Unpaid days</th></tr></thead><tbody>{leaveTypeRows.map((item, index) => <tr key={`${String(item.leave_type_id)}:${String(item.status)}:${index}`}><td>{String(item.name ?? item.code ?? '')}</td><td><span className={`role-field role-status-badge status-${String(item.status ?? '').replaceAll('_', '-')}`}>{formatEnumText(String(item.status ?? ''))}</span></td><td>{count(item.application_count)}</td><td>{String(item.paid_days ?? '0')}</td><td>{String(item.unpaid_days ?? '0')}</td></tr>)}</tbody></table></div> : null}
       </section>}
       {!performance ? <DataUnavailable name="Performance Overview" message={String(record(overview.performance).message ?? '')} /> : <section className="c"><h3>Performance Overview</h3>
         <StatusList title="Review status counts" values={performanceStatusCounts} />
@@ -302,6 +330,13 @@ export function AdminOrganizationDashboard({ name }: { name: string }) {
       {approvalRows.length === 0 ? <p className="dashboard-empty">No pending approvals in the selected scope.</p> : <div className="r r4">{approvalRows.map((item) => <Link key={String(item.category)} className="ch admin-dashboard-approval" to={String(item.queue_path ?? '/approvals')}><small>{formatEnumText(String(item.category ?? ''))}</small><b>{count(item.count)}</b></Link>)}</div>}
       <p className="admin-dashboard-muted">Total: {approvalTotal}. The list is generated from existing authorized queues.</p>
     </section>}
+
+    {/* Dec 2026 spec-gaps Group 4: daily/weekly/monthly analytics switcher + department scores + team ranking. */}
+    <AnalyticsRangeSwitcher />
+    <div className="cl" style={{ '--w': '1fr 1fr' } as CSSProperties}>
+      <DepartmentScores />
+      <TeamRanking />
+    </div>
 
     {!projects ? <DataUnavailable name="Project Dashboard" message={String(projectsSection.message ?? '')} /> : <>
       <section className="c">
@@ -320,7 +355,7 @@ export function AdminOrganizationDashboard({ name }: { name: string }) {
         <h4>Project managers</h4>
         {managers.length === 0 ? <p className="dashboard-empty">No project managers assigned to matching projects.</p> : <ul className="admin-dashboard-list">{managers.map((item, index) => <li key={`${String(item.name)}:${index}`}><span>{String(item.name)}</span><strong>{count(item.project_count)} projects</strong></li>)}</ul>}
         {projectRows.length === 0 ? <p className="dashboard-empty">No projects match the current filters.</p> : <div className="employee-table-wrap"><table><thead><tr><th>Project</th><th>Client/partner</th><th>Status</th><th>Progress</th><th>Allocated employees</th><th>Details</th></tr></thead><tbody>
-          {projectRows.map((item) => <tr key={String(item.project_id)}><td>{String(item.project_code)} · {String(item.project_name)}</td><td>{String(item.client_or_partner ?? '—')}</td><td>{formatEnumText(String(item.status ?? ''))}</td><td>{count(item.completion_percent)}%</td><td>{count(item.allocated_employee_count)}</td><td><Link className="vd-link" to={`/finance?project_id=${encodeURIComponent(String(item.project_id))}`}>Open project finance</Link></td></tr>)}
+          {projectRows.map((item) => <tr key={String(item.project_id)}><td>{String(item.project_code)} · {String(item.project_name)}</td><td>{String(item.client_or_partner ?? '—')}</td><td><span className={`role-field role-status-badge status-${String(item.status ?? '').replaceAll('_', '-')}`}>{formatEnumText(String(item.status ?? ''))}</span></td><td>{count(item.completion_percent)}%</td><td>{count(item.allocated_employee_count)}</td><td><Link className="vd-link" to={`/finance?project_id=${encodeURIComponent(String(item.project_id))}`}>Open project finance</Link></td></tr>)}
         </tbody></table></div>}
         <div className="bt admin-dashboard-pagination"><button type="button" className="gh" disabled={currentPage <= 1} onClick={() => changePage(currentPage - 1)}>Previous projects</button><span>Page {currentPage} · {totalCount} projects</span><button type="button" className="gh" disabled={currentPage >= paginationTotalPages} onClick={() => changePage(currentPage + 1)}>Next projects</button></div>
       </section>
@@ -329,8 +364,21 @@ export function AdminOrganizationDashboard({ name }: { name: string }) {
     {!finance ? <DataUnavailable name="Financial Dashboard" message={String(financeSection.message ?? 'Finance data is not authorized in this workspace.')} /> : <>
       <section className="c">
         <div className="hd"><h3>Financial Summary</h3>
-          <a className="bk" href={`/api/v1/admin-dashboard/export${exportSearch ? `?${exportSearch}` : ''}`}>Export filtered CSV</a>
+          <button type="button" className="bk" disabled={exporting} onClick={() => {
+            // apiBlob, not a plain anchor: a 401/403/500 must show an
+            // in-app message, not land the user on a raw JSON error page.
+            setExporting(true); setExportError('');
+            void apiBlob(`/api/v1/admin-dashboard/export${exportSearch ? `?${exportSearch}` : ''}`).then((blob) => {
+              const url = URL.createObjectURL(blob);
+              const link = document.createElement('a');
+              link.href = url; link.download = 'admin-dashboard-export.csv'; link.click();
+              window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+            }).catch((failure) => {
+              setExportError(failure instanceof ApiError ? failure.message : 'The export could not be downloaded. Try again.');
+            }).finally(() => setExporting(false));
+          }}>{exporting ? 'Exporting…' : 'Export filtered CSV'}</button>
         </div>
+        {exportError ? <p className="status error" role="alert">{exportError}</p> : null}
         <p className="admin-dashboard-muted">Amounts below use the project currency. Company totals are shown only when every included project uses {currency}.</p>
         {financeTotalsAvailable ? <div className="r r4">{[
           ['Earned revenue', totalFinance.earned_revenue], ['Approved TCR project employee cost', totalFinance.employee_cost],
@@ -339,7 +387,7 @@ export function AdminOrganizationDashboard({ name }: { name: string }) {
           ['Profit / loss', totalFinance.profit], ['Outstanding invoices', totalFinance.outstanding_receivables],
         ].map(([label, value]) => <MetricCard key={String(label)} label={String(label)} value={formatMoney(value, currency)} note={String(label).includes('employee cost') ? 'This is the approved-TCR project cost from Section 9, not payroll salary.' : 'Selected projects and date range'} />)}</div>
           : <div role="status" className="status"><strong>Currency totals are not combined.</strong><p className="admin-dashboard-muted">{String(finance.aggregation_status ?? 'No totals are available.')} Each project remains in its recorded currency until an approved exchange-rate policy is provided.</p>
-            {Object.entries(record(finance.totals_by_currency)).map(([code, values]) => <p key={code}>{code}: {formatMoney(record(values).total_project_cost, code)} total project cost · {formatMoney(record(values).profit, code)} profit/loss</p>)}</div>}
+            {Object.entries(record(finance.totals_by_currency)).map(([code, values]) => <p className="admin-dashboard-muted" key={code}>{code}: {formatMoney(record(values).total_project_cost, code)} total project cost · {formatMoney(record(values).profit, code)} profit/loss</p>)}</div>}
       </section>
 
       <div className="cl" style={{ '--w': '1fr 1fr 1fr' } as CSSProperties}>
@@ -354,7 +402,7 @@ export function AdminOrganizationDashboard({ name }: { name: string }) {
       <section className="c">
         <div className="hd"><h3>Project Financial Table</h3><span className="lv">All monetary values use decimals</span></div>
         {financeTableRows.length === 0 ? <p className="dashboard-empty">No financial rows match these filters.</p> : <div className="employee-table-wrap"><table><thead><tr><th>Project</th><th>Revenue (Earned)</th><th>Employee Cost</th><th>Fixed Cost</th><th>Vendor Cost</th><th>Other Expenses</th><th>Total Cost</th><th>Profit/Loss</th></tr></thead><tbody>
-          {financeTableRows.map((row) => <tr key={String(record(row.project).id)}><td><Link to={`/finance?project_id=${encodeURIComponent(String(record(row.project).id))}`}>{`${String(record(row.project).code ?? '')} · ${String(record(row.project).name ?? '')}`}</Link></td>
+          {financeTableRows.map((row) => <tr key={String(record(row.project).id)}><td><Link className="vd-link" to={`/finance?project_id=${encodeURIComponent(String(record(row.project).id))}`}>{`${String(record(row.project).code ?? '')} · ${String(record(row.project).name ?? '')}`}</Link></td>
             <td>{formatMoney(row.earned_revenue, String(row.currency ?? currency))}</td><td>{formatMoney(row.employee_cost, String(row.currency ?? currency))}</td><td>{formatMoney(row.fixed_expenses, String(row.currency ?? currency))}</td><td>{formatMoney(row.vendor_expenses, String(row.currency ?? currency))}</td><td>{formatMoney(row.other_expenses, String(row.currency ?? currency))}</td><td>{formatMoney(row.total_project_cost, String(row.currency ?? currency))}</td><td>{formatMoney(row.profit, String(row.currency ?? currency))}</td></tr>)}
         </tbody>{financeTotalsAvailable ? <tfoot><tr><th>Totals · all filtered projects</th><th>{formatMoney(totalFinance.earned_revenue, currency)}</th><th>{formatMoney(totalFinance.employee_cost, currency)}</th><th>{formatMoney(totalFinance.fixed_expenses, currency)}</th><th>{formatMoney(totalFinance.vendor_expenses, currency)}</th><th>{formatMoney(totalFinance.other_expenses, currency)}</th><th>{formatMoney(totalFinance.total_project_cost, currency)}</th><th>{formatMoney(totalFinance.profit, currency)}</th></tr></tfoot> : null}</table></div>}
         <p className="admin-dashboard-muted">Employee Cost means approved-TCR project cost here. It is not individual salary or payroll data.</p>

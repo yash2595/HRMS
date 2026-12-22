@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, api } from './api';
+import { formatEnumText } from './format';
 
 type Reconciliation = {
   id: number | null; attendance_day_id: number; employee_id: number; employee_name: string; work_date: string;
@@ -19,7 +20,7 @@ const outcomes = ['verified', 'exception', 'tcr_pending', 'review_required'];
 function isoDate(date: Date): string { return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`; }
 function pastDate(days: number): string { const date = new Date(); date.setDate(date.getDate() - days); return isoDate(date); }
 
-export function AttendanceReconciliationDashboard() {
+export function AttendanceReconciliationDashboard({ role }: { role?: string } = {}) {
   const client = useQueryClient();
   const [from, setFrom] = useState(pastDate(7));
   const [to, setTo] = useState(isoDate(new Date()));
@@ -36,7 +37,7 @@ export function AttendanceReconciliationDashboard() {
   const params = new URLSearchParams({ from, to, per_page: '50', page: String(page) });
   if (status) params.set('status', status);
   if (employeeId.trim()) params.set('employee_id', employeeId.trim());
-  const reconciliations = useQuery({ queryKey: ['attendance-reconciliations', from, to, status, page],
+  const reconciliations = useQuery({ queryKey: ['attendance-reconciliations', from, to, status, employeeId.trim(), page],
     queryFn: () => api<Page>(`/api/v1/attendance/reconciliations?${params.toString()}`) });
   const alerts = useQuery({ queryKey: ['attendance-reconciliation-alerts', from, to],
     queryFn: () => api<Rows>(`/api/v1/attendance/discrepancies?from=${from}&to=${to}&per_page=100`) });
@@ -74,43 +75,43 @@ export function AttendanceReconciliationDashboard() {
   const pages = Math.max(1, Math.ceil(total / Math.max(perPage, 1)));
 
   return <div className="resource-page">
-    <section className="glass-card"><h2>Daily reconciliation</h2>
-      <p>Compare biometric attendance, completed computer sessions and submitted TCR. The server computes the status; an authorized HR reviewer records the final decision.</p>
-      <div className="employee-action-form" style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'end' }}>
-        <label>From<input type="date" value={from} onChange={(event) => { setFrom(event.target.value); setPage(1); }} /></label>
-        <label>To<input type="date" value={to} onChange={(event) => { setTo(event.target.value); setPage(1); }} /></label>
+    <section className="glass-card employee-data-card"><h2>Daily reconciliation</h2>
+      <p className="page-lead">Compare biometric attendance, completed computer sessions and submitted TCR. The server computes the status; an authorized HR reviewer records the final decision.</p>
+      <div className="role-form role-filter-bar">
+        <label>From<input type="date" value={from} max={to || undefined} onChange={(event) => { setFrom(event.target.value); setPage(1); }} /></label>
+        <label>To<input type="date" value={to} min={from || undefined} onChange={(event) => { setTo(event.target.value); setPage(1); }} /></label>
         <label>Employee ID<input inputMode="numeric" value={employeeId} onChange={(event) => { setEmployeeId(event.target.value.replace(/\D/g, '')); setPage(1); }} /></label>
-        <label>Computed status<select value={status} onChange={(event) => { setStatus(event.target.value); setPage(1); }}><option value="">All</option>{outcomes.map((value) => <option key={value} value={value}>{value.replaceAll('_', ' ')}</option>)}</select></label>
+        <label>Computed status<select value={status} onChange={(event) => { setStatus(event.target.value); setPage(1); }}><option value="">All</option>{outcomes.map((value) => <option key={value} value={value}>{formatEnumText(value)}</option>)}</select></label>
       </div>
       {reconciliations.isError && <p role="alert" className="status error">Reconciliation records could not be loaded.</p>}
-      {reconciliations.isPending ? <p>Loading reconciliation…</p> : <div style={{ overflowX: 'auto' }}><table><thead><tr><th>Date</th><th>Employee</th><th>Biometric</th><th>System login</th><th>TCR</th><th>Context</th><th>Computed</th><th>HR final</th><th>Alerts</th><th>Review</th></tr></thead><tbody>
-        {rows.map((row) => <tr key={row.attendance_day_id}><td>{row.work_date}</td><td>{row.employee_name} ({row.employee_id})</td><td>{row.biometric_status ?? '—'}</td><td>{row.system_session_status ?? '—'}</td><td>{row.tcr_status ?? '—'}</td><td>{row.context_flags ?? '—'}</td><td>{row.system_status ?? 'Not run'}</td><td>{row.final_status ?? 'Pending'}</td><td>{row.open_alert_count}</td><td><button type="button" disabled={reconcile.isPending} onClick={() => reconcile.mutate(row.attendance_day_id)}>Reconcile</button> <button type="button" disabled={row.id === null} onClick={() => { if (!row.id) return; setSelected(row); setFinalStatus(row.final_status ?? row.system_status); setReason(''); setNotice(''); }}>Review</button></td></tr>)}
-        {!rows.length && <tr><td colSpan={10}>No reconciliation rows in this date range.</td></tr>}
+      {reconciliations.isPending ? <p role="status" className="dashboard-empty">Loading reconciliation…</p> : <div className="employee-table-wrap"><table><thead><tr><th>Date</th><th>Employee</th><th>Biometric</th><th>System login</th><th>TCR</th><th>Context</th><th>Computed</th><th>HR final</th><th>Alerts</th><th>Review</th></tr></thead><tbody>
+        {rows.map((row, rowIndex) => <tr key={row.attendance_day_id ?? row.id ?? rowIndex}><td>{row.work_date}</td><td>{row.employee_name} ({row.employee_id})</td><td>{row.biometric_status ?? '—'}</td><td>{row.system_session_status ?? '—'}</td><td>{row.tcr_status ?? '—'}</td><td>{row.context_flags ?? '—'}</td><td><span className={`role-field role-status-badge status-${(row.system_status ?? 'pending').replaceAll('_', '-')}`}>{row.system_status ?? 'Not run'}</span></td><td><span className={`role-field role-status-badge status-${(row.final_status ?? 'pending').replaceAll('_', '-')}`}>{row.final_status ?? 'Pending'}</span></td><td>{row.open_alert_count}</td><td><div className="role-action-row"><button type="button" className="secondary-button" disabled={reconcile.isPending} onClick={() => reconcile.mutate(row.attendance_day_id)}>Reconcile</button> <button type="button" className="secondary-button" disabled={row.id === null} onClick={() => { if (!row.id) return; setSelected(row); setFinalStatus(row.final_status ?? row.system_status); setReason(''); setNotice(''); }}>Review</button></div></td></tr>)}
+        {!rows.length && <tr key="no-reconciliation-rows"><td colSpan={10}>No reconciliation rows in this date range.</td></tr>}
       </tbody></table></div>}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 12 }}><button type="button" disabled={page <= 1} onClick={() => setPage((value) => value - 1)}>Previous</button><span>Page {page} of {pages} ({total} records)</span><button type="button" disabled={page >= pages} onClick={() => setPage((value) => value + 1)}>Next</button></div>
+      <div className="role-inline"><button type="button" className="secondary-button" disabled={page <= 1} onClick={() => setPage((value) => value - 1)}>Previous</button><span>Page {page} of {pages} ({total} records)</span><button type="button" className="secondary-button" disabled={page >= pages} onClick={() => setPage((value) => value + 1)}>Next</button></div>
     </section>
 
-    {selected && <section className="glass-card"><h2>HR review — {selected.employee_name} · {selected.work_date}</h2>
-      <p>Computed: <strong>{selected.system_status}</strong> · Current final decision: <strong>{selected.final_status ?? 'None'}</strong> · Record version: {selected.decision_version}</p>
-      {selected.locked_at_utc ? <><p>This record is locked after an HR decision.</p><label>Unlock reason<textarea value={reason} onChange={(event) => setReason(event.target.value)} maxLength={1000} /></label><button type="button" disabled={reason.trim().length < 10 || unlock.isPending} onClick={() => unlock.mutate()}>Unlock (higher permission)</button></>
-        : <><label>Final status<select value={finalStatus} onChange={(event) => setFinalStatus(event.target.value)}>{outcomes.map((value) => <option key={value} value={value}>{value.replaceAll('_', ' ')}</option>)}</select></label><label>Reason (required when changing the computed result)<textarea value={reason} onChange={(event) => setReason(event.target.value)} maxLength={1000} /></label><button type="button" disabled={decide.isPending || !finalStatus || (finalStatus !== selected.system_status && reason.trim().length < 10)} onClick={() => decide.mutate()}>Save HR decision and lock</button></>}
+    {selected && <section className="glass-card employee-data-card"><h2>HR review — {selected.employee_name} · {selected.work_date}</h2>
+      <p className="form-note">Computed: <strong>{selected.system_status}</strong> · Current final decision: <strong>{selected.final_status ?? 'None'}</strong> · Record version: {selected.decision_version}</p>
+      {selected.locked_at_utc && role === 'Admin' ? <div className="role-form"><p className="form-note">This record is locked after an HR decision.</p><label>Unlock reason<textarea value={reason} onChange={(event) => setReason(event.target.value)} maxLength={1000} /></label><button type="button" className="primary-button" disabled={reason.trim().length < 10 || unlock.isPending} onClick={() => unlock.mutate()}>Unlock (higher permission)</button></div>
+        : <div className="role-form"><label>Final status<select value={finalStatus} onChange={(event) => setFinalStatus(event.target.value)}>{outcomes.map((value) => <option key={value} value={value}>{formatEnumText(value)}</option>)}</select></label><label>Reason (required when changing the computed result)<textarea value={reason} onChange={(event) => setReason(event.target.value)} maxLength={1000} /></label><button type="button" className="primary-button" disabled={decide.isPending || !finalStatus || (finalStatus !== selected.system_status && reason.trim().length < 10)} onClick={() => decide.mutate()}>Save HR decision and lock</button></div>}
     </section>}
 
-    <section className="glass-card"><h2>Open discrepancy alerts</h2>
-      <label>Resolution reason<textarea value={alertReason} onChange={(event) => setAlertReason(event.target.value)} maxLength={1000} /></label>
-      {alerts.isPending ? <p>Loading alerts…</p> : <div style={{ overflowX: 'auto' }}><table><thead><tr><th>Date</th><th>Employee</th><th>Type</th><th>Assigned HR user</th><th>Status</th><th>Action</th></tr></thead><tbody>
-        {alertRows.filter((row) => ['open', 'acknowledged', 'under_review'].includes(row.workflow_status ?? '')).map((row) => <tr key={row.id}><td>{row.work_date}</td><td>{row.employee_name ?? row.employee_id}</td><td>{row.exception_code}</td><td>{row.assigned_to_user_id ?? 'Unassigned'}</td><td>{row.workflow_status === 'under_review' ? 'acknowledged' : row.workflow_status}</td><td><button type="button" disabled={changeAlert.isPending || (row.workflow_status !== 'open' && alertReason.trim().length < 5)} onClick={() => changeAlert.mutate({ id: row.id, action: row.workflow_status === 'open' ? 'acknowledge' : 'resolve' })}>{row.workflow_status === 'open' ? 'Acknowledge' : 'Resolve'}</button></td></tr>)}
-        {!alertRows.some((row) => ['open', 'acknowledged', 'under_review'].includes(row.workflow_status ?? '')) && <tr><td colSpan={6}>No open alerts for this date range.</td></tr>}
+    <section className="glass-card employee-data-card"><h2>Open discrepancy alerts</h2>
+      <div className="role-form"><label>Resolution reason<textarea value={alertReason} onChange={(event) => setAlertReason(event.target.value)} maxLength={1000} /></label></div>
+      {alerts.isPending ? <p role="status" className="dashboard-empty">Loading alerts…</p> : <div className="employee-table-wrap"><table><thead><tr><th>Date</th><th>Employee</th><th>Type</th><th>Assigned HR user</th><th>Status</th><th>Action</th></tr></thead><tbody>
+        {alertRows.filter((row) => ['open', 'acknowledged', 'under_review'].includes(row.workflow_status ?? '')).map((row) => <tr key={row.id}><td>{row.work_date}</td><td>{row.employee_name ?? row.employee_id}</td><td>{row.exception_code}</td><td>{row.assigned_to_user_id ?? 'Unassigned'}</td><td><span className={`role-field role-status-badge status-${(row.workflow_status ?? 'pending').replaceAll('_', '-')}`}>{row.workflow_status === 'under_review' ? 'acknowledged' : row.workflow_status}</span></td><td><button type="button" className="secondary-button" disabled={changeAlert.isPending || (row.workflow_status !== 'open' && alertReason.trim().length < 5)} onClick={() => changeAlert.mutate({ id: row.id, action: row.workflow_status === 'open' ? 'acknowledge' : 'resolve' })}>{row.workflow_status === 'open' ? 'Acknowledge' : 'Resolve'}</button></td></tr>)}
+        {!alertRows.some((row) => ['open', 'acknowledged', 'under_review'].includes(row.workflow_status ?? '')) && <tr key="no-open-alerts"><td colSpan={6}>No open alerts for this date range.</td></tr>}
       </tbody></table></div>}
     </section>
 
-    <section className="glass-card"><h2>Versioned reconciliation rules</h2>
-      <p>Rules apply to the eight present/missing combinations. Partial, unknown, holiday or otherwise unsupported inputs stay in review.</p>
+    <section className="glass-card employee-data-card"><h2>Versioned reconciliation rules</h2>
+      <p className="page-lead">Rules apply to the eight present/missing combinations. Partial, unknown, holiday or otherwise unsupported inputs stay in review.</p>
       {activeRules.isError && <p role="alert" className="status error">Rule settings could not be loaded.</p>}
-      <div style={{ overflowX: 'auto' }}><table><thead><tr><th>Biometric</th><th>System login</th><th>TCR</th><th>Result</th></tr></thead><tbody>{rules.map((rule, index) => <tr key={`${rule.biometric_status}-${rule.system_login_status}-${rule.tcr_status}`}><td>{rule.biometric_status}</td><td>{rule.system_login_status}</td><td>{rule.tcr_status}</td><td><select aria-label={`Rule ${index + 1} result`} value={rule.result_status} onChange={(event) => setEditedRules((current) => (current ?? rules).map((item, itemIndex) => itemIndex === index ? { ...item, result_status: event.target.value } : item))}>{outcomes.map((value) => <option key={value} value={value}>{value.replaceAll('_', ' ')}</option>)}</select></td></tr>)}</tbody></table></div>
-      <label>TCR late grace after shift ends (minutes)<input type="number" min={0} max={1440} value={lateGraceMinutes} onChange={(event) => setLateGrace(event.target.value === '' ? 0 : Number(event.target.value))} /></label>
-      <button type="button" disabled={rules.length !== 8 || lateGraceMinutes < 0 || lateGraceMinutes > 1440 || publishRules.isPending} onClick={() => publishRules.mutate()}>Publish new rule version</button>
-      <p>Published versions: {(ruleHistory.data?.data ?? []).map((item) => `v${item.version} ${item.status}`).join(' · ') || 'None'}</p>
+      <div className="employee-table-wrap"><table><thead><tr><th>Biometric</th><th>System login</th><th>TCR</th><th>Result</th></tr></thead><tbody>{rules.map((rule, index) => <tr key={`${rule.biometric_status}-${rule.system_login_status}-${rule.tcr_status}`}><td>{formatEnumText(rule.biometric_status)}</td><td>{formatEnumText(rule.system_login_status)}</td><td>{formatEnumText(rule.tcr_status)}</td><td><select aria-label={`Rule ${index + 1} result`} value={rule.result_status} onChange={(event) => setEditedRules((current) => (current ?? rules).map((item, itemIndex) => itemIndex === index ? { ...item, result_status: event.target.value } : item))}>{outcomes.map((value) => <option key={value} value={value}>{formatEnumText(value)}</option>)}</select></td></tr>)}</tbody></table></div>
+      <div className="role-form"><label>TCR late grace after shift ends (minutes)<input type="number" min={0} max={1440} value={lateGraceMinutes} onChange={(event) => setLateGrace(event.target.value === '' ? 0 : Number(event.target.value))} /></label>
+      <button type="button" className="primary-button" disabled={rules.length !== 8 || lateGraceMinutes < 0 || lateGraceMinutes > 1440 || publishRules.isPending} onClick={() => publishRules.mutate()}>Publish new rule version</button></div>
+      <p className="status">Published versions: {(ruleHistory.data?.data ?? []).map((item) => `v${item.version ?? '?'} ${item.status ?? 'unknown'}`).join(' · ') || 'None'}</p>
     </section>
     {notice && <p role="status" className="status">{notice}</p>}
   </div>;

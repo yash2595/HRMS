@@ -4,7 +4,6 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AdminAttendancePanel } from './AdminAttendancePanel';
-import { BiometricSyncPanel } from './RoleWorkspacePages';
 
 describe('AdminAttendancePanel', () => {
   afterEach(() => {
@@ -33,9 +32,6 @@ describe('AdminAttendancePanel', () => {
                 check_out_ist: null,
                 worked_minutes: 120,
                 break_minutes: 10,
-                biometric_punch_count: 2,
-                biometric_first_punch_ist: '09:25 am',
-                biometric_last_punch_ist: '06:35 pm',
                 biometric_status: 'present',
                 system_session_status: 'present',
                 tcr_status: 'submitted',
@@ -84,7 +80,6 @@ describe('AdminAttendancePanel', () => {
     );
 
     expect(await screen.findByText(/Bhardwaj \(EMP-7\)/)).toBeTruthy();
-    expect(await screen.findByText('2 · 09:25 am–06:35 pm')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Exceptions & TCR' }));
     await waitFor(() => {
@@ -97,89 +92,116 @@ describe('AdminAttendancePanel', () => {
     expect(screen.getByText('#42')).toBeTruthy();
     expect(screen.getByText(/Read-only review/)).toBeTruthy();
   });
-});
 
-describe('BiometricSyncPanel device management', () => {
-  afterEach(() => {
-    cleanup();
-    vi.restoreAllMocks();
-  });
-
-  it('shows existing management APIs on Devices and hides registration without device-management permission', async () => {
-    const requests: Array<{ url: string; method: string }> = [];
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === 'string' ? input : input.toString();
-      requests.push({ url, method: String(init?.method ?? 'GET').toUpperCase() });
-      const data = url.includes('/api/v1/organization/offices')
-        ? [{ id: 7, name: 'Ghaziabad office', status: 'active' }]
-        : [];
-      return new Response(JSON.stringify({ data, meta: { current_page: 1, per_page: 100, total: data.length, last_page: 1 } }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      });
-    });
-
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const view = render(
-      <QueryClientProvider client={queryClient}>
-        <BiometricSyncPanel permissions={[]} />
-      </QueryClientProvider>,
-    );
-    expect(await screen.findByText('No biometric devices registered.')).toBeTruthy();
-    expect(screen.queryByRole('heading', { name: 'Register biometric device' })).toBeNull();
-
-    view.rerender(
-      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-        <BiometricSyncPanel permissions={['biometric.devices.manage.all']} />
-      </QueryClientProvider>,
-    );
-    expect(await screen.findByRole('heading', { name: 'Register biometric device' })).toBeTruthy();
-    expect(await screen.findByRole('option', { name: 'Ghaziabad office' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Register device' })).toBeTruthy();
-    expect(requests.every((request) => request.method === 'GET')).toBe(true);
-  });
-
-  it('shows configuration, credential rotation, mapping, import and sync history for an authorized registered device', async () => {
+  it('renders the Group 7 login-activity tab from the dedicated table', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input.toString();
-      let data: unknown[] = [];
-      if (url.includes('/api/v1/biometric/devices?')) {
-        data = [{
-          id: 12,
-          office_id: 7,
-          code: 'K45-PRO-01',
-          name: 'Front desk biometric',
-          manufacturer: 'ZKTeco',
-          model: 'K45 Pro',
-          serial_number: 'TEST-K45-01',
-          source_timezone: 'Asia/Kolkata',
-          status: 'active',
-        }];
-      } else if (url.includes('/api/v1/organization/offices')) {
-        data = [{ id: 7, name: 'Ghaziabad office', status: 'active' }];
+      if (url.includes('/api/v1/admin/login-activity')) {
+        return new Response(
+          JSON.stringify({
+            data: [{
+              id: 3,
+              user_name: 'Bhardwaj',
+              employee_number: 'EMP-7',
+              event: 'login',
+              ip_address: '127.0.0.1',
+              client_type: 'web',
+              location_result: 'verified',
+              occurred_at_utc: '2026-12-12T04:00:00Z',
+            }],
+            meta: { current_page: 1, per_page: 25, total: 1, last_page: 1 },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
       }
-      return new Response(JSON.stringify({ data, meta: { current_page: 1, per_page: 100, total: data.length, last_page: 1 } }), {
-        status: 200,
+      return new Response(JSON.stringify({ message: 'Server error' }), {
+        status: 500,
         headers: { 'Content-Type': 'application/json' },
       });
     });
 
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
-      <QueryClientProvider client={queryClient}>
-        <BiometricSyncPanel permissions={['biometric.devices.manage.all']} />
-      </QueryClientProvider>,
+      <MemoryRouter initialEntries={['/attendance?tab=login_activity']}>
+        <QueryClientProvider client={queryClient}>
+          <AdminAttendancePanel />
+        </QueryClientProvider>
+      </MemoryRouter>,
     );
 
-    expect(await screen.findByRole('heading', { name: 'Register biometric device' })).toBeTruthy();
-    expect(await screen.findByRole('option', { name: /Front desk biometric/ })).toBeTruthy();
-    fireEvent.change(screen.getByLabelText('Device'), { target: { value: '12' } });
-    expect(await screen.findByRole('heading', { name: 'Manage HRMS device configuration' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Save device configuration' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Generate / rotate device credential' })).toBeTruthy();
-    expect(screen.getByRole('heading', { name: 'Review unmatched biometric IDs' })).toBeTruthy();
-    expect(screen.getByRole('heading', { name: 'Historical attendance backup' })).toBeTruthy();
-    expect(screen.getByRole('heading', { name: 'Recent ingestion batches' })).toBeTruthy();
-    expect(screen.getByText(/Biometric synchronization status/i)).toBeTruthy();
+    expect(await screen.findByText('Bhardwaj (EMP-7)')).toBeTruthy();
+    expect(screen.getByText('Verified')).toBeTruthy();
+    expect(screen.getByText('127.0.0.1')).toBeTruthy();
+  });
+
+  it('bounds the From/To date pickers so an inverted range cannot be picked', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(
+      JSON.stringify({ data: [], meta: { current_page: 1, per_page: 25, total: 0, last_page: 1 } }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    ));
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <MemoryRouter initialEntries={['/attendance?tab=records&from=2026-12-01&to=2026-12-16']}>
+        <QueryClientProvider client={queryClient}>
+          <AdminAttendancePanel />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+    const from = screen.getByLabelText(/From/) as HTMLInputElement;
+    const to = screen.getByLabelText(/To/) as HTMLInputElement;
+    expect(from.value).toBe('2026-12-01');
+    expect(from.max).toBe('2026-12-16');
+    expect(to.value).toBe('2026-12-16');
+    expect(to.min).toBe('2026-12-01');
+  });
+
+  it('shows loading, not false zeroes, on the desktop and exceptions tabs while pending', () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise<Response>(() => {}));
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <MemoryRouter initialEntries={['/attendance?tab=desktop&from=2026-01-01&to=2026-01-02']}>
+        <QueryClientProvider client={queryClient}>
+          <AdminAttendancePanel />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+    expect(screen.getByText(/Loading blocked attempts/)).toBeTruthy();
+    expect(screen.getByText(/Loading heartbeat-loss closures/)).toBeTruthy();
+    expect(screen.getByText(/Loading invalid check-ins/)).toBeTruthy();
+    expect(screen.queryByText(/0 blocked attempt/)).toBeNull();
+    expect(screen.queryByText(/0 closure/)).toBeNull();
+    expect(screen.queryByText(/0 flagged check-in/)).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Exceptions & TCR' }));
+    expect(screen.getByText(/Loading exceptions & TCR reports/)).toBeTruthy();
+    expect(screen.queryByText(/Attendance & Login\/Logout Exceptions \(0\)/)).toBeNull();
+  });
+
+  it('shows error with retry, not false zeroes or blank, on desktop, exceptions and profile tabs', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(
+      JSON.stringify({ message: 'Server error' }),
+      { status: 500, headers: { 'Content-Type': 'application/json' } },
+    ));
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <MemoryRouter initialEntries={['/attendance?tab=desktop&employee_id=7']}>
+        <QueryClientProvider client={queryClient}>
+          <AdminAttendancePanel />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText(/Unable to load blocked attempts/)).toBeTruthy();
+    expect(screen.getByText(/Unable to load heartbeat-loss closures/)).toBeTruthy();
+    expect(screen.getByText(/Unable to load invalid check-ins/)).toBeTruthy();
+    expect(screen.queryByText(/0 blocked attempt/)).toBeNull();
+    expect(screen.getAllByRole('button', { name: 'Retry' }).length).toBeGreaterThanOrEqual(3);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Exceptions & TCR' }));
+    expect(await screen.findByText(/Failed to load exceptions & TCR reports/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Employee Profile' }));
+    expect(await screen.findByText(/Failed to load employee profile/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
   });
 });
