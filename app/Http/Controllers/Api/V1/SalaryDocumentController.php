@@ -21,7 +21,7 @@ class SalaryDocumentController extends Controller
     {
         $data = $request->validate([
             'period_year' => ['required', 'integer', 'min:2000', 'max:2200'],
-            'period_month' => ['required', 'integer', 'min:1', 'max:12'], 'file' => ['required', 'file', 'max:5120'],
+            'period_month' => ['required', 'integer', 'min:1', 'max:12'], 'file' => ['required', 'file', 'max:5120', 'mimes:pdf,png,jpg,jpeg'],
         ]);
 
         return response()->json(['data' => $documents->uploadSlip(
@@ -33,7 +33,7 @@ class SalaryDocumentController extends Controller
     {
         $data = $request->validate([
             'assessment_year' => ['required', 'string', 'size:9', 'regex:/^\d{4}-\d{4}$/'],
-            'file' => ['required', 'file', 'max:5120'],
+            'file' => ['required', 'file', 'max:5120', 'mimes:pdf,png,jpg,jpeg'],
         ]);
 
         return response()->json(['data' => $documents->uploadForm16(

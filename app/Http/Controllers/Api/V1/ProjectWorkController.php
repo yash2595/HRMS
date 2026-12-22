@@ -306,7 +306,7 @@ class ProjectWorkController extends Controller
 
     public function uploadAttachment(Request $request, string $project, string $task, ProjectTaskAttachmentService $files): JsonResponse
     {
-        $data = $request->validate(['file' => ['required', 'file', 'max:5120']]);
+        $data = $request->validate(['file' => ['required', 'file', 'max:5120', 'mimes:pdf,png,jpg,jpeg']]);
 
         return response()->json(['data' => $files->upload($this->actor($request),
             (int) $project, (int) $task, $data['file'])], 201);

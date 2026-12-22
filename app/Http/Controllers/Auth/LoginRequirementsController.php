@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Auth;
 
 use App\Models\User;
 use App\Services\Employees\LoginLocationDecisionService;
+use App\Services\Employees\PolicySettings;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -45,7 +46,7 @@ class LoginRequirementsController
                 'message' => $decision['message'],
                 'server_now_utc' => $decision['server_now_utc'],
                 'max_accuracy_meters' => $decision['location_required']
-                    ? (float) config('auth.location.max_accuracy_meters', 500)
+                    ? app(PolicySettings::class)->loginLocationMaxAccuracyMeters()
                     : null,
             ],
         ])->header('Cache-Control', 'no-store, private');

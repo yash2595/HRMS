@@ -3,8 +3,10 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Models\AttendanceDay;
 use App\Models\User;
 use App\Services\Attendance\AttendanceWorkSummaryService;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -14,14 +16,58 @@ class AttendanceWorkSummaryController extends Controller
     {
         $this->validateDate($date);
 
-        return response()->json(['data' => $summaries->own($this->actor($request), $date)]);
+        try {
+            return response()->json(['data' => $summaries->own($this->actor($request), $date)]);
+        } catch (ModelNotFoundException $exception) {
+            // No attendance day exists yet (employee has not clocked in):
+            // return an empty not-started payload instead of a 404.
+            if ($exception->getModel() !== AttendanceDay::class) {
+                throw $exception;
+            }
+
+            return response()->json(['data' => $this->emptyPayload(null, $date)]);
+        }
     }
 
     public function employee(Request $request, string $employee, string $date, AttendanceWorkSummaryService $summaries): JsonResponse
     {
         $this->validateDate($date);
 
-        return response()->json(['data' => $summaries->forEmployee($this->actor($request), (int) $employee, $date)]);
+        try {
+            return response()->json(['data' => $summaries->forEmployee($this->actor($request), (int) $employee, $date)]);
+        } catch (ModelNotFoundException $exception) {
+            // Only a missing attendance day becomes an empty payload; a
+            // missing employee must still 404.
+            if ($exception->getModel() !== AttendanceDay::class) {
+                throw $exception;
+            }
+
+            return response()->json(['data' => $this->emptyPayload((int) $employee, $date)]);
+        }
+    }
+
+    /**
+     * Empty not-started payload, shaped exactly like the service payload so
+     * the work-summary page renders its empty state instead of erroring.
+     *
+     * @return array<string, mixed>
+     */
+    private function emptyPayload(?int $employeeId, string $date): array
+    {
+        return [
+            'attendance_day_id' => null,
+            'employee_id' => $employeeId,
+            'work_date' => $date,
+            'work_timezone' => (string) config('app.business_timezone', 'Asia/Kolkata'),
+            'status' => 'not_started',
+            'pending_summary_exception' => false,
+            'regular_work_summary' => null,
+            'regular_minutes' => 0,
+            'after_hours_work_summary' => null,
+            'after_hours_minutes' => 0,
+            'remarks' => null,
+            'submitted_at_utc' => null,
+        ];
     }
 
     public function submit(Request $request, string $date, AttendanceWorkSummaryService $summaries): JsonResponse

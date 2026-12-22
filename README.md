@@ -1,58 +1,108 @@
-<p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
+# E2V Workforce — HRMS / Employee Workflow Tracking
 
-<p align="center">
-<a href="https://github.com/laravel/framework/actions"><img src="https://github.com/laravel/framework/workflows/tests/badge.svg" alt="Build Status"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/dt/laravel/framework" alt="Total Downloads"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/v/laravel/framework" alt="Latest Stable Version"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/l/laravel/framework" alt="License"></a>
-</p>
+Employee workflow tracking for Employment Express Verband LLP: attendance,
+idle/productivity tracking, projects and TCR, leave, overtime, WFH, roles,
+finance, and biometric import — Laravel API + React SPA + Electron desktop
+companion.
 
-## About Laravel
+> **Production:** Hostinger VPS at https://hrms.e2vllp.com (own MySQL).
+> Deploy config shipped in this package: `deploy/` (nginx, queue worker,
+> scheduler cron — see `deploy/README.md`) plus the
+> `.env.production.example` template. Render testing is finished; do
+> not deploy there. Rehearsal database is Aiven MySQL `eev_workforce`. **`defaultdb` holds live
+> data — read-only, never migrate or write there.** Employee KPI and
+> salary-KPI are removed (Yash, 2026-12-17) — do not re-add without a new decision.
 
-Laravel is a web application framework with expressive, elegant syntax. We believe development must be an enjoyable and creative experience to be truly fulfilling. Laravel takes the pain out of development by easing common tasks used in many web projects, such as:
+## Stack
 
-- [Simple, fast routing engine](https://laravel.com/docs/routing).
-- [Powerful dependency injection container](https://laravel.com/docs/container).
-- Multiple back-ends for [session](https://laravel.com/docs/session) and [cache](https://laravel.com/docs/cache) storage.
-- Expressive, intuitive [database ORM](https://laravel.com/docs/eloquent).
-- Database agnostic [schema migrations](https://laravel.com/docs/migrations).
-- [Robust background job processing](https://laravel.com/docs/queues).
-- [Real-time event broadcasting](https://laravel.com/docs/broadcasting).
+- **Backend:** Laravel 13, PHP 8.3, Sanctum + Fortify auth, Spatie permissions
+- **Frontend:** React 19 + TypeScript + Vite, React Query, React Router
+- **Desktop:** Electron (Windows) — idle detection, heartbeats, activity batches
+- **Database:** MySQL 8 (Hostinger VPS in production; Aiven `eev_workforce` for rehearsal). No SQLite for rehearsal/demo.
+- **Mail:** Hostinger SMTP (`smtp.hostinger.com:465`) or Hostinger Mail API
+- **Hosting:** Hostinger VPS (production, hrms.e2vllp.com); SPA served same-origin.
 
-Laravel is accessible, powerful, and provides tools required for large, robust applications.
+## Quickstart (local rehearsal)
 
-## Learning Laravel
-
-Laravel has the most extensive and thorough [documentation](https://laravel.com/docs) and video tutorial library of all modern web application frameworks, making it a breeze to get started with the framework.
-
-In addition, [Laracasts](https://laracasts.com) contains thousands of video tutorials on a range of topics including Laravel, modern PHP, unit testing, and JavaScript. Boost your skills by digging into our comprehensive video library.
-
-You can also watch bite-sized lessons with real-world projects on [Laravel Learn](https://laravel.com/learn), where you will be guided through building a Laravel application from scratch while learning PHP fundamentals.
-
-## Agentic Development
-
-Laravel's predictable structure and conventions make it ideal for AI coding agents like Claude Code, Cursor, and GitHub Copilot. Install [Laravel Boost](https://laravel.com/docs/ai) to supercharge your AI workflow:
-
-```bash
-composer require laravel/boost --dev
-
-php artisan boost:install
+```sh
+composer install
+cp .env.example .env        # fill Aiven + Hostinger values (production template: .env.production.example)
+php artisan key:generate    # only if APP_KEY is empty
+php artisan migrate --force # rehearsal DB eev_workforce ONLY — never defaultdb
+cd frontend && npm ci && npm run build && cd ..
+php artisan serve --host=127.0.0.1 --port=8000
+# Frontend dev: cd frontend && EEV_LARAVEL_PROXY_URL=http://127.0.0.1:8000 npm run dev
 ```
 
-Boost provides your agent 15+ tools and skills that help agents build Laravel applications while following best practices.
+Production deployment: web-server, queue-worker and scheduler config in
+[`deploy/`](deploy/) (install table in `deploy/README.md`), environment
+from `.env.production.example`, Apache rules in `public/.htaccess`.
 
-## Contributing
+Desktop companion (Windows):
 
-Thank you for considering contributing to the Laravel framework! The contribution guide can be found in the [Laravel documentation](https://laravel.com/docs/contributions).
+```sh
+cd desktop && npm ci && npm start        # run
+npm run dist:win                          # build the installer (Windows only)
+```
 
-## Code of Conduct
+## What the product does
 
-In order to ensure that the Laravel community is welcoming to all, please review and abide by the [Code of Conduct](https://laravel.com/docs/contributions#code-of-conduct).
+- **Five role portals** — Admin, Manager, Team Leader, HR, Employee — with
+  server-enforced role switching (Manager → TL/Employee; TL → TL/Employee;
+  Admin/HR never switch down).
+- **Login geofence** — inside office hours (default 09:00–18:00 Asia/Kolkata)
+  employees log in only inside the office geofence; outside it login is
+  blocked (422). After hours, login from anywhere. HR exemptions available.
+- **Clock-in needs a connected desktop** — blocked with a visible reason
+  otherwise. Tracking is tied to clock-in/clock-out only.
+- **Retroactive idle** — 301s with no keyboard/mouse input counts as a full
+  301s idle. Productive Hours = Login − Idle − Break. No screenshot tracker.
+- **After-hours overtime** — logout report goes to the Team Lead for
+  approve/reject. Caps: 180 min/day, 900 min/week.
+- **TCR** — daily report, minimum 405 minutes, TL review.
+- **Leave, WFH, shifts & weekly schedules, projects, finance, notices,
+  meetings, onboarding, biometric attendance import.**
+- **Login activity audit** — every login/logout in the `login_activity`
+  table (user, IP, client, location result); Admin → Attendance → Login
+  Activity tab, `GET /api/v1/admin/login-activity`.
 
-## Security Vulnerabilities
+## Repository layout
 
-If you discover a security vulnerability within Laravel, please send an e-mail to Taylor Otwell via [taylor@laravel.com](mailto:taylor@laravel.com). All security vulnerabilities will be promptly addressed.
+```
+app/                  Laravel app (Controllers, Models, Services)
+routes/api.php        All /api/v1 routes (545 documented — docs/api-reference.md)
+routes/web.php        /login, /logout, /activate-invitation, installer download
+database/migrations/  124 migrations (verify with php artisan migrate:status)
+frontend/             React SPA (Vite) — src/styles.css is plain CSS (no Tailwind yet)
+desktop/              Electron companion
+docs/                 admin-manual.md, api-reference.md,
+                      diagrams/ (ER, flowcharts, architecture, table mapping),
+                      tailwind-framer-migration-plan.md (POST-DEMO)
+scripts/              g7-*.py/mjs — generators + audits for the docs above
+```
 
-## License
+## Tests
 
-The Laravel framework is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
+```sh
+php artisan test                    # PHPUnit (scratch SQLite :memory:)
+cd frontend && npm run typecheck && npm run build && npm test   # tsc + vite + vitest
+cd desktop && npm test              # Node test runner
+```
+
+Dependencies are installed in-tree (`composer install`, `cd frontend &&
+npm ci`); `vendor/` and `node_modules/` are gitignored and never shipped
+in the senior ZIP (`scripts/build-senior-zip.sh`).
+
+## Documentation
+
+- [Deploy config](deploy/README.md) — nginx, queue worker, scheduler cron, backup (Hostinger VPS)
+- [Admin manual](docs/admin-manual.md) — office hours, geofence, WFH, policies, idle, overtime, roles
+- [API reference](docs/api-reference.md) — 545 documented routes, generated from `routes/`
+- [Diagrams](docs/diagrams/) — ER diagram, database flowchart, API flow, architecture, table–relationship mapping (all generated from the real migrations/routes)
+- [Tailwind/Framer migration plan](docs/tailwind-framer-migration-plan.md) — **post-demo**, not done
+
+## Scope notes (do not assume otherwise)
+
+- **No screenshot/screen tracker** — CPU/mouse idle only, 5-minute threshold.
+- **No employee KPI / salary-KPI** — removed 2026-12-17; salary is not KPI-linked.
+- **No GitHub push** without separate explicit approval.

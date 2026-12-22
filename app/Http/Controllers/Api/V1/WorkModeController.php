@@ -2,16 +2,21 @@
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\Support\RequestMemo;
+
 use App\Http\Controllers\Controller;
 use App\Models\AttendanceWorkModeInterval;
 use App\Models\Employee;
 use App\Models\User;
+use App\Services\Attendance\ReportExportService;
+use App\Services\Attendance\WeeklyProductivityScore;
 use App\Services\Attendance\WorkModeService;
 use App\Services\Employees\OrganizationAudit;
 use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\Response;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
@@ -71,6 +76,30 @@ class WorkModeController extends Controller
         return response()->json(['data' => $modes->dailySummary($this->actor($request), (int) $employee, $date)]);
     }
 
+    /**
+     * Weekly productivity SCORE (spec-gaps G1, PDF §3 + §9): a single 0–100
+     * score per employee for one Mon–Sun week, derived from the PDF's own
+     * daily productivity % — weighted mean of daily % by worked seconds,
+     * i.e. round(100 * Σactive / Σ(active+idle)). Not a KPI.
+     */
+    public function ownWeeklyScore(Request $request, WeeklyProductivityScore $scores): JsonResponse
+    {
+        $actor = $this->actor($request);
+        $employee = Employee::query()->where('user_id', $actor->getKey())->firstOrFail();
+        $data = $request->validate(['week_start' => ['sometimes', 'date_format:Y-m-d']]);
+
+        return response()->json(['data' => $scores->forEmployee($actor, (int) $employee->getKey(), $data['week_start'] ?? null)])
+            ->header('Cache-Control', 'private, no-store');
+    }
+
+    public function employeeWeeklyScore(Request $request, string $employee, WeeklyProductivityScore $scores): JsonResponse
+    {
+        $data = $request->validate(['week_start' => ['sometimes', 'date_format:Y-m-d']]);
+
+        return response()->json(['data' => $scores->forEmployee($this->actor($request), (int) $employee, $data['week_start'] ?? null)])
+            ->header('Cache-Control', 'private, no-store');
+    }
+
     public function ownActivityReport(Request $request, WorkModeService $modes): JsonResponse
     {
         $actor = $this->actor($request);
@@ -87,25 +116,52 @@ class WorkModeController extends Controller
         return $this->activityPage($modes->activityReport($this->actor($request), (int) $employee, $from, $to, $perPage));
     }
 
-    public function employeeActivityExport(Request $request, string $employee, WorkModeService $modes): StreamedResponse
+    public function employeeActivityExport(Request $request, string $employee, WorkModeService $modes, ReportExportService $exports): StreamedResponse|Response
     {
         [$from, $to] = $this->reportFilters($request, 31);
+        $format = $request->validate(['format' => ['sometimes', 'string', 'in:csv,xlsx,pdf']])['format'] ?? 'csv';
         $page = $modes->activityReport($this->actor($request), (int) $employee, $from, $to, 31);
         if ($page->total() > 31) {
             throw ValidationException::withMessages(['to' => 'Export is limited to 31 attendance days.']);
         }
 
-        return response()->streamDownload(function () use ($page): void {
+        $headers = ['work_date', 'gross_recorded_seconds', 'net_recorded_seconds', 'break_seconds', 'system_active_seconds', 'system_idle_seconds', 'declared_non_system_seconds', 'unknown_or_unverified_seconds', 'recorded_outside_schedule_seconds', 'approved_overtime_seconds', 'work_summary_status'];
+        $rows = [];
+        foreach ($page->items() as $row) {
+            $activity = $row['activity'];
+            $rows[] = [
+                $row['work_date'], $activity['gross_recorded_seconds'], $activity['net_recorded_seconds'], $activity['break_seconds'],
+                $activity['system_active_seconds'], $activity['system_idle_seconds'], $activity['declared_non_system_seconds'],
+                $activity['unknown_or_unverified_seconds'], $activity['recorded_outside_schedule_seconds'], $activity['approved_overtime_seconds'],
+                $row['work_summary_status'],
+            ];
+        }
+
+        if ($format === 'xlsx') {
+            $contents = $exports->xlsx($headers, $rows, 'Activity', "Attendance activity {$from} to {$to} (employee {$employee})");
+
+            return response($contents, 200, [
+                'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                'Content-Disposition' => 'attachment; filename="attendance-activity-'.$employee.'-'.$from.'-'.$to.'.xlsx"',
+                'Cache-Control' => 'private, no-store',
+            ]);
+        }
+        if ($format === 'pdf') {
+            $contents = $exports->pdf("Attendance activity {$from} to {$to} (employee {$employee})", $headers, $rows,
+                'Generated '.now()->toIso8601String().' · Productive = login − idle − break.');
+
+            return response($contents, 200, [
+                'Content-Type' => 'application/pdf',
+                'Content-Disposition' => 'attachment; filename="attendance-activity-'.$employee.'-'.$from.'-'.$to.'.pdf"',
+                'Cache-Control' => 'private, no-store',
+            ]);
+        }
+
+        return response()->streamDownload(function () use ($rows): void {
             $output = fopen('php://output', 'w');
             fputcsv($output, ['work_date', 'gross_recorded_seconds', 'net_recorded_seconds', 'break_seconds', 'system_active_seconds', 'system_idle_seconds', 'declared_non_system_seconds', 'unknown_or_unverified_seconds', 'recorded_outside_schedule_seconds', 'approved_overtime_seconds', 'work_summary_status']);
-            foreach ($page->items() as $row) {
-                $activity = $row['activity'];
-                fputcsv($output, [
-                    $row['work_date'], $activity['gross_recorded_seconds'], $activity['net_recorded_seconds'], $activity['break_seconds'],
-                    $activity['system_active_seconds'], $activity['system_idle_seconds'], $activity['declared_non_system_seconds'],
-                    $activity['unknown_or_unverified_seconds'], $activity['recorded_outside_schedule_seconds'], $activity['approved_overtime_seconds'],
-                    $row['work_summary_status'],
-                ]);
+            foreach ($rows as $row) {
+                fputcsv($output, $row);
             }
             fclose($output);
         }, 'attendance-activity.csv', ['Content-Type' => 'text/csv; charset=UTF-8']);
@@ -318,7 +374,7 @@ class WorkModeController extends Controller
             ? CarbonImmutable::parse($deployedRaw, 'UTC')
             : null;
         $includeLegacy = $request->boolean('include_legacy');
-        $hasHandoffTable = Schema::hasTable('desktop_session_handoffs');
+        $hasHandoffTable = RequestMemo::hasTable('desktop_session_handoffs');
 
         $query = DB::table('attendance_work_mode_intervals as wmi')
             ->join('employees as e', 'e.id', '=', 'wmi.employee_id')

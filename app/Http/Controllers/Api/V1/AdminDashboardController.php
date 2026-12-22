@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
 use App\Models\User;
+use App\Services\Attendance\ReportExportService;
 use App\Services\Employees\AdminDashboardService;
 use App\Services\Employees\OrganizationAudit;
 use App\Services\Employees\WorkspaceContext;
@@ -28,13 +29,15 @@ class AdminDashboardController extends Controller
             ->header('Cache-Control', 'private, no-store');
     }
 
-    public function export(Request $request, WorkspaceContext $workspaces, AdminDashboardService $dashboard, OrganizationAudit $audit): Response
+    public function export(Request $request, WorkspaceContext $workspaces, AdminDashboardService $dashboard, OrganizationAudit $audit, ?ReportExportService $exports = null): Response
     {
         $actor = $request->user();
         abort_unless($actor instanceof User, 401);
         $workspace = $workspaces->activeWorkspace($request, $actor);
         abort_unless(is_array($workspace) && in_array('organization.dashboard.view', $workspace['permissions'] ?? [], true), 403);
         abort_unless(in_array('finance.organization.view', $workspace['permissions'] ?? [], true), 403);
+        $exports ??= app(ReportExportService::class);
+        $format = $request->validate(['format' => ['sometimes', 'string', 'in:csv,xlsx,pdf']])['format'] ?? 'csv';
 
         $data = $dashboard->dashboard($actor, $this->filters($request), true);
         $finance = $data['finance'];
@@ -77,7 +80,24 @@ class AdminDashboardController extends Controller
         $audit->record($actor, 'organization.dashboard.finance.exported', 'organization_dashboard_export', null, null, [
             'filters' => $data['filters'], 'row_count' => count($financeData['table']['data']),
             'reporting_currency' => $financeData['reporting_currency'] ?? null, 'generated_at_utc' => $data['generated_at_utc'],
+            'format' => $format,
         ]);
+
+        if ($format === 'xlsx') {
+            return response($exports->xlsx($rows[0], array_slice($rows, 1), 'Finance', 'Organization finance dashboard'), 200, [
+                'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                'Content-Disposition' => 'attachment; filename="organization-finance-dashboard.xlsx"',
+                'Cache-Control' => 'private, no-store',
+            ]);
+        }
+        if ($format === 'pdf') {
+            return response($exports->pdf('Organization finance dashboard', $rows[0], array_slice($rows, 1),
+                'Generated '.$data['generated_at_utc'].' · '.$data['filters']['from'].' to '.$data['filters']['to'].'.'), 200, [
+                'Content-Type' => 'application/pdf',
+                'Content-Disposition' => 'attachment; filename="organization-finance-dashboard.pdf"',
+                'Cache-Control' => 'private, no-store',
+            ]);
+        }
 
         return response($csv, 200, [
             'Content-Type' => 'text/csv; charset=UTF-8',

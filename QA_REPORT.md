@@ -1,5 +1,8 @@
 # End-to-End QA Audit Report (`qa/e2e-audit`)
 
+> **SUPERSEDED (2026-12-17):** Historical report dated 2026-12-10. Do not use as current QA status; see the v41/v42 release-gate audit.
+
+
 **Audit Date:** 2026-12-10
 **Audited Branch / HEAD:** `qa/e2e-audit` (clean working tree at `2539763` prior to adding this report)
 **Environment Used:** Isolated Docker MySQL `8.4` (`eev-qa-mysql` on `127.0.0.1:13319`, database `eev_qa_test`, TLS CA verified), PHP `8.3.37` CLI server (`eev-qa-app` on `127.0.0.1:18000`), Vite `7.3.8` (`http://127.0.0.1:5173`), local in-network mock SMTP sink (`eev-qa-smtp:1025`, zero external mail/network), and Playwright Chromium headless browser.
@@ -15,7 +18,7 @@
 - **Database:** MySQL `8.4` (`150` tables verified in `eev_qa_test`); `phpunit.xml` defaults unit/SQLite runs to `sqlite` `:memory:` while 302 MySQL integration assertions require `ORG_TEST_DB_*` pinned to `127.0.0.1:13318` / `eev_workforce_test` (`tests/TestCase.php`).
 
 ### Setup & Run Steps (Clean QA State)
-1. Configure `.env` (refer `.env.example` keys: `APP_KEY`, `APP_ENV`, `APP_URL`, `WORKFORCE_BUSINESS_TIMEZONE`, `DB_*`, `MYSQL_ATTR_SSL_CA`, `MAIL_*`, `INVITATION_URL`, `PASSWORD_RECOVERY_URL`, `LOGIN_GEOFENCE_BYPASS_UNTIL`, `EEV_DESKTOP_ALLOW_LOOPBACK_HTTP`, `EEV_BOOTSTRAP_ADMIN_*`).
+1. Configure `.env` (refer `.env.example` keys: `APP_KEY`, `APP_ENV`, `APP_URL`, `WORKFORCE_BUSINESS_TIMEZONE`, `DB_*`, `MYSQL_ATTR_SSL_CA`, `MAIL_*`, `INVITATION_URL`, `PASSWORD_RECOVERY_URL`, `EEV_DESKTOP_ALLOW_LOOPBACK_HTTP`, `EEV_BOOTSTRAP_ADMIN_*`).
 2. `php artisan migrate:fresh --force` (note **BUG-01** on clean MySQL 8.4) and `php artisan db:seed --force`.
 3. `php artisan eev:bootstrap-admin` (creates active Admin user, linked `EEV-001` employee, active office/department/designation).
 4. Start backend (`php artisan serve --host=0.0.0.0 --port=8000`) and frontend (`cd frontend && EEV_LARAVEL_PROXY_URL=http://127.0.0.1:18000 npm run dev`).

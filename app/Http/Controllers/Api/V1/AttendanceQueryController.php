@@ -8,9 +8,11 @@ use App\Models\Employee;
 use App\Models\User;
 use App\Services\Attendance\AttendanceAuthorization;
 use App\Services\Attendance\AttendanceQueryService;
+use App\Services\Attendance\ReportExportService;
 use App\Services\Employees\EmployeeOfficeAssignmentResolver;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\Response;
 use Illuminate\Support\Facades\DB;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
@@ -102,18 +104,44 @@ class AttendanceQueryController extends Controller
         return response()->json(['data' => $queries->summary($this->actor($request), (int) $employee, $data['work_date'])]);
     }
 
-    public function export(Request $request, string $employee, AttendanceQueryService $queries): StreamedResponse
+    public function export(Request $request, string $employee, AttendanceQueryService $queries, ReportExportService $exports): StreamedResponse|Response
     {
         $actor = $this->actor($request);
         $filters = $request->validate([
             'from' => ['required', 'date_format:Y-m-d'],
             'to' => ['required', 'date_format:Y-m-d', 'after_or_equal:from'],
+            'format' => ['sometimes', 'string', 'in:csv,xlsx,pdf'],
         ]);
         abort_if((new \DateTimeImmutable($filters['from']))->diff(new \DateTimeImmutable($filters['to']))->days > 366, 422, 'The requested export range is too large.');
         $queries->exportableEmployee($actor, (int) $employee);
         $days = $queries->historyQuery($actor, (int) $employee, $filters['from'], $filters['to'])
             ->withCount('sessions')
             ->orderBy('id');
+
+        $format = $filters['format'] ?? 'csv';
+        if ($format !== 'csv') {
+            $rows = [];
+            $days->chunkById(500, function ($records) use (&$rows): void {
+                foreach ($records as $day) {
+                    $rows[] = [(int) $day->employee_id, $day->work_date->format('Y-m-d'), $day->status, (int) $day->sessions_count];
+                }
+            });
+            $headers = ['employee_id', 'work_date', 'day_status', 'session_count'];
+            if ($format === 'xlsx') {
+                return response($exports->xlsx($headers, $rows, 'Attendance', "Attendance {$filters['from']} to {$filters['to']} (employee {$employee})"), 200, [
+                    'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                    'Content-Disposition' => 'attachment; filename="attendance-'.$employee.'-'.$filters['from'].'-'.$filters['to'].'.xlsx"',
+                    'Cache-Control' => 'no-store, private',
+                ]);
+            }
+
+            return response($exports->pdf("Attendance {$filters['from']} to {$filters['to']} (employee {$employee})", $headers, $rows,
+                'Generated '.now()->toIso8601String().'.'), 200, [
+                'Content-Type' => 'application/pdf',
+                'Content-Disposition' => 'attachment; filename="attendance-'.$employee.'-'.$filters['from'].'-'.$filters['to'].'.pdf"',
+                'Cache-Control' => 'no-store, private',
+            ]);
+        }
 
         return response()->streamDownload(function () use ($days): void {
             $output = fopen('php://output', 'wb');

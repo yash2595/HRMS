@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\V1;
 use App\Http\Controllers\Controller;
 use App\Models\User;
 use App\Services\Attendance\AttendanceService;
+use App\Services\Employees\WorkspaceDashboardService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -41,6 +42,7 @@ class AttendanceSessionController extends Controller
         ]);
         $data['activity_mode'] = $data['activity_mode'] ?? 'SYSTEM_WORK';
         $session = $attendance->start($actor, $request, $data);
+        WorkspaceDashboardService::forgetCachedFor($actor);
 
         return response()->json(['data' => $this->sessionPayload($session)], 201);
     }
@@ -53,24 +55,46 @@ class AttendanceSessionController extends Controller
             'location.longitude' => ['required_with:location', 'numeric', 'between:-180,180'],
             'location.accuracy_meters' => ['required_with:location', 'numeric', 'gt:0'],
             'location.captured_at' => ['required_with:location', 'string', 'max:40'],
+            'work_summary' => ['sometimes', 'array'],
         ]);
 
+        // Mandatory logout work summary (Yash's rule, 2026-12-13): clock-out
+        // is blocked until the employee files the day's work task-wise.
+        // The deeper per-entry validation lives in AttendanceService::end.
+        if (! is_array($data['work_summary'] ?? null) || $data['work_summary'] === []) {
+            $message = 'Add a task-wise summary of today\'s work before clocking out. Every entry needs the task, the minutes spent, and what you did.';
+
+            return response()->json([
+                'message' => $message,
+                'code' => 'WORK_SUMMARY_REQUIRED',
+                'errors' => ['work_summary' => [$message]],
+            ], 422);
+        }
+
+        $actor = $this->actor($request);
+        $ended = $attendance->end($actor, $request, (int) $session, $data);
+        WorkspaceDashboardService::forgetCachedFor($actor);
+
         return response()->json([
-            'data' => $this->sessionPayload($attendance->end($this->actor($request), $request, (int) $session, $data)),
+            'data' => $this->sessionPayload($ended),
         ]);
     }
 
     public function startBreak(Request $request, string $session, AttendanceService $attendance): JsonResponse
     {
         $data = $request->validate(['break_type' => ['sometimes', 'in:scheduled,unscheduled']]);
-        $break = $attendance->startBreak($this->actor($request), (int) $session, $data, $request);
+        $actor = $this->actor($request);
+        $break = $attendance->startBreak($actor, (int) $session, $data, $request);
+        WorkspaceDashboardService::forgetCachedFor($actor);
 
         return response()->json(['data' => $this->breakPayload($break)], 201);
     }
 
     public function endBreak(Request $request, string $session, string $break, AttendanceService $attendance): JsonResponse
     {
-        $record = $attendance->endBreak($this->actor($request), (int) $session, (int) $break, $request);
+        $actor = $this->actor($request);
+        $record = $attendance->endBreak($actor, (int) $session, (int) $break, $request);
+        WorkspaceDashboardService::forgetCachedFor($actor);
 
         return response()->json(['data' => $this->breakPayload($record)]);
     }
@@ -99,6 +123,7 @@ class AttendanceSessionController extends Controller
             'location_outcome' => $session->getAttribute('location_outcome'),
             'status' => $session->status,
             'policy_outcome' => $session->getAttribute('attendance_policy_outcome'),
+            'work_summary_outcome' => $session->getAttribute('work_summary_outcome'),
         ];
     }
 

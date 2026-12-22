@@ -27,6 +27,18 @@ class OvertimeRequestController extends Controller
         return response()->json(['data' => $this->payload($overtime->submit($this->actor($request), $data))], 201);
     }
 
+    public function storeLogoutReport(Request $request, OvertimeRequestService $overtime): JsonResponse
+    {
+        $data = $request->validate([
+            'attendance_day_id' => ['required', 'integer', 'min:1'],
+            'attendance_session_ids' => ['required', 'array', 'min:1', 'max:32'],
+            'attendance_session_ids.*' => ['required', 'integer', 'min:1', 'distinct'],
+            'work_summary' => ['required', 'string', 'min:3', 'max:4000'],
+        ]);
+
+        return response()->json(['data' => $this->payload($overtime->submitLogoutReport($this->actor($request), $data))], 201);
+    }
+
     public function own(Request $request, OvertimeRequestService $overtime): JsonResponse
     {
         $data = $request->validate(['per_page' => ['sometimes', 'integer', 'min:1', 'max:100']]);

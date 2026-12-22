@@ -10,13 +10,13 @@ use App\Models\Team;
 use App\Models\User;
 use App\Services\Employees\EmployeeScopedAuthorization;
 use App\Services\Employees\OrganizationCatalogService;
+use App\Services\Employees\PolicySettings;
 use App\Services\Employees\WorkspaceContext;
 use App\Support\FastPagination;
 use App\Support\VersionedCache;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -89,13 +89,9 @@ class OrganizationCatalogController extends Controller
             });
         }
         if ($resource === 'teams' && ! app(EmployeeScopedAuthorization::class)->hasPermission($actor, 'organization.teams.view')) {
-            $employeeId = app(EmployeeScopedAuthorization::class)->activeEmployeeId($actor);
-            $query->whereIn('id', DB::table('team_members')
-                ->where('employee_id', $employeeId ?? 0)
-                ->whereIn('status', ['active', 'scheduled'])
-                ->where('effective_from', '<=', now('UTC'))
-                ->where(fn ($membership) => $membership->whereNull('effective_to')->orWhere('effective_to', '>', now('UTC')))
-                ->select('team_id'));
+            // Own teams, led teams, and teams containing members of the
+            // actor's reporting subtree (Manager need not be a member).
+            $query->whereIn('id', app(EmployeeScopedAuthorization::class)->subtreeTeamIds($actor));
         }
 
         $page = FastPagination::paginate($query, (int) ($filters['per_page'] ?? 20), $columns, $pageNumber);
@@ -182,7 +178,7 @@ class OrganizationCatalogController extends Controller
                 'country_code' => ['sometimes', 'nullable', 'string', 'size:2', 'alpha:upper'],
                 'latitude' => ['sometimes', 'nullable', 'numeric', 'between:-90,90'],
                 'longitude' => ['sometimes', 'nullable', 'numeric', 'between:-180,180'],
-                'geofence_radius_meters' => ['sometimes', 'nullable', 'integer', 'min:1', 'max:'.config('auth.location.max_office_radius_meters', 5000)],
+                'geofence_radius_meters' => ['sometimes', 'nullable', 'integer', 'min:1', 'max:'.app(PolicySettings::class)->loginGeofenceMaxOfficeRadiusMeters()],
             ];
         } elseif ($resource === 'teams') {
             $rules['department_id'] = [$presence, 'integer', 'min:1', Rule::exists('departments', 'id')->where(fn ($query) => $query->where('status', 'active')->whereNull('deleted_at'))];

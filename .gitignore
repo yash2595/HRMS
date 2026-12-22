@@ -2,6 +2,7 @@
 .env
 .env.*
 !.env.example
+!.env.production.example
 
 # CA certificates and TLS private material
 /database/certs/*
@@ -44,3 +45,6 @@
 Thumbs.db
 .DS_Store
 *.log
+
+# Desktop build backups
+/desktop/dist-backup-*/

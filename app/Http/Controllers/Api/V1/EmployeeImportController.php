@@ -13,7 +13,7 @@ class EmployeeImportController extends Controller
     public function preview(Request $request, EmployeeImportService $imports): JsonResponse
     {
         $data = $request->validate([
-            'file' => ['required', 'file', 'max:5120'],
+            'file' => ['required', 'file', 'max:5120', 'mimes:csv,xlsx'],
             'status' => ['prohibited'], 'employee_id' => ['prohibited'],
         ]);
 
