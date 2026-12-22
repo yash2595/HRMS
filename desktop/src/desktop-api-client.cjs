@@ -34,16 +34,28 @@ class DesktopApiClient {
     });
   }
 
-  heartbeat(accessToken, activityState, clientTimeUtc, systemAccessSessionId, { locationSharingEnabled = false, locationSample = null } = {}) {
+  heartbeat(accessToken, activityState, clientTimeUtc, systemAccessSessionId, { locationSharingEnabled = false, locationSample = null, appVersion = null } = {}) {
     return this.request('/api/v1/desktop/heartbeat', {
-      method: 'POST', accessToken, timeoutMs: 75000, body: {
+      // 30s: generous for a cold/slow free-tier server, short enough
+      // that retries (15s jittered backoff) recover quickly and the
+      // sustained-failure alarm is truthful. The old 75s timeout held
+      // one heartbeat hostage past the 180s freshness window's edge.
+      method: 'POST', accessToken, timeoutMs: 30000, body: {
         activity_state: activityState,
         client_time_utc: clientTimeUtc,
         system_access_session_id: systemAccessSessionId,
+        ...(typeof appVersion === 'string' && appVersion ? { app_version: appVersion } : {}),
         ...(locationSharingEnabled === true ? { location_sharing_enabled: true } : {}),
         ...(locationSharingEnabled === true && locationSample ? { location_sample: locationSample } : {}),
       },
     });
+  }
+
+  // Dashboard-identical Activity Breakdown totals for today. The server
+  // is the single source of truth for companion KPI cards; local totals
+  // are only a labeled fallback until the first successful fetch.
+  todaySummary(accessToken) {
+    return this.request('/api/v1/desktop/today-summary', { method: 'GET', accessToken, timeoutMs: 30000 });
   }
 
   syncBatch(accessToken, batch, timeoutMs = 75000) {
@@ -78,6 +90,7 @@ class DesktopApiClient {
     if (!response.ok) {
       const error = new Error(typeof payload?.message === 'string' ? payload.message : 'The HRMS request was rejected.');
       error.status = response.status;
+      if (typeof payload?.error_code === 'string') error.code = payload.error_code;
       const retryAfterSeconds = Number(response.headers?.get?.('Retry-After'));
       if (Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0) {
         error.retryAfterSeconds = Math.min(3600, Math.ceil(retryAfterSeconds));

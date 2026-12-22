@@ -11,7 +11,9 @@ return new class extends Migration
     {
         $roleId = DB::table('roles')->where('name', 'Team Leader')->where('guard_name', 'web')->value('id');
         if ($roleId === null) {
-            throw new RuntimeException('Seed the Team Leader role before granting designation workspaces.');
+            // Fresh install: roles are seeded by DatabaseSeeder after migrations,
+            // and there are no employees to grant yet.
+            return;
         }
 
         $userIds = DB::table('employees')

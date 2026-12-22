@@ -52,7 +52,10 @@ function registerProtocolHandling(app, {
   entryPath = process.argv[1],
   onDeepLink = () => {},
   onActivate = () => {},
+  nowMs = () => Date.now(),
+  bareRelaunchGraceMs = 60_000,
 } = {}) {
+  const registeredAtMs = nowMs();
   const primary = app.requestSingleInstanceLock();
   if (!primary) return { primary: false, initialLink: null };
 
@@ -63,8 +66,14 @@ function registerProtocolHandling(app, {
   }
 
   app.on('second-instance', (_event, commandLine) => {
-    onActivate();
     const link = findDeepLink(commandLine);
+    // Flap fix: session-end never pops the window. D8 (2026-12-16): a
+    // bare relaunch (double-clicking the shortcut while tray-resident)
+    // MUST show the window or employees read it as "app not opening" —
+    // but suppress it inside the first minute, when the duplicate is
+    // the startup task / installer / portal probe racing first launch.
+    if (link && !link.includes('/end')) onActivate();
+    else if (!link && nowMs() - registeredAtMs >= bareRelaunchGraceMs) onActivate();
     if (link) onDeepLink(link);
   });
   app.on('open-url', (event, url) => {

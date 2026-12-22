@@ -29,10 +29,6 @@ return new class extends Migration
             ->where('guard_name', 'web')
             ->value('id');
 
-        if ($roleId === null) {
-            throw new \RuntimeException('Seed the Team Leader role before syncing team leadership workspaces.');
-        }
-
         if (! Schema::hasTable(self::GRANTS_TABLE)) {
             Schema::create(self::GRANTS_TABLE, static function (Blueprint $table): void {
                 $table->engine = 'InnoDB';
@@ -40,6 +36,13 @@ return new class extends Migration
                 $table->unsignedBigInteger('role_id');
                 $table->primary(['user_id', 'role_id']);
             });
+        }
+
+        if ($roleId === null) {
+            // Fresh install: roles are seeded by DatabaseSeeder after migrations,
+            // and there are no team leaders to sync yet. The grants table above
+            // is still created so the schema is complete.
+            return;
         }
 
         $now = now('UTC')->format('Y-m-d H:i:s.u');
