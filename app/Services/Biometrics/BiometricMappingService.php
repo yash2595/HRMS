@@ -8,6 +8,7 @@ use App\Models\Employee;
 use App\Models\User;
 use App\Services\Employees\EmployeeOfficeAssignmentResolver;
 use App\Services\Employees\OrganizationAudit;
+use App\Support\EasyTimeProId;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\QueryException;
 use Illuminate\Pagination\LengthAwarePaginator;
@@ -29,55 +30,9 @@ class BiometricMappingService
         $device = BiometricDevice::query()->whereKey($deviceId)->firstOrFail();
         $this->authorization->assertDeviceScope($currentActor, 'biometric.mappings.manage', $device);
 
-        return BiometricDeviceEmployeeMapping::query()->with(['employee:id,user_id,employee_number', 'employee.user:id,name', 'assignedBy:id,name'])
+        return BiometricDeviceEmployeeMapping::query()->with(['employee.designation', 'assignedBy'])
             ->where('device_id', $device->id)->orderByDesc('effective_from')->orderByDesc('id')
             ->paginate(max(1, min($perPage, 100)));
-    }
-
-    public function unmappedIdentifiers(User $actor, int $deviceId, int $perPage = 50): LengthAwarePaginator
-    {
-        $currentActor = $this->authorization->activeActor($actor);
-        $device = BiometricDevice::query()->whereKey($deviceId)->firstOrFail();
-        $this->authorization->assertDeviceScope($currentActor, 'biometric.mappings.manage', $device);
-
-        $page = DB::table('biometric_attendance_punches as punches')
-            ->join('biometric_ingestion_records as records', 'records.id', '=', 'punches.ingestion_record_id')
-            ->where('punches.device_id', $device->id)
-            ->where('punches.classification', 'unmapped')
-            ->where('records.result', 'unmapped')
-            ->whereNotNull('records.external_employee_identifier')
-            ->whereNotNull('punches.occurred_at_utc')
-            ->whereNotExists(function ($query): void {
-                $query->selectRaw('1')
-                    ->from('biometric_device_employee_mappings as mappings')
-                    ->whereColumn('mappings.device_id', 'punches.device_id')
-                    ->whereColumn('mappings.external_employee_identifier', 'records.external_employee_identifier')
-                    ->where('mappings.status', '!=', 'cancelled')
-                    ->whereColumn('mappings.effective_from', '<=', 'punches.occurred_at_utc')
-                    ->where(function ($period): void {
-                        $period->whereNull('mappings.effective_to')
-                            ->orWhereColumn('mappings.effective_to', '>', 'punches.occurred_at_utc');
-                    });
-            })
-            ->groupBy('records.external_employee_identifier')
-            ->selectRaw('records.external_employee_identifier, COUNT(*) AS unmatched_punch_count, MIN(punches.occurred_at_utc) AS first_occurred_at_utc, MAX(punches.occurred_at_utc) AS last_occurred_at_utc')
-            ->orderBy('first_occurred_at_utc')
-            ->paginate(max(1, min($perPage, 100)));
-
-        return $page->through(function (object $row): array {
-            $first = CarbonImmutable::parse($row->first_occurred_at_utc, 'UTC');
-            $last = CarbonImmutable::parse($row->last_occurred_at_utc, 'UTC');
-
-            return [
-                'external_employee_identifier' => (string) $row->external_employee_identifier,
-                'unmatched_punch_count' => (int) $row->unmatched_punch_count,
-                'first_occurred_at_utc' => $first->toISOString(),
-                'last_occurred_at_utc' => $last->toISOString(),
-                // The existing mapping API accepts UTC timestamps in this format.
-                'suggested_effective_from' => $first->startOfSecond()->format('Y-m-d H:i:s'),
-                'suggested_effective_to' => $last->startOfSecond()->addSecond()->format('Y-m-d H:i:s'),
-            ];
-        });
     }
 
     public function assign(User $actor, int $deviceId, int $employeeId, string $externalIdentifier, string $effectiveFrom, ?string $effectiveTo = null): BiometricDeviceEmployeeMapping
@@ -166,6 +121,119 @@ class BiometricMappingService
                 throw ValidationException::withMessages(['mapping' => 'The mapping conflicts with an existing identity or effective period.']);
             }
         }, 3);
+    }
+
+
+    /**
+     * Auto-create the biometric mapping from the employee's ID itself
+     * (easy TimePro ID = HRMS Employee ID, Yash 2026-12-17): every
+     * active device in the employee's office gets a mapping whose
+     * external identifier is exactly that ID. Idempotent — an existing
+     * overlapping mapping for the employee/device is left untouched.
+     * Runs inside the caller's transaction (provisioning / device
+     * registration / Admin ID change).
+     *
+     * @return int mappings created
+     */
+    public function autoMapEmployee(User $actor, Employee $employee): int
+    {
+        if ($employee->office_id === null || trim((string) $employee->employee_number) === '') {
+            return 0;
+        }
+        $created = 0;
+        $devices = BiometricDevice::query()
+            ->where('office_id', $employee->office_id)
+            ->where('status', 'active')
+            ->whereNull('archived_at')
+            ->lockForUpdate()->get();
+        foreach ($devices as $device) {
+            $created += $this->autoMapPair($actor, $device, $employee);
+        }
+
+        return $created;
+    }
+
+    /** Auto-map every active employee of the device office (new device). */
+    public function autoMapDevice(User $actor, BiometricDevice $device): int
+    {
+        if ($device->status !== 'active' || $device->archived_at !== null) {
+            return 0;
+        }
+        $created = 0;
+        $employees = Employee::query()
+            ->where('office_id', $device->office_id)
+            ->where('status', 'active')
+            ->whereNull('archived_at')
+            ->whereNull('employment_ended_at')
+            ->lockForUpdate()->get();
+        foreach ($employees as $employee) {
+            if (trim((string) $employee->employee_number) !== '') {
+                $created += $this->autoMapPair($actor, $device, $employee);
+            }
+        }
+
+        return $created;
+    }
+
+    private function autoMapPair(User $actor, BiometricDevice $device, Employee $employee): int
+    {
+        // Effective from the start of the joining day (IST) so the
+        // first punch/import row of day one already matches.
+        $from = CarbonImmutable::parse($employee->employment_started_at->toDateString(), 'Asia/Kolkata')
+            ->startOfDay()->setTimezone('UTC');
+        $overlap = BiometricDeviceEmployeeMapping::query()
+            ->where('device_id', $device->id)
+            ->where('status', '!=', 'cancelled')
+            ->where(function ($query) use ($employee): void {
+                $query->where('employee_id', $employee->id)
+                    ->orWhereRaw('LOWER(external_employee_identifier) = ?', [EasyTimeProId::identityKey((string) $employee->employee_number)]);
+            })
+            ->where(function ($query) use ($from): void {
+                $query->whereNull('effective_to')->orWhere('effective_to', '>', $from);
+            })
+            ->exists();
+        if ($overlap) {
+            return 0;
+        }
+        $now = CarbonImmutable::now('UTC');
+        $mapping = BiometricDeviceEmployeeMapping::query()->create([
+            'device_id' => $device->id,
+            'employee_id' => $employee->id,
+            'assigned_by_user_id' => $actor->id,
+            'external_employee_identifier' => (string) $employee->employee_number,
+            'effective_from' => $from,
+            'effective_to' => null,
+            'status' => $from->greaterThan($now) ? 'scheduled' : 'active',
+        ]);
+        $this->audit->record($actor, 'biometric.employee_mapping_auto_created', 'biometric_employee_mapping', $mapping->id, null, $this->auditState($mapping));
+
+        return 1;
+    }
+
+    /**
+     * Admin changed the employee's ID: point every live mapping at the
+     * new ID so future punches/import keep matching. Ended/cancelled
+     * history stays as it was.
+     */
+    public function syncExternalIdentifier(User $actor, Employee $employee, string $oldId, string $newId): int
+    {
+        $updated = 0;
+        $mappings = BiometricDeviceEmployeeMapping::query()
+            ->where('employee_id', $employee->id)
+            ->whereIn('status', ['active', 'scheduled'])
+            ->lockForUpdate()->get();
+        foreach ($mappings as $mapping) {
+            if (EasyTimeProId::identityKey((string) $mapping->external_employee_identifier) !== EasyTimeProId::identityKey($oldId)) {
+                continue;
+            }
+            $before = $this->auditState($mapping);
+            $mapping->external_employee_identifier = $newId;
+            $mapping->save();
+            $this->audit->record($actor, 'biometric.employee_mapping_identifier_synced', 'biometric_employee_mapping', $mapping->id, $before, $this->auditState($mapping));
+            $updated++;
+        }
+
+        return $updated;
     }
 
     private function refreshMappingStatusesForDevice(int $deviceId, CarbonImmutable $now): void

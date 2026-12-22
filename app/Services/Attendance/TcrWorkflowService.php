@@ -2,13 +2,16 @@
 
 namespace App\Services\Attendance;
 
+use App\Jobs\PublishWorkflowNotification;
 use App\Models\DailyTcrReport;
 use App\Models\Employee;
 use App\Models\User;
 use App\Services\Employees\EmployeeScopedAuthorization;
+use App\Services\Employees\NotificationPublisher;
 use App\Services\Employees\OrganizationAudit;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 
@@ -29,6 +32,7 @@ class TcrWorkflowService
             $report = DailyTcrReport::query()->whereKey($reportId)->where('employee_id', $employeeId)
                 ->lockForUpdate()->firstOrFail();
             $this->assertLatestVersion($report);
+            $this->assertMonthNotLocked($employeeId, $report);
             if ($report->status !== 'draft') {
                 throw new ConflictHttpException('Only the current draft can be submitted.');
             }
@@ -47,6 +51,38 @@ class TcrWorkflowService
                     'entry_count' => $entries, 'total_minutes' => $totalMinutes]);
             DB::afterCommit(fn () => app(AttendanceReconciliationService::class)->refreshFromSource(
                 $actor, $employeeId, $report->work_date->toDateString()));
+            // PRD §6.2: the submitted report goes to the Reporting Manager.
+            // The leaf reviewer is the Team Leader (tcr.review.team); a
+            // Manager holds tcr.review.direct for direct reports, and an
+            // Admin/HR reporting manager holds tcr.review.all. Resolving
+            // only tcr.review.direct notified nobody for leaf employees.
+            DB::afterCommit(function () use ($actor, $employeeId, $report, $totalMinutes): void {
+                try {
+                    $reviewer = app(NotificationPublisher::class)
+                        ->assignedTeamOrDirectReviewer($employeeId, 'tcr.review.team', 'tcr.review.direct', 'tcr.review.all');
+                    if ($reviewer === null || $reviewer['user_id'] === (int) $actor->getKey()) {
+                        return;
+                    }
+                    PublishWorkflowNotification::dispatch(
+                        $reviewer['user_id'],
+                        'tcr.submitted',
+                        'tcr',
+                        'daily_tcr_report',
+                        (int) $report->getKey(),
+                        'TCR submitted for review',
+                        $actor->name.' submitted the daily TCR for '.$report->work_date->toDateString()
+                            .' ('.$totalMinutes.' minutes). Please review it.',
+                        'tcr-submit-'.$report->getKey().'-'.(int) $report->version,
+                        $reviewer['permission'],
+                    );
+                } catch (\Throwable $exception) {
+                    Log::warning('TCR submission notification could not be queued after commit.', [
+                        'event_key' => 'tcr.submitted',
+                        'reference_id' => (int) $report->getKey(),
+                        'error' => $exception->getMessage(),
+                    ]);
+                }
+            });
 
             return $this->reportPayload($report->fresh());
         }, 3);
@@ -66,6 +102,7 @@ class TcrWorkflowService
             $previous = DailyTcrReport::query()->whereKey($reportId)->where('employee_id', $employeeId)
                 ->lockForUpdate()->firstOrFail();
             $this->assertLatestVersion($previous);
+            $this->assertMonthNotLocked($employeeId, $previous);
             if (! in_array($previous->status, ['rejected', 'clarification_requested', 'approved', 'locked'], true)) {
                 throw new ConflictHttpException('A new version can be created only after a review decision or an approved report.');
             }
@@ -114,8 +151,10 @@ class TcrWorkflowService
             $employee = Employee::query()->whereKey($identity->employee_id)->lockForUpdate()->firstOrFail();
             $report = DailyTcrReport::query()->whereKey($reportId)->lockForUpdate()->firstOrFail();
             abort_if($employee->user_id !== null && (int) $employee->user_id === (int) $actor->getKey(), 403);
+            abort_if($identity->submitted_by_user_id !== null && (int) $identity->submitted_by_user_id === (int) $actor->getKey(), 403);
             $this->assertReviewerScope($actor, (int) $employee->getKey());
             $this->assertLatestVersion($report);
+            $this->assertMonthNotLocked((int) $employee->getKey(), $report);
             if (! in_array($report->status, ['submitted', 'pending_review'], true)) {
                 throw new ConflictHttpException('This TCR is no longer awaiting review.');
             }
@@ -201,6 +240,19 @@ class TcrWorkflowService
         return $employee;
     }
 
+    /**
+     * Submitted-month lock: once the monthly TCR is submitted, daily
+     * submit/revise/review must not mutate that month — corrections go
+     * through the TL-approved monthly correction request (422
+     * TCR_MONTH_LOCKED). Callers hold the employee row lock, matching
+     * submitMonth's lock order, so the check cannot race a submit.
+     */
+    private function assertMonthNotLocked(int $employeeId, DailyTcrReport $report): void
+    {
+        app(TcrMonthlyService::class)->assertDayEditable(
+            $employeeId, $report->work_date->toDateString());
+    }
+
     private function assertLatestVersion(DailyTcrReport $report): void
     {
         $latestId = DailyTcrReport::query()->where('employee_id', $report->employee_id)
@@ -215,10 +267,13 @@ class TcrWorkflowService
     {
         $scopes = [];
         if ($this->scope->hasPermission($actor, 'tcr.review.direct')) {
-            $scopes[] = ['tcr.review.direct', ['direct_reports']];
+            $scopes[] = ['tcr.review.direct', ['direct_reports', 'indirect_reports']];
         }
         if ($this->scope->hasPermission($actor, 'tcr.review.team')) {
             $scopes[] = ['tcr.review.team', ['shared_teams']];
+        }
+        if ($this->scope->hasPermission($actor, 'tcr.review.all')) {
+            $scopes[] = ['tcr.review.all', ['organization']];
         }
         foreach ($scopes as [$permission, $employeeScopes]) {
             if ($this->scope->containsEmployee($actor, $permission, $employeeId, $employeeScopes)) {

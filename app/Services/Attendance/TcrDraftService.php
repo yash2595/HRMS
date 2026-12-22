@@ -31,7 +31,7 @@ class TcrDraftService
         $employeeId = $this->requireEmployee($actor, 'tcr.view.own');
         $timezone = $this->timezoneFor($employeeId, $workDate);
         $report = DailyTcrReport::query()->where('employee_id', $employeeId)
-            ->where('work_date', $workDate)->orderByDesc('version')->orderByDesc('id')->first();
+            ->whereDate('work_date', $workDate)->orderByDesc('version')->orderByDesc('id')->first();
 
         $response = $this->present($report, $timezone);
         $response['work_evidence'] = $this->workEvidence($actor, $employeeId, $workDate, $response['total_minutes'], $report);
@@ -45,19 +45,118 @@ class TcrDraftService
     public function save(User $actor, string $workDate, array $entries): array
     {
         $employeeId = $this->requireEmployee($actor, 'tcr.manage.own');
+        // Monthly flow (2026-12-14): a submitted month is locked — daily
+        // edits are blocked with 422 TCR_MONTH_LOCKED; corrections go
+        // through a TL-approved correction request.
+        app(TcrMonthlyService::class)->assertDayEditable($employeeId, $workDate);
         $timezone = $this->timezoneFor($employeeId, $workDate);
         $this->assertWorkDateIsNotFuture($workDate, $timezone);
         $normalized = $this->normalizeEntries($employeeId, $workDate, $timezone, $entries);
 
-        $response = DB::transaction(function () use ($actor, $employeeId, $workDate, $timezone, $normalized): array {
+        $response = $this->storeEntries($actor, $employeeId, $workDate, $timezone, $normalized, false);
+
+        $response['work_evidence'] = $this->workEvidence($actor, $employeeId, $workDate, $response['total_minutes'],
+            isset($response['report']['id']) ? DailyTcrReport::query()->find((int) $response['report']['id']) : null);
+
+        return $response;
+    }
+
+    /**
+     * Append a mandatory clock-out work summary to the day's TCR draft
+     * (Yash's rule, 2026-12-13). Entries are logout-shaped:
+     * {project_id?, project_task_id?, minutes, work_done}. Existing draft
+     * entries are kept — each clock-out adds its own session's work — and
+     * the draft stays a draft: the employee reviews and submits it from
+     * the TCR page as before. No TCR permission is required here because
+     * clock-out itself already authorized the employee; the caller
+     * (AttendanceService::end) established the active employee.
+     *
+     * @param list<array<string, mixed>> $entries
+     * @return array<string, mixed>
+     */
+    public function appendLogoutSummary(int $employeeId, string $workDate, array $entries, User $actor): array
+    {
+        $timezone = $this->timezoneFor($employeeId, $workDate);
+        $this->assertWorkDateIsNotFuture($workDate, $timezone);
+
+        try {
+            return DB::transaction(function () use ($employeeId, $workDate, $entries, $actor, $timezone): array {
+                // Submitted-TCR check BEFORE entry validation (2026-12-14):
+                // an already-submitted day must always take the caller's
+                // session-summary fallback so clock-out succeeds, even when
+                // an entry would fail membership/task validation. The row
+                // lock (inside the clock-out transaction) keeps the status
+                // stable until the append/fallback decision is made. The
+                // employee row is locked first to match storeEntries' lock
+                // order (employee, then report).
+                DB::table('employees')->where('id', $employeeId)->lockForUpdate()->first(['id']);
+                $latest = DailyTcrReport::query()->where('employee_id', $employeeId)
+                    ->whereDate('work_date', $workDate)->orderByDesc('version')->orderByDesc('id')
+                    ->lockForUpdate()->first();
+                if ($latest !== null && $latest->status !== 'draft') {
+                    throw new ConflictHttpException('This day is already submitted. A controlled revision is required.');
+                }
+                // Submitted monthly TCR locks the whole month: take the
+                // caller's session-summary fallback so clock-out still
+                // succeeds without mutating the locked month.
+                if (app(TcrMonthlyService::class)->isMonthLocked($employeeId, substr($workDate, 0, 7))) {
+                    throw new ConflictHttpException('This month is already submitted and locked. A correction request is required.');
+                }
+
+                $converted = array_map(static fn (array $entry): array => [
+                    'project_id' => $entry['project_id'] ?? null,
+                    'project_task_id' => $entry['project_task_id'] ?? null,
+                    'work_task_id' => $entry['work_task_id'] ?? null,
+                    // tcr_entries.work_description is varchar(1000) while a
+                    // logout note may be 2000 chars: truncate the short
+                    // field (mirroring prepareFromEvidence) and keep the
+                    // full text in work_completed, so strict-mode MySQL
+                    // cannot 500 the clock-out (2026-12-14).
+                    'work_description' => mb_substr(trim((string) ($entry['work_done'] ?? '')), 0, 1000),
+                    'work_completed' => (string) ($entry['work_done'] ?? ''),
+                    'hours' => intdiv((int) ($entry['minutes'] ?? 0), 60),
+                    'minutes' => (int) ($entry['minutes'] ?? 0) % 60,
+                ], $entries);
+                $normalized = $this->normalizeEntries($employeeId, $workDate, $timezone, $converted, logoutAppend: true);
+
+                return $this->storeEntries($actor, $employeeId, $workDate, $timezone, $normalized, true);
+            }, 3);
+        } catch (ValidationException $exception) {
+            // The clock-out form posts work_summary.*, so surface append
+            // validation under those keys (the TCR editor keeps entries.*).
+            $mapped = [];
+            foreach ($exception->errors() as $key => $messages) {
+                $mappedKey = $key === 'entries' ? 'work_summary'
+                    : (str_starts_with($key, 'entries.') ? 'work_summary.'.substr($key, strlen('entries.')) : $key);
+                $mapped[$mappedKey] = array_merge($mapped[$mappedKey] ?? [], $messages);
+            }
+
+            throw ValidationException::withMessages($mapped);
+        }
+    }
+
+    /** @param list<array<string, mixed>> $normalized
+     * @return array<string, mixed>
+     */
+    private function storeEntries(User $actor, int $employeeId, string $workDate, string $timezone, array $normalized, bool $append): array
+    {
+        return DB::transaction(function () use ($actor, $employeeId, $workDate, $timezone, $normalized, $append): array {
             $employee = Employee::query()->whereKey($employeeId)->active()
                 ->whereNull('employment_ended_at')->lockForUpdate()->first();
             if ($employee === null) {
                 abort(403);
             }
+            // Month-lock re-check under the employee lock (the save()
+            // pre-check races a concurrent submitMonth). The logout
+            // append path already checked with a ConflictHttpException
+            // inside this same transaction, so clock-out keeps its
+            // session-summary fallback instead of a 422 here.
+            if (! $append) {
+                app(TcrMonthlyService::class)->assertDayEditable($employeeId, $workDate);
+            }
 
             $report = DailyTcrReport::query()->where('employee_id', $employeeId)
-                ->where('work_date', $workDate)->orderByDesc('version')->orderByDesc('id')
+                ->whereDate('work_date', $workDate)->orderByDesc('version')->orderByDesc('id')
                 ->lockForUpdate()->first();
             if ($report !== null && $report->status !== 'draft') {
                 throw new ConflictHttpException('This day is already submitted. A controlled revision is required.');
@@ -78,16 +177,32 @@ class TcrDraftService
                 $report->forceFill(['work_timezone' => $timezone, 'updated_at' => $now])->save();
             }
 
-            $beforeCount = DB::table('tcr_entries')->where('daily_tcr_report_id', $report->getKey())->count();
-            DB::table('tcr_entries')->where('daily_tcr_report_id', $report->getKey())->delete();
+            // Every edit is audit-recorded with before/after entry
+            // snapshots (monthly flow spec 2026-12-14).
+            $beforeEntries = DB::table('tcr_entries')->where('daily_tcr_report_id', $report->getKey())
+                ->orderBy('entry_number')->get(['work_description', 'duration_minutes'])
+                ->map(static fn (object $e): array => ['work_description' => $e->work_description,
+                    'duration_minutes' => (int) $e->duration_minutes])->all();
+            $previousCount = count($beforeEntries);
+            $baseNumber = $previousCount;
+            if (! $append) {
+                DB::table('tcr_entries')->where('daily_tcr_report_id', $report->getKey())->delete();
+                $baseNumber = 0;
+            } elseif ($previousCount > 0) {
+                $existingTotal = (int) DB::table('tcr_entries')->where('daily_tcr_report_id', $report->getKey())->sum('duration_minutes');
+                if ($existingTotal + array_sum(array_column($normalized, 'duration_minutes')) > 1440) {
+                    throw ValidationException::withMessages(['entries' => 'Daily TCR total cannot exceed 24 hours.']);
+                }
+            }
+            $hasWorkTask = \App\Support\RequestMemo::hasColumn('tcr_entries', 'work_task_id');
             foreach ($normalized as $index => $entry) {
-                DB::table('tcr_entries')->insert([
+                $row = [
                     'daily_tcr_report_id' => $report->getKey(),
                     'employee_id' => $employeeId,
                     'project_id' => $entry['project_id'],
                     'project_task_id' => $entry['project_task_id'],
                     'allocated_by_user_id' => $entry['allocated_by_user_id'],
-                    'entry_number' => $index + 1,
+                    'entry_number' => $baseNumber + $index + 1,
                     'work_description' => $entry['work_description'],
                     'work_completed' => $entry['work_completed'],
                     'started_at_utc' => $entry['started_at_utc'],
@@ -96,22 +211,27 @@ class TcrDraftService
                     'remarks' => $entry['remarks'],
                     'created_at' => $now,
                     'updated_at' => $now,
-                ]);
+                ];
+                if ($hasWorkTask) {
+                    $row['work_task_id'] = $entry['work_task_id'] ?? null;
+                }
+                DB::table('tcr_entries')->insert($row);
             }
 
             $total = array_sum(array_column($normalized, 'duration_minutes'));
-            $this->audit->record($actor, 'tcr.draft.saved', 'daily_tcr_report', (int) $report->getKey(),
-                ['entry_count' => $beforeCount], ['entry_count' => count($normalized), 'total_minutes' => $total]);
+            $afterEntries = DB::table('tcr_entries')->where('daily_tcr_report_id', $report->getKey())
+                ->orderBy('entry_number')->get(['work_description', 'duration_minutes'])
+                ->map(static fn (object $e): array => ['work_description' => $e->work_description,
+                    'duration_minutes' => (int) $e->duration_minutes])->all();
+            $this->audit->record($actor, $append ? 'tcr.draft.logout_summary_appended' : 'tcr.draft.saved', 'daily_tcr_report', (int) $report->getKey(),
+                ['entry_count' => $previousCount, 'work_date' => $workDate, 'entries' => $beforeEntries],
+                ['entry_count' => $baseNumber + count($normalized), 'total_minutes' => $total,
+                    'work_date' => $workDate, 'entries' => $afterEntries]);
             DB::afterCommit(fn () => app(AttendanceReconciliationService::class)->refreshFromSource(
                 $actor, $employeeId, $workDate));
 
             return $this->present($report->fresh(), $timezone);
         }, 3);
-
-        $response['work_evidence'] = $this->workEvidence($actor, $employeeId, $workDate, $response['total_minutes'],
-            isset($response['report']['id']) ? DailyTcrReport::query()->find((int) $response['report']['id']) : null);
-
-        return $response;
     }
 
     /** Create an employee-editable draft only from submitted work summaries. */
@@ -125,9 +245,15 @@ class TcrDraftService
             $employee = Employee::query()->whereKey($employeeId)->active()
                 ->whereNull('employment_ended_at')->lockForUpdate()->first();
             abort_if($employee === null, 403);
+            // A submitted month is locked: preparing a fresh daily draft
+            // inside it would mutate the locked month (422
+            // TCR_MONTH_LOCKED; corrections go through the TL-approved
+            // correction request). Checked under the employee lock so a
+            // concurrent submitMonth cannot slip past.
+            app(TcrMonthlyService::class)->assertDayEditable($employeeId, $workDate);
 
             $existing = DailyTcrReport::query()->where('employee_id', $employeeId)
-                ->where('work_date', $workDate)->lockForUpdate()->first();
+                ->whereDate('work_date', $workDate)->lockForUpdate()->first();
             if ($existing !== null) {
                 return false;
             }
@@ -189,7 +315,7 @@ class TcrDraftService
             return true;
         }, 3);
 
-        $report = DailyTcrReport::query()->where('employee_id', $employeeId)->where('work_date', $workDate)
+        $report = DailyTcrReport::query()->where('employee_id', $employeeId)->whereDate('work_date', $workDate)
             ->orderByDesc('version')->first();
         $response = $this->present($report, $timezone);
         $response['preparation'] = ['created' => $prepared,
@@ -258,10 +384,15 @@ class TcrDraftService
         }
     }
 
-    /** @param list<array<string, mixed>> $entries
+    /**
+     * @param  list<array<string, mixed>>  $entries
+     * @param  bool  $logoutAppend  clock-out append only: the employee's own
+     *                              task must not 422 solely for a missing
+     *                              project_members row (2026-12-14). The general
+     *                              TCR editor keeps the membership requirement.
      * @return list<array<string, mixed>>
      */
-    private function normalizeEntries(int $employeeId, string $workDate, string $timezone, array $entries): array
+    private function normalizeEntries(int $employeeId, string $workDate, string $timezone, array $entries, bool $logoutAppend = false): array
     {
         $memberRows = [];
         $normalized = [];
@@ -291,8 +422,40 @@ class TcrDraftService
             $allocatorId = null;
             $member = null;
             if ($projectId !== null) {
-                $member ??= $this->membershipForDate($employeeId, $projectId, $dayStart, $dayEnd);
-                if ($member === null) {
+                $member = $this->membershipForDate($employeeId, $projectId, $dayStart, $dayEnd);
+                $assignment = null;
+                $ownTask = null;
+                if ($taskId !== null) {
+                    $assignment = DB::table('project_task_assignments as assignments')
+                        ->join('project_tasks as tasks', 'tasks.id', '=', 'assignments.project_task_id')
+                        ->where('assignments.project_task_id', $taskId)->where('tasks.project_id', $projectId)
+                        ->where(function ($query) use ($employeeId, $member): void {
+                            $query->where('assignments.employee_id', $employeeId);
+                            if ($member !== null && $member->team_id !== null) {
+                                $query->orWhere('assignments.team_id', $member->team_id);
+                            }
+                        })
+                        ->where('assignments.effective_from_utc', '<', $dayEnd)
+                        ->where(fn ($query) => $query->whereNull('assignments.effective_to_utc')
+                            ->orWhere('assignments.effective_to_utc', '>', $dayStart))
+                        ->orderByDesc('assignments.effective_from_utc')
+                        ->first(['assignments.employee_id', 'assignments.assigned_by_user_id']);
+                    if ($assignment === null) {
+                        // A task directly assigned to the employee counts even
+                        // without a project_task_assignments row covering the
+                        // work date (assignment created after the work date,
+                        // legacy/seeded tasks): clock-out work summary must
+                        // not 422 on the employee's own task (2026-12-14).
+                        $ownTask = DB::table('project_tasks')
+                            ->where('id', $taskId)->where('project_id', $projectId)
+                            ->where('assigned_employee_id', $employeeId)
+                            ->first(\App\Support\RequestMemo::hasColumn('project_tasks', 'assigned_by_user_id')
+                                ? ['assigned_by_user_id'] : ['id']);
+                    }
+                }
+                $isOwnTask = $ownTask !== null
+                    || ($assignment !== null && (int) $assignment->employee_id === $employeeId);
+                if ($member === null && ! ($logoutAppend && $taskId !== null && $isOwnTask)) {
                     throw ValidationException::withMessages(["entries.$index.project_id" => 'You were not allocated to this project on that work date.']);
                 }
                 $project = DB::table('projects')->where('id', $projectId)->first(['id', 'project_manager_employee_id']);
@@ -300,20 +463,13 @@ class TcrDraftService
                     throw ValidationException::withMessages(["entries.$index.project_id" => 'Choose an existing project.']);
                 }
                 if ($taskId !== null) {
-                    $assignment = DB::table('project_task_assignments as assignments')
-                        ->join('project_tasks as tasks', 'tasks.id', '=', 'assignments.project_task_id')
-                        ->where('assignments.project_task_id', $taskId)->where('tasks.project_id', $projectId)
-                        ->where(fn ($query) => $query->where('assignments.employee_id', $employeeId)
-                            ->orWhere('assignments.team_id', $member->team_id))
-                        ->where('assignments.effective_from_utc', '<', $dayEnd)
-                        ->where(fn ($query) => $query->whereNull('assignments.effective_to_utc')
-                            ->orWhere('assignments.effective_to_utc', '>', $dayStart))
-                        ->orderByDesc('assignments.effective_from_utc')
-                        ->first(['assignments.assigned_by_user_id']);
-                    if ($assignment === null) {
+                    if ($assignment !== null) {
+                        $allocatorId = $assignment->assigned_by_user_id === null ? null : (int) $assignment->assigned_by_user_id;
+                    } elseif ($ownTask !== null) {
+                        $allocatorId = ($ownTask->assigned_by_user_id ?? null) === null ? null : (int) $ownTask->assigned_by_user_id;
+                    } else {
                         throw ValidationException::withMessages(["entries.$index.project_task_id" => 'Choose a task allocated to you or your project team on that date.']);
                     }
-                    $allocatorId = (int) $assignment->assigned_by_user_id;
                 } elseif ($project->project_manager_employee_id !== null) {
                     $allocatorId = DB::table('employees')->where('id', $project->project_manager_employee_id)->value('user_id');
                 }
@@ -331,6 +487,7 @@ class TcrDraftService
             $normalized[] = [
                 'project_id' => $projectId,
                 'project_task_id' => $taskId,
+                'work_task_id' => isset($entry['work_task_id']) ? (int) $entry['work_task_id'] : null,
                 'allocated_by_user_id' => $allocatorId,
                 'work_description' => trim($entry['work_description']),
                 'work_completed' => isset($entry['work_completed']) ? trim($entry['work_completed']) : null,
@@ -437,7 +594,7 @@ class TcrDraftService
         $entryCount = $report === null ? 0 : DB::table('tcr_entries')->where('daily_tcr_report_id', $report->getKey())->count();
         $rangedEntryCount = $report === null ? 0 : DB::table('tcr_entries')->where('daily_tcr_report_id', $report->getKey())
             ->whereNotNull('started_at_utc')->count();
-        $overtimeRequests = DB::table('overtime_requests')->where('employee_id', $employeeId)->where('work_date', $workDate)
+        $overtimeRequests = DB::table('overtime_requests')->where('employee_id', $employeeId)->whereDate('work_date', $workDate)
             ->orderBy('id')->get(['id', 'status', 'requested_minutes', 'eligible_minutes', 'approved_minutes',
                 'planned_start_at_utc', 'planned_end_at_utc']);
         $requestIds = $overtimeRequests->pluck('id')->all();
@@ -508,6 +665,7 @@ class TcrDraftService
                 'id' => (int) $entry->getKey(), 'entry_number' => (int) $entry->entry_number,
                 'project_id' => $entry->project_id === null ? null : (int) $entry->project_id,
                 'project_task_id' => $entry->project_task_id === null ? null : (int) $entry->project_task_id,
+                'work_task_id' => ($entry->work_task_id ?? null) === null ? null : (int) $entry->work_task_id,
                 'allocator_user_id' => $entry->allocated_by_user_id === null ? null : (int) $entry->allocated_by_user_id,
                 'work_description' => $entry->work_description, 'work_completed' => $entry->work_completed,
                 'start_time' => $entry->started_at_utc === null

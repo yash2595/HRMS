@@ -5,16 +5,16 @@ namespace App\Services\Biometrics;
 use App\Models\BiometricAttendancePunch;
 use App\Models\BiometricDevice;
 use App\Models\BiometricDeviceEmployeeMapping;
-use App\Models\BiometricHistoricalImport;
 use App\Models\BiometricIngestionBatch;
 use App\Models\BiometricIngestionRecord;
+use App\Models\Employee;
 use App\Models\Office;
 use App\Models\User;
 use App\Services\Employees\EmployeeOfficeAssignmentResolver;
 use Carbon\CarbonImmutable;
 use DateTimeZone;
 use Illuminate\Auth\Access\AuthorizationException;
-use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\QueryException;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\DB;
@@ -24,7 +24,7 @@ use Throwable;
 
 class BiometricIngestionService
 {
-    private const MAX_RECORDS_PER_BATCH = 500;
+    private const MAX_RECORDS_PER_BATCH = 2000;
 
     private const MAX_RETRIES = 5;
 
@@ -54,33 +54,13 @@ class BiometricIngestionService
         return $this->ingest('manual_import', $deviceId, $idempotencyKey, $records, $actor, null, null, true, true);
     }
 
-    /** @param list<array<string, mixed>> $records */
-    public function ingestHistoricalImportBatch(
-        User $actor,
-        int $deviceId,
-        int $historicalImportId,
-        string $processingToken,
-        int $startingOffset,
-        int $nextSourceRow,
-        array $records,
-    ): BiometricIngestionBatch {
-        $first = (int) ($records[0]['__file_row_number'] ?? 2);
-        $last = (int) ($records[array_key_last($records)]['__file_row_number'] ?? ($first + count($records) - 1));
-        $idempotencyKey = hash('sha256', implode(':', ['historical-import', $historicalImportId, $startingOffset, $first, $last]));
-
-        return $this->ingest(
-            'manual_import', $deviceId, $idempotencyKey, $records, $actor, null, null,
-            true, false, $historicalImportId, $processingToken, $startingOffset, $nextSourceRow,
-        );
-    }
-
     public function queueManualPreview(User $actor, int $deviceId, string $idempotencyKey, array $records): BiometricIngestionBatch
     {
         Validator::make(['idempotency_key' => $idempotencyKey], [
             'idempotency_key' => ['required', 'string', 'size:64', 'regex:/\A[a-f0-9]{64}\z/'],
         ])->validate();
         if (! array_is_list($records) || count($records) > self::MAX_RECORDS_PER_BATCH) {
-            throw ValidationException::withMessages(['records' => 'A batch must be a list of no more than 500 records.']);
+            throw ValidationException::withMessages(['records' => 'A batch must be a list of no more than 2000 records.']);
         }
 
         $requestFingerprint = $this->requestFingerprint('manual_import', $records, null, null);
@@ -114,6 +94,60 @@ class BiometricIngestionService
         }, 3);
     }
 
+    public function isFuturePunch(CarbonImmutable $occurredAtUtc): bool
+    {
+        $skewSeconds = max(0, (int) config('biometric.future_punch_skew_seconds', 0));
+
+        return $occurredAtUtc->greaterThan(CarbonImmutable::now('UTC')->addSeconds($skewSeconds));
+    }
+
+    /**
+     * Import-preview dry run for one parsed row (batch A2): exactly the
+     * checks confirm would apply — shape, timestamp, future punch,
+     * employee resolution (device mapping or HRMS employee code) and
+     * the actor's employee scope — without writing anything. Returns
+     * the safe error code, or null when the row would be accepted, so
+     * preview rows_valid matches confirm reality.
+     *
+     * @param  array<string, mixed>  $record
+     */
+    public function previewRecordError(User $actor, BiometricDevice $device, array $record): ?string
+    {
+        unset($record['__file_row_number'], $record['__file_error'], $record['__missing_clock_out'], $record['__missing_clock_in']);
+        $data = $this->validatedEventFields($record, $device);
+        if ($data['error'] !== null) {
+            return $data['error'];
+        }
+
+        try {
+            $occurredAt = CarbonImmutable::instance(
+                $this->timestamps->normalize($data['original_timestamp'], $data['source_timezone']));
+        } catch (\InvalidArgumentException) {
+            return 'invalid_source_timestamp';
+        }
+
+        if ($this->isFuturePunch($occurredAt)) {
+            return 'future_punch';
+        }
+
+        [$employee, , $mappingError] = $this->resolveMapping(
+            $device, $data['external_employee_identifier'], $data['source_timezone'], $occurredAt, true);
+        if ($mappingError !== null) {
+            return $mappingError;
+        }
+        if ($employee === null) {
+            return 'unknown_employee_identifier';
+        }
+
+        try {
+            $this->authorization->assertEmployeeScope($actor, 'attendance.import', $device, $employee, $occurredAt);
+        } catch (AuthorizationException) {
+            return 'outside_authorized_scope';
+        }
+
+        return null;
+    }
+
     public function batches(User $actor, int $deviceId, int $perPage = 20): LengthAwarePaginator
     {
         $device = BiometricDevice::query()->whereKey($deviceId)->firstOrFail();
@@ -127,7 +161,8 @@ class BiometricIngestionService
 
     public function batch(User $actor, int $batchId): BiometricIngestionBatch
     {
-        $batch = BiometricIngestionBatch::query()->with(['records' => fn (Builder $records) => $records->orderBy('row_number')])
+        // Eager-load constraints receive the relation (HasMany), not the query builder.
+        $batch = BiometricIngestionBatch::query()->with(['records' => fn (HasMany $records) => $records->orderBy('row_number')])
             ->whereKey($batchId)->firstOrFail();
         $device = BiometricDevice::query()->whereKey($batch->device_id)->firstOrFail();
         $currentActor = $this->authorization->activeActor($actor);
@@ -150,14 +185,14 @@ class BiometricIngestionService
         return $this->ingest('automatic_sync', $deviceId, $idempotencyKey, $records, null, $checkpointBefore, $checkpointAfter);
     }
 
-    private function ingest(string $source, int $deviceId, string $idempotencyKey, array $records, ?User $actor, ?string $checkpointBefore, ?string $checkpointAfter, bool $parsedUpload = false, bool $requireQueuedPreview = false, ?int $historicalImportId = null, ?string $processingToken = null, ?int $startingOffset = null, ?int $nextSourceRow = null): BiometricIngestionBatch
+    private function ingest(string $source, int $deviceId, string $idempotencyKey, array $records, ?User $actor, ?string $checkpointBefore, ?string $checkpointAfter, bool $parsedUpload = false, bool $requireQueuedPreview = false): BiometricIngestionBatch
     {
         Validator::make(['idempotency_key' => $idempotencyKey], [
             'idempotency_key' => ['required', 'string', 'size:64', 'regex:/\A[a-f0-9]{64}\z/'],
         ])->validate();
 
         if (! array_is_list($records) || count($records) > self::MAX_RECORDS_PER_BATCH) {
-            throw ValidationException::withMessages(['records' => 'A batch must be a list of no more than 500 records.']);
+            throw ValidationException::withMessages(['records' => 'A batch must be a list of no more than 2000 records.']);
         }
 
         $requestFingerprint = $this->requestFingerprint($source, $records, $checkpointBefore, $checkpointAfter);
@@ -171,17 +206,14 @@ class BiometricIngestionService
             $checkpointBefore,
             $checkpointAfter,
             $requireQueuedPreview,
-            $historicalImportId,
         );
 
         if (! $shouldProcess) {
             return BiometricIngestionBatch::query()->findOrFail($batchId);
         }
 
-        $this->attendanceSync->resetIngestionMemoization();
-
         try {
-            DB::transaction(function () use ($batchId, $deviceId, $source, $records, $actor, $parsedUpload, $historicalImportId, $processingToken, $startingOffset, $nextSourceRow): void {
+            DB::transaction(function () use ($batchId, $deviceId, $source, $records, $actor, $parsedUpload): void {
                 $device = BiometricDevice::query()->whereKey($deviceId)->lockForUpdate()->firstOrFail();
                 $batch = BiometricIngestionBatch::query()->whereKey($batchId)->lockForUpdate()->firstOrFail();
 
@@ -198,17 +230,6 @@ class BiometricIngestionService
                     $this->authorization->assertDeviceScope($currentActor, 'attendance.import', $device);
                 }
 
-                $historicalImport = null;
-                if ($historicalImportId !== null) {
-                    $historicalImport = BiometricHistoricalImport::query()->whereKey($historicalImportId)->lockForUpdate()->firstOrFail();
-                    if ($historicalImport->status !== 'processing'
-                        || ! is_string($processingToken)
-                        || ! hash_equals((string) $historicalImport->processing_token, $processingToken)
-                        || (int) $historicalImport->records_processed !== $startingOffset) {
-                        throw new \RuntimeException('Historical import lease or checkpoint is no longer current.');
-                    }
-                }
-
                 $counts = [
                     'accepted' => 0,
                     'unmapped' => 0,
@@ -216,36 +237,12 @@ class BiometricIngestionService
                     'ambiguous_duplicate' => 0,
                     'rejected' => 0,
                 ];
-                $mappingCache = [];
-                $officeAssignmentCache = [];
-                $pendingPunches = [];
-                $pendingRecords = [];
-                $duplicateLookup = $historicalImportId !== null
-                    ? $this->preloadHistoricalDuplicateLookups($device, $records)
-                    : null;
 
-                foreach ($records as $offset => $input) {
-                    $this->processRecord(
-                        $batch,
-                        $device,
-                        $input,
-                        $offset + 1,
-                        $currentActor,
-                        $counts,
-                        $parsedUpload,
-                        $mappingCache,
-                        $officeAssignmentCache,
-                        $historicalImportId !== null,
-                        $duplicateLookup,
-                        $pendingPunches,
-                        $pendingRecords,
-                    );
-                }
-
-                $recordIdByRowNumber = [];
-                if ($historicalImportId !== null) {
-                    $recordIdByRowNumber = $this->persistHistoricalRecords($batch, $pendingRecords);
-                    $this->persistHistoricalPunches($pendingPunches, $recordIdByRowNumber);
+                // Punch pairing is order-sensitive (1st=in, 2nd=out, ...),
+                // so process chronologically even if a device/file batch
+                // arrives shuffled. Original row numbers are preserved.
+                foreach ($this->chronologicalOrder($records, $device) as [$offset, $input]) {
+                    $this->processRecord($batch, $device, $input, $offset + 1, $currentActor, $counts, $parsedUpload, $source);
                 }
 
                 $now = CarbonImmutable::now('UTC');
@@ -260,27 +257,6 @@ class BiometricIngestionService
                 $batch->completed_at = $now;
                 $batch->retry_after = null;
                 $batch->save();
-
-                if ($historicalImport !== null) {
-                    $historicalImport->records_processed = (int) $startingOffset + count($records);
-                    $historicalImport->records_accepted += $counts['accepted'];
-                    $historicalImport->records_duplicate += $counts['duplicate'];
-                    $historicalImport->records_unmapped += $counts['unmapped'];
-                    $historicalImport->records_ambiguous += $counts['ambiguous_duplicate'];
-                    $historicalImport->records_rejected += $counts['rejected'];
-                    $historicalImport->next_source_row = $nextSourceRow;
-                    $historicalImport->processing_lease_until = $now->addSeconds((int) config('biometric-historical-import.processing_lease_seconds', 900));
-                    if ($historicalImport->records_processed >= $historicalImport->total_records) {
-                        $hasIssues = $historicalImport->records_rejected > 0
-                            || $historicalImport->records_unmapped > 0
-                            || $historicalImport->records_ambiguous > 0;
-                        $historicalImport->status = $hasIssues ? 'completed_with_errors' : 'completed';
-                        $historicalImport->completed_at = $now;
-                        $historicalImport->processing_token = null;
-                        $historicalImport->processing_lease_until = null;
-                    }
-                    $historicalImport->save();
-                }
 
                 if ($source === 'automatic_sync') {
                     $device->last_seen_at = $now;
@@ -314,9 +290,8 @@ class BiometricIngestionService
         ?string $checkpointBefore,
         ?string $checkpointAfter,
         bool $requireQueuedPreview,
-        ?int $historicalImportId = null,
     ): array {
-        return DB::transaction(function () use ($source, $deviceId, $idempotencyKey, $requestFingerprint, $recordCount, $actor, $checkpointBefore, $checkpointAfter, $requireQueuedPreview, $historicalImportId): array {
+        return DB::transaction(function () use ($source, $deviceId, $idempotencyKey, $requestFingerprint, $recordCount, $actor, $checkpointBefore, $checkpointAfter, $requireQueuedPreview): array {
             $device = BiometricDevice::query()->whereKey($deviceId)->lockForUpdate()->firstOrFail();
             $this->assertDeviceReady($device);
 
@@ -333,8 +308,7 @@ class BiometricIngestionService
                 ->first();
 
             if ($batch !== null) {
-                if ($batch->source !== $source || (int) ($batch->historical_import_id ?? 0) !== (int) ($historicalImportId ?? 0)
-                    || ! hash_equals($batch->request_fingerprint, $requestFingerprint)) {
+                if ($batch->source !== $source || ! hash_equals($batch->request_fingerprint, $requestFingerprint)) {
                     throw ValidationException::withMessages(['idempotency_key' => 'This idempotency key was already used for a different request.']);
                 }
                 if ($source === 'manual_import' && (int) $batch->issued_by_user_id !== (int) $currentActor->id) {
@@ -387,7 +361,6 @@ class BiometricIngestionService
                 $batch = BiometricIngestionBatch::query()->create([
                     'device_id' => $device->id,
                     'issued_by_user_id' => $currentActor?->id,
-                    'historical_import_id' => $historicalImportId,
                     'source' => $source,
                     'idempotency_key' => $idempotencyKey,
                     'request_fingerprint' => $requestFingerprint,
@@ -409,109 +382,42 @@ class BiometricIngestionService
         }, 3);
     }
 
-    /** @param list<array<string, mixed>> $records
-     * @return array{source_ids: array<string, array{event_fingerprint: ?string, ingestion_record_id: ?int, record_row_number: ?int, punch_id: ?int, punch_row_number: ?int}|null>, fingerprints: array<string, array{ingestion_record_id: ?int, record_row_number: ?int, punch_id: ?int, punch_row_number: ?int}|null>}
+    /**
+     * @param  list<mixed>  $records
+     * @return list<array{0: int, 1: mixed}> [original offset, record] in punch-time order;
+     *                                       records with no parseable timestamp keep
+     *                                       their relative order at the end
      */
-    private function preloadHistoricalDuplicateLookups(BiometricDevice $device, array $records): array
+    private function chronologicalOrder(array $records, BiometricDevice $device): array
     {
-        $sourceIds = [];
-        $fingerprints = [];
-
-        foreach ($records as $input) {
-            if (! is_array($input)) {
-                continue;
+        $keyed = [];
+        foreach ($records as $offset => $input) {
+            $sortKey = null;
+            if (is_array($input) && is_string($input['timestamp'] ?? null)) {
+                try {
+                    $timezone = is_string($input['timezone'] ?? null) ? $input['timezone'] : (string) $device->source_timezone;
+                    $sortKey = $this->timestamps->normalize($input['timestamp'], $timezone)->format('Y-m-d H:i:s.u');
+                } catch (\InvalidArgumentException) {
+                    $sortKey = null;
+                }
             }
-            unset($input['__file_row_number'], $input['__file_error']);
-            $data = $this->validatedEventFields($input, $device);
-            if ($data['error'] !== null) {
-                continue;
-            }
-            if ($data['source_record_id'] !== null) {
-                $sourceIds[$data['source_record_id']] = true;
-
-                continue;
-            }
-
-            try {
-                $this->timestamps->normalize($data['original_timestamp'], $data['source_timezone']);
-                $fingerprints[hash('sha256', implode("\0", [
-                    $data['external_employee_identifier'],
-                    $data['original_timestamp'],
-                    $data['source_timezone'],
-                    $data['source_event_type'] ?? '',
-                ]))] = true;
-            } catch (\InvalidArgumentException) {
-                // The regular validation path records invalid timestamps per row.
-            }
+            $keyed[] = [$offset, $input, $sortKey];
         }
 
-        $sourceLookup = array_fill_keys(array_keys($sourceIds), null);
-        if ($sourceIds !== []) {
-            $existingSourceRecords = BiometricAttendancePunch::query()
-                ->join('biometric_ingestion_records', 'biometric_ingestion_records.id', '=', 'biometric_attendance_punches.ingestion_record_id')
-                ->where('biometric_attendance_punches.device_id', $device->id)
-                ->whereIn('biometric_attendance_punches.source_record_id', array_keys($sourceIds))
-                ->lockForUpdate()
-                ->select([
-                    'biometric_attendance_punches.source_record_id',
-                    'biometric_attendance_punches.id as punch_id',
-                    'biometric_attendance_punches.ingestion_record_id',
-                    'biometric_ingestion_records.event_fingerprint',
-                ])->get();
-
-            foreach ($existingSourceRecords as $existing) {
-                $sourceLookup[$existing->source_record_id] ??= [
-                    'event_fingerprint' => $existing->event_fingerprint,
-                    'ingestion_record_id' => (int) $existing->ingestion_record_id,
-                    'record_row_number' => null,
-                    'punch_id' => (int) $existing->punch_id,
-                    'punch_row_number' => null,
-                ];
+        // usort is stable: equal timestamps keep submission order.
+        usort($keyed, static function (array $a, array $b): int {
+            if ($a[2] === null || $b[2] === null) {
+                return ($a[2] === null) <=> ($b[2] === null);
             }
-        }
 
-        $fingerprintLookup = array_fill_keys(array_keys($fingerprints), null);
-        if ($fingerprints !== []) {
-            $existingFingerprints = BiometricAttendancePunch::query()
-                ->join('biometric_ingestion_records', 'biometric_ingestion_records.id', '=', 'biometric_attendance_punches.ingestion_record_id')
-                ->where('biometric_attendance_punches.device_id', $device->id)
-                ->whereNull('biometric_attendance_punches.source_record_id')
-                ->whereIn('biometric_ingestion_records.event_fingerprint', array_keys($fingerprints))
-                ->orderBy('biometric_attendance_punches.id')
-                ->lockForUpdate()
-                ->select([
-                    'biometric_ingestion_records.event_fingerprint',
-                    'biometric_attendance_punches.id as punch_id',
-                    'biometric_attendance_punches.ingestion_record_id',
-                ])->get();
+            return strcmp($a[2], $b[2]);
+        });
 
-            foreach ($existingFingerprints as $existing) {
-                $fingerprintLookup[$existing->event_fingerprint] ??= [
-                    'ingestion_record_id' => (int) $existing->ingestion_record_id,
-                    'punch_id' => (int) $existing->punch_id,
-                    'punch_row_number' => null,
-                ];
-            }
-        }
-
-        return ['source_ids' => $sourceLookup, 'fingerprints' => $fingerprintLookup];
+        return array_map(static fn (array $row): array => [$row[0], $row[1]], $keyed);
     }
 
-    private function processRecord(
-        BiometricIngestionBatch $batch,
-        BiometricDevice $device,
-        mixed $input,
-        int $rowNumber,
-        ?User $actor,
-        array &$counts,
-        bool $parsedUpload,
-        array &$mappingCache,
-        array &$officeAssignmentCache,
-        bool $historical = false,
-        ?array &$duplicateLookup = null,
-        array &$pendingPunches = [],
-        array &$pendingRecords = [],
-    ): void {
+    private function processRecord(BiometricIngestionBatch $batch, BiometricDevice $device, mixed $input, int $rowNumber, ?User $actor, array &$counts, bool $parsedUpload = false, string $source = 'automatic_sync'): void
+    {
         $fileError = null;
         if ($parsedUpload && is_array($input)) {
             $sourceRow = filter_var($input['__file_row_number'] ?? null, FILTER_VALIDATE_INT);
@@ -522,7 +428,7 @@ class BiometricIngestionService
             if (is_string($candidateError) && in_array($candidateError, self::FILE_ROW_ERRORS, true)) {
                 $fileError = $candidateError;
             }
-            unset($input['__file_row_number'], $input['__file_error']);
+            unset($input['__file_row_number'], $input['__file_error'], $input['__missing_clock_out'], $input['__missing_clock_in']);
         }
         $data = $fileError === null
             ? $this->validatedEventFields($input, $device)
@@ -540,10 +446,7 @@ class BiometricIngestionService
         $employee = null;
         $mapping = null;
         $duplicateOfRecordId = null;
-        $duplicateOfRecordRowNumber = null;
         $possibleDuplicatePunch = null;
-        $possibleDuplicatePunchId = null;
-        $possibleDuplicatePunchRowNumber = null;
         $fingerprint = null;
 
         if ($safeError === null) {
@@ -560,28 +463,22 @@ class BiometricIngestionService
             }
         }
 
-        if ($safeError === null && $data['source_record_id'] !== null) {
-            $existingIdentity = null;
-            if ($historical && is_array($duplicateLookup) && array_key_exists($data['source_record_id'], $duplicateLookup['source_ids'])) {
-                $existingIdentity = $duplicateLookup['source_ids'][$data['source_record_id']];
-            } else {
-                $existing = BiometricAttendancePunch::query()->with('ingestionRecord')
-                    ->where('device_id', $device->id)->where('source_record_id', $data['source_record_id'])
-                    ->lockForUpdate()->first();
-                if ($existing !== null) {
-                    $existingIdentity = [
-                        'event_fingerprint' => $existing->ingestionRecord?->event_fingerprint,
-                        'ingestion_record_id' => $existing->ingestion_record_id,
-                        'punch_id' => $existing->id,
-                    ];
-                }
-            }
+        // Future punch reject (batch A2): a punch ahead of server time
+        // (configurable skew, default zero) is rejected, never stored
+        // as a punch and never opens/closes a session.
+        if ($safeError === null && $occurredAt !== null && $this->isFuturePunch($occurredAt)) {
+            $safeError = 'future_punch';
+        }
 
-            if ($existingIdentity !== null) {
-                if (hash_equals((string) $existingIdentity['event_fingerprint'], (string) $fingerprint)) {
+        if ($safeError === null && $data['source_record_id'] !== null) {
+            $existing = BiometricAttendancePunch::query()->with('ingestionRecord')
+                ->where('device_id', $device->id)->where('source_record_id', $data['source_record_id'])
+                ->lockForUpdate()->first();
+
+            if ($existing !== null) {
+                if (hash_equals((string) $existing->ingestionRecord?->event_fingerprint, (string) $fingerprint)) {
                     $result = 'duplicate';
-                    $duplicateOfRecordId = $existingIdentity['ingestion_record_id'];
-                    $duplicateOfRecordRowNumber = $existingIdentity['record_row_number'] ?? null;
+                    $duplicateOfRecordId = $existing->ingestion_record_id;
                 } else {
                     $safeError = 'source_identifier_conflict';
                 }
@@ -589,17 +486,10 @@ class BiometricIngestionService
         }
 
         if ($safeError === null && $result !== 'duplicate') {
-            [$employee, $mapping, $mappingError] = $this->resolveMapping(
-                $device,
-                $data['external_employee_identifier'],
-                $data['source_timezone'],
-                $occurredAt,
-                $mappingCache,
-                $officeAssignmentCache,
-            );
+            [$employee, $mapping, $mappingError] = $this->resolveMapping($device, $data['external_employee_identifier'], $data['source_timezone'], $occurredAt, $source === 'manual_import');
             if ($mappingError !== null) {
                 $safeError = $mappingError;
-            } elseif ($employee === null || $mapping === null) {
+            } elseif ($employee === null) { // mapping may be null for manual employee-code import
                 $result = 'unmapped';
             } elseif ($actor !== null) {
                 try {
@@ -615,33 +505,19 @@ class BiometricIngestionService
             }
 
             if ($safeError === null && $data['source_record_id'] === null) {
-                $possibleDuplicateIdentity = null;
-                if ($historical && is_array($duplicateLookup) && array_key_exists($fingerprint, $duplicateLookup['fingerprints'])) {
-                    $possibleDuplicateIdentity = $duplicateLookup['fingerprints'][$fingerprint];
-                } else {
-                    $possibleDuplicatePunch = BiometricAttendancePunch::query()
-                        ->join('biometric_ingestion_records', 'biometric_ingestion_records.id', '=', 'biometric_attendance_punches.ingestion_record_id')
-                        ->where('biometric_attendance_punches.device_id', $device->id)
-                        ->whereNull('biometric_attendance_punches.source_record_id')
-                        ->where('biometric_ingestion_records.event_fingerprint', $fingerprint)
-                        ->orderBy('biometric_attendance_punches.id')
-                        ->lockForUpdate()
-                        ->select('biometric_attendance_punches.id', 'biometric_attendance_punches.ingestion_record_id')
-                        ->first();
-                    if ($possibleDuplicatePunch !== null) {
-                        $possibleDuplicateIdentity = [
-                            'punch_id' => $possibleDuplicatePunch->id,
-                            'ingestion_record_id' => $possibleDuplicatePunch->ingestion_record_id,
-                        ];
-                    }
-                }
+                $possibleDuplicatePunch = BiometricAttendancePunch::query()
+                    ->join('biometric_ingestion_records', 'biometric_ingestion_records.id', '=', 'biometric_attendance_punches.ingestion_record_id')
+                    ->where('biometric_attendance_punches.device_id', $device->id)
+                    ->whereNull('biometric_attendance_punches.source_record_id')
+                    ->where('biometric_ingestion_records.event_fingerprint', $fingerprint)
+                    ->orderBy('biometric_attendance_punches.id')
+                    ->lockForUpdate()
+                    ->select('biometric_attendance_punches.*')
+                    ->first();
 
-                if ($possibleDuplicateIdentity !== null) {
+                if ($possibleDuplicatePunch !== null) {
                     $result = 'ambiguous_duplicate';
-                    $duplicateOfRecordId = $possibleDuplicateIdentity['ingestion_record_id'];
-                    $duplicateOfRecordRowNumber = $possibleDuplicateIdentity['record_row_number'] ?? null;
-                    $possibleDuplicatePunchId = $possibleDuplicateIdentity['punch_id'];
-                    $possibleDuplicatePunchRowNumber = $possibleDuplicateIdentity['punch_row_number'] ?? null;
+                    $duplicateOfRecordId = $possibleDuplicatePunch->ingestion_record_id;
                 }
             }
         }
@@ -652,7 +528,7 @@ class BiometricIngestionService
             $mapping = null;
         }
 
-        $recordData = [
+        $record = BiometricIngestionRecord::query()->create([
             'batch_id' => $batch->id,
             'device_id' => $device->id,
             'row_number' => $rowNumber,
@@ -669,192 +545,36 @@ class BiometricIngestionService
             'duplicate_of_record_id' => $duplicateOfRecordId,
             'safe_error_code' => $safeError,
             'created_at' => CarbonImmutable::now('UTC')->format('Y-m-d H:i:s.u'),
-        ];
-        if ($historical) {
-            $recordData['_source_row_number'] = $rowNumber;
-            $recordData['_duplicate_of_row_number'] = $duplicateOfRecordRowNumber;
-            $pendingRecords[] = $recordData;
-            $recordId = null;
-        } else {
-            $record = BiometricIngestionRecord::query()->create($recordData);
-            $recordId = $record->id;
-        }
+        ]);
 
         if (in_array($result, ['accepted', 'unmapped', 'ambiguous_duplicate'], true)) {
-            $punchData = [
-                'ingestion_record_id' => $recordId,
+            $punch = BiometricAttendancePunch::query()->forceCreate([
+                'ingestion_record_id' => $record->id,
                 'device_id' => $device->id,
                 'employee_id' => $employee?->id,
                 'mapping_id' => $mapping?->id,
                 'source_record_id' => $data['source_record_id'],
                 'occurred_at_utc' => $occurredAt?->format('Y-m-d H:i:s.u'),
                 'classification' => $result,
-                'possible_duplicate_of_punch_id' => $possibleDuplicatePunchId ?? $possibleDuplicatePunch?->id,
+                'possible_duplicate_of_punch_id' => $possibleDuplicatePunch?->id,
                 'created_at' => CarbonImmutable::now('UTC')->format('Y-m-d H:i:s.u'),
-            ];
-            if ($historical) {
-                $punchData['_source_row_number'] = $rowNumber;
-                $punchData['_possible_duplicate_of_row_number'] = $possibleDuplicatePunchRowNumber;
-                $pendingPunches[] = $punchData;
-                $punch = null;
-            } else {
-                $punch = BiometricAttendancePunch::query()->forceCreate($punchData);
-            }
+            ]);
 
-            if ($historical && is_array($duplicateLookup) && $fingerprint !== null) {
-                $identity = [
-                    'event_fingerprint' => $fingerprint,
-                    'ingestion_record_id' => $recordId,
-                    'record_row_number' => $historical ? $rowNumber : null,
-                    'punch_id' => $punch?->id,
-                    'punch_row_number' => $rowNumber,
-                ];
-                if ($data['source_record_id'] !== null) {
-                    $duplicateLookup['source_ids'][$data['source_record_id']] = $identity;
-                } else {
-                    $duplicateLookup['fingerprints'][$fingerprint] ??= $identity;
-                }
-            }
-
-            if (! $historical && $result === 'accepted' && $employee !== null && $occurredAt !== null) {
+            if ($result === 'accepted' && $employee !== null && $occurredAt !== null) {
                 $this->attendanceSync->syncAcceptedPunch(
                     $punch,
                     $device,
                     $employee,
                     $occurredAt,
                     $data['source_event_type'],
+                    $source === 'manual_import',
                 );
-            } elseif (! $historical && $result === 'ambiguous_duplicate' && $employee !== null && $occurredAt !== null) {
+            } elseif ($result === 'ambiguous_duplicate' && $employee !== null && $occurredAt !== null) {
                 $this->attendanceSync->refreshAfterSourceChange($employee, $occurredAt);
             }
         }
 
         $counts[$result]++;
-    }
-
-    /** @param list<array<string, mixed>> $pendingRecords
-     * @return array<int, int> source row number to inserted record ID
-     */
-    private function persistHistoricalRecords(BiometricIngestionBatch $batch, array $pendingRecords): array
-    {
-        if ($pendingRecords === []) {
-            return [];
-        }
-
-        $recordRows = [];
-        $recordRowNumbers = [];
-        foreach ($pendingRecords as $record) {
-            $rowNumber = (int) $record['_source_row_number'];
-            $duplicateRowNumber = $record['_duplicate_of_row_number'];
-            unset($record['_source_row_number'], $record['_duplicate_of_row_number']);
-            $recordRows[] = $record;
-            $recordRowNumbers[$rowNumber] = $duplicateRowNumber === null ? null : (int) $duplicateRowNumber;
-        }
-
-        DB::table('biometric_ingestion_records')->insert($recordRows);
-        $recordIdByRowNumber = DB::table('biometric_ingestion_records')
-            ->where('batch_id', $batch->id)
-            ->whereIn('row_number', array_keys($recordRowNumbers))
-            ->pluck('id', 'row_number')
-            ->map(fn ($id): int => (int) $id)
-            ->all();
-
-        if (count($recordIdByRowNumber) !== count($recordRows)) {
-            throw new \RuntimeException('A historical source row was not durably recorded.');
-        }
-
-        $duplicateReferences = [];
-        foreach ($recordRowNumbers as $rowNumber => $duplicateRowNumber) {
-            if ($duplicateRowNumber === null) {
-                continue;
-            }
-            $recordId = $recordIdByRowNumber[$rowNumber] ?? null;
-            $duplicateId = $recordIdByRowNumber[$duplicateRowNumber] ?? null;
-            if ($recordId === null || $duplicateId === null) {
-                throw new \RuntimeException('A historical duplicate could not be linked to its preserved source row.');
-            }
-            $duplicateReferences[] = ['id' => $recordId, 'duplicate_of_record_id' => $duplicateId];
-        }
-        if ($duplicateReferences !== []) {
-            $cases = [];
-            $bindings = [];
-            $recordIds = [];
-            foreach ($duplicateReferences as $reference) {
-                $cases[] = 'WHEN ? THEN ?';
-                $bindings[] = $reference['id'];
-                $bindings[] = $reference['duplicate_of_record_id'];
-                $recordIds[] = $reference['id'];
-            }
-            $idPlaceholders = implode(', ', array_fill(0, count($recordIds), '?'));
-            $bindings = [...$bindings, ...$recordIds];
-            DB::update(
-                'UPDATE biometric_ingestion_records SET duplicate_of_record_id = CASE id '.implode(' ', $cases).' ELSE duplicate_of_record_id END WHERE id IN ('.$idPlaceholders.')',
-                $bindings,
-            );
-        }
-
-        return $recordIdByRowNumber;
-    }
-
-    /** @param list<array<string, mixed>> $pendingPunches
-     * @param  array<int, int>  $recordIdByRowNumber
-     */
-    private function persistHistoricalPunches(array $pendingPunches, array $recordIdByRowNumber): void
-    {
-        if ($pendingPunches === []) {
-            return;
-        }
-
-        $basePunches = [];
-        $deferredPunches = [];
-        $rowNumberByRecordId = [];
-        foreach ($pendingPunches as $punch) {
-            $rowNumber = (int) $punch['_source_row_number'];
-            $recordId = $recordIdByRowNumber[$rowNumber] ?? null;
-            if ($recordId === null) {
-                throw new \RuntimeException('A historical punch has no preserved ingestion record.');
-            }
-            $punch['ingestion_record_id'] = $recordId;
-            $rowNumberByRecordId[(int) $punch['ingestion_record_id']] = $rowNumber;
-            $duplicateRowNumber = $punch['_possible_duplicate_of_row_number'];
-            unset($punch['_source_row_number'], $punch['_possible_duplicate_of_row_number']);
-            if ($duplicateRowNumber === null) {
-                $basePunches[] = $punch;
-            } else {
-                $deferredPunches[] = [$punch, (int) $duplicateRowNumber];
-            }
-        }
-
-        if ($basePunches !== []) {
-            DB::table('biometric_attendance_punches')->insert($basePunches);
-        }
-
-        $punchIdByRowNumber = [];
-        if ($basePunches !== []) {
-            $punchRows = DB::table('biometric_attendance_punches')
-                ->whereIn('ingestion_record_id', array_keys($rowNumberByRecordId))
-                ->get(['id', 'ingestion_record_id']);
-            foreach ($punchRows as $punchRow) {
-                $rowNumber = $rowNumberByRecordId[(int) $punchRow->ingestion_record_id] ?? null;
-                if ($rowNumber !== null) {
-                    $punchIdByRowNumber[$rowNumber] = (int) $punchRow->id;
-                }
-            }
-        }
-
-        $resolvedDeferredPunches = [];
-        foreach ($deferredPunches as [$punch, $duplicateRowNumber]) {
-            $duplicatePunchId = $punchIdByRowNumber[$duplicateRowNumber] ?? null;
-            if ($duplicatePunchId === null) {
-                throw new \RuntimeException('A historical ambiguous punch could not be linked to its preserved source.');
-            }
-            $punch['possible_duplicate_of_punch_id'] = $duplicatePunchId;
-            $resolvedDeferredPunches[] = $punch;
-        }
-
-        if ($resolvedDeferredPunches !== []) {
-            DB::table('biometric_attendance_punches')->insert($resolvedDeferredPunches);
-        }
     }
 
     private function validatedEventFields(mixed $input, BiometricDevice $device): array
@@ -928,40 +648,55 @@ class BiometricIngestionService
         return $value;
     }
 
-    private function resolveMapping(
-        BiometricDevice $device,
-        string $externalIdentifier,
-        string $sourceTimezone,
-        CarbonImmutable $occurredAt,
-        array &$mappingCache,
-        array &$officeAssignmentCache,
-    ): array {
-        $cacheKey = (int) $device->id.'|'.$externalIdentifier;
-        if (! array_key_exists($cacheKey, $mappingCache)) {
-            $mappingCache[$cacheKey] = BiometricDeviceEmployeeMapping::query()
-                ->with('employee.designation')
-                ->where('device_id', $device->id)
-                ->where('external_employee_identifier', $externalIdentifier)
-                ->where('status', '!=', 'cancelled')
-                ->orderBy('id')
-                ->get();
-        }
-
-        $mappings = $mappingCache[$cacheKey]
-            ->filter(fn (BiometricDeviceEmployeeMapping $mapping): bool => $mapping->effective_from->lessThanOrEqualTo($occurredAt)
-                && ($mapping->effective_to === null || $mapping->effective_to->greaterThan($occurredAt)))
-            ->values();
+    private function resolveMapping(BiometricDevice $device, string $externalIdentifier, string $sourceTimezone, CarbonImmutable $occurredAt, bool $allowEmployeeNumber = false): array
+    {
+        $mappings = BiometricDeviceEmployeeMapping::query()
+            ->with('employee.designation')
+            ->where('device_id', $device->id)
+            ->whereRaw('LOWER(external_employee_identifier) = ?', [mb_strtolower(trim($externalIdentifier))])
+            ->where('status', '!=', 'cancelled')
+            ->where('effective_from', '<=', $occurredAt->format('Y-m-d H:i:s.u'))
+            ->where(fn ($query) => $query->whereNull('effective_to')->orWhere('effective_to', '>', $occurredAt->format('Y-m-d H:i:s.u')))
+            ->orderBy('id')->limit(2)->get();
 
         if ($mappings->count() > 1) {
             return [null, null, 'conflicting_employee_mappings'];
         }
         if ($mappings->isEmpty()) {
+            // Manager Excel files normally carry the HRMS employee code
+            // (e.g. EEV-003), not a device mapping id. For manual import
+            // only, resolve that code directly (office + employment-date
+            // checks below still apply, and the actor's scope is checked
+            // by the caller). Automatic device sync never falls back.
+            if ($allowEmployeeNumber) {
+                $byNumber = Employee::query()->with('designation')
+                    ->whereRaw('LOWER(employee_number) = ?', [mb_strtolower(trim($externalIdentifier))])
+                    ->orderBy('id')->limit(2)->get();
+                if ($byNumber->count() > 1) {
+                    return [null, null, 'conflicting_employee_mappings'];
+                }
+                if ($byNumber->count() === 1) {
+                    $employee = $byNumber->first();
+                    if ($this->officeAssignments->officeIdAt($employee, $occurredAt) !== (int) $device->office_id) {
+                        return [null, null, 'mapping_employee_scope_conflict'];
+                    }
+                    $sourceDate = $occurredAt->setTimezone(new DateTimeZone($sourceTimezone))->toDateString();
+                    if ($sourceDate < $employee->employment_started_at->toDateString()
+                        || ($employee->employment_ended_at !== null && $sourceDate > $employee->employment_ended_at->toDateString())
+                        || ($employee->archived_at !== null && $occurredAt->greaterThan($employee->archived_at))) {
+                        return [null, null, null];
+                    }
+
+                    return [$employee, null, null];
+                }
+            }
+
             return [null, null, null];
         }
 
         $mapping = $mappings->first();
         $employee = $mapping->employee;
-        if ($employee === null || $this->officeAssignments->officeIdAt($employee, $occurredAt, $officeAssignmentCache) !== (int) $device->office_id) {
+        if ($employee === null || $this->officeAssignments->officeIdAt($employee, $occurredAt) !== (int) $device->office_id) {
             return [null, null, 'mapping_employee_scope_conflict'];
         }
 

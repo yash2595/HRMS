@@ -6,6 +6,7 @@ use App\Models\DesktopActivityInterval;
 use App\Models\DesktopDevice;
 use App\Models\User;
 use App\Services\Employees\EmployeeScopedAuthorization;
+use App\Services\Employees\PolicySettings;
 use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 
@@ -31,10 +32,15 @@ class DesktopPresenceService
         $now = CarbonImmutable::now('UTC');
         $todayDate = CarbonImmutable::now((string) config('app.business_timezone', 'Asia/Kolkata'))->toDateString();
 
+        // Presence truth: only credential-valid devices (token issued and
+        // not expired) may appear as present; a revoked/expired-credential
+        // row heartbeating in the past is not a connected companion.
         $page = DesktopDevice::query()
             ->with('employee.user')
             ->whereIn('employee_id', $employees->select('employees.id'))
             ->where('status', 'active')
+            ->whereNotNull('access_token_id')
+            ->where('credential_expires_at_utc', '>', $now->format('Y-m-d H:i:s.u'))
             ->orderByRaw('last_heartbeat_at_utc IS NULL')
             ->orderByDesc('last_heartbeat_at_utc')
             ->orderBy('id')
@@ -61,10 +67,77 @@ class DesktopPresenceService
             }
         }
 
-        return $page->through(static function (DesktopDevice $device) use ($now, $todayStats): array {
+        // Read once, not once per device row (each read is a settings
+        // round trip against the remote DB).
+        $onlineCutoff = $now->subSeconds(app(PolicySettings::class)->desktopPresenceOnlineSeconds());
+        $futureBound = $now->addSeconds(max(0, (int) config('desktop.maximum_future_skew_seconds', 30)));
+
+        // Current idle episode per device (2026-12-14): the dashboard
+        // idle banner needs the exact live idle duration, which the
+        // day totals cannot give. Only for devices whose last heartbeat
+        // says system_idle and is still fresh: aggregate the contiguous
+        // idle slices (the companion checkpoints every ~15s) ending
+        // near now into one episode. Slices are per-device so another
+        // machine's idle never inflates this row.
+        $currentIdleByDevice = [];
+        $idleDeviceIds = collect($page->items())
+            ->filter(fn (DesktopDevice $device): bool => $device->last_work_state === 'system_work'
+                && $device->last_activity_state === 'system_idle'
+                && $device->last_heartbeat_at_utc !== null
+                && $device->last_heartbeat_at_utc->greaterThanOrEqualTo($onlineCutoff))
+            ->map(fn (DesktopDevice $device): int => (int) $device->getKey())
+            ->values()->all();
+        if ($idleDeviceIds !== []) {
+            $idleRows = DesktopActivityInterval::query()
+                ->whereIn('desktop_device_id', $idleDeviceIds)
+                ->where('activity_state', 'system_idle')
+                ->where('ended_at_utc', '>=', $now->subHours(12)->format('Y-m-d H:i:s.u'))
+                ->where('ended_at_utc', '<=', $futureBound->format('Y-m-d H:i:s.u'))
+                ->orderBy('desktop_device_id')->orderBy('started_at_utc')->orderBy('id')
+                ->get(['desktop_device_id', 'started_at_utc', 'ended_at_utc']);
+            foreach ($idleRows->groupBy('desktop_device_id') as $deviceId => $rows) {
+                $episodeStart = null;
+                $episodeEnd = null;
+                $episodeSeconds = 0;
+                foreach ($rows as $row) {
+                    $started = CarbonImmutable::parse($row->started_at_utc, 'UTC');
+                    $ended = CarbonImmutable::parse($row->ended_at_utc, 'UTC');
+                    if ($ended->lessThanOrEqualTo($started)) {
+                        continue;
+                    }
+                    if ($episodeEnd !== null && $started->lessThanOrEqualTo($episodeEnd->addSeconds(30))) {
+                        $countedFrom = $started->greaterThan($episodeEnd) ? $started : $episodeEnd;
+                        if ($ended->greaterThan($countedFrom)) {
+                            $episodeSeconds += (int) $countedFrom->diffInSeconds($ended);
+                        }
+                        if ($ended->greaterThan($episodeEnd)) {
+                            $episodeEnd = $ended;
+                        }
+                    } else {
+                        $episodeStart = $started;
+                        $episodeEnd = $ended;
+                        $episodeSeconds = (int) $started->diffInSeconds($ended);
+                    }
+                }
+                // Only a chain that reaches (nearly) now is the CURRENT
+                // episode; an old finished episode is not live idle.
+                if ($episodeStart !== null && $episodeEnd !== null
+                    && $episodeEnd->greaterThanOrEqualTo($now->subSeconds(120))) {
+                    $currentIdleByDevice[(int) $deviceId] = [
+                        'current_idle_since_utc' => $episodeStart->format('Y-m-d\TH:i:s.u\Z'),
+                        // Slices end at the last checkpoint; the employee
+                        // is still idle at this heartbeat, so extend to now.
+                        'current_idle_seconds' => $episodeSeconds + max(0, (int) $episodeEnd->diffInSeconds($now)),
+                    ];
+                }
+            }
+        }
+
+        return $page->through(static function (DesktopDevice $device) use ($onlineCutoff, $futureBound, $now, $todayStats, $currentIdleByDevice): array {
             $connectionState = $device->last_heartbeat_at_utc === null
                 ? 'unknown'
-                : ($device->last_heartbeat_at_utc->greaterThanOrEqualTo($now->subSeconds((int) config('desktop.presence_online_seconds', 180))) ? 'online' : 'offline');
+                : ($device->last_heartbeat_at_utc->greaterThanOrEqualTo($onlineCutoff)
+                    && $device->last_heartbeat_at_utc->lessThanOrEqualTo($futureBound) ? 'online' : 'offline');
 
             $workState = 'unknown';
             if ($connectionState === 'online') {
@@ -94,11 +167,22 @@ class DesktopPresenceService
                 'connection_state' => $connectionState,
                 'work_state' => $workState,
                 'last_heartbeat_at_utc' => $device->last_heartbeat_at_utc?->format('Y-m-d\TH:i:s.u\Z'),
+                'app_version' => $device->app_version,
+                'heartbeat_age_seconds' => $device->last_heartbeat_at_utc === null
+                    ? null
+                    : $now->getTimestamp() - $device->last_heartbeat_at_utc->getTimestamp(),
+                'credential_valid' => true,
                 'today_active_seconds' => $stat['active_seconds'],
                 'today_idle_seconds' => $stat['idle_seconds'],
                 'today_unverified_seconds' => $stat['unverified_seconds'],
                 'today_interval_count' => $stat['interval_count'],
                 'today_productivity_percent' => $productivity,
+                'current_idle_since_utc' => $workState === 'system_idle'
+                    ? ($currentIdleByDevice[(int) $device->getKey()]['current_idle_since_utc'] ?? null)
+                    : null,
+                'current_idle_seconds' => $workState === 'system_idle'
+                    ? ($currentIdleByDevice[(int) $device->getKey()]['current_idle_seconds'] ?? null)
+                    : null,
             ];
         });
     }

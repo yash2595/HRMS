@@ -3,6 +3,7 @@
 namespace App\Services\Calendar;
 
 use App\Models\User;
+use App\Services\Employees\AuditHashChain;
 use App\Services\Employees\EmployeeScopedAuthorization;
 use Carbon\CarbonImmutable;
 use DateTimeZone;
@@ -120,7 +121,8 @@ class SmartCalendarService
                     'calendar_event_id' => $id, ...$audience, 'created_at' => $now,
                 ]);
             }
-            DB::table('audit_logs')->insert([
+            // M7: chained insert (tamper-evident audit trail).
+            AuditHashChain::insertChained([
                 'actor_user_id' => $actor->getKey(), 'action' => 'calendar.custom_event.created',
                 'entity_type' => 'calendar_event', 'entity_id' => $id,
                 'after_state' => json_encode(['event_type' => 'custom', 'audience_count' => count($validatedAudiences),
