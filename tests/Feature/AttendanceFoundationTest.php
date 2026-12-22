@@ -1629,6 +1629,8 @@ class AttendanceFoundationTest extends TestCase
             $attendance->end($context['user'], $request, $session->id, ['location' => [
                 'latitude' => 12.9716, 'longitude' => 77.5946, 'accuracy_meters' => 10,
                 'captured_at' => '2026-12-02T06:20:00Z',
+            ], 'work_summary' => [
+                ['minutes' => 10, 'work_done' => 'Reviewed the client plan and prepared the day task list.'],
             ]]);
 
             try {
@@ -1784,6 +1786,8 @@ class AttendanceFoundationTest extends TestCase
             $attendance->end($context['user'], $request, $session->id, ['location' => [
                 'latitude' => 12.9716, 'longitude' => 77.5946, 'accuracy_meters' => 10,
                 'captured_at' => '2026-12-02T07:00:00Z',
+            ], 'work_summary' => [
+                ['minutes' => 30, 'work_done' => 'Worked through the planned system tasks and the team meeting.'],
             ]]);
             $this->assertSame('session_ended', $resumed->fresh()->ended_reason);
             $this->assertNull($modes->current($context['user'], $session->id));
@@ -1836,6 +1840,9 @@ class AttendanceFoundationTest extends TestCase
             app(AttendanceService::class)->end($context['user'], Request::create('/end', 'POST'), $session->id, [
                 'location' => ['latitude' => 12.9716, 'longitude' => 77.5946, 'accuracy_meters' => 10,
                     'captured_at' => '2026-12-02T17:30:00Z'],
+                'work_summary' => [
+                    ['minutes' => 30, 'work_done' => 'Completed the scheduled shift work and handover notes.'],
+                ],
             ]);
             $summaries = app(AttendanceWorkSummaryService::class);
             $pending = $summaries->own($context['user'], '2026-12-02');
@@ -3156,6 +3163,123 @@ class AttendanceFoundationTest extends TestCase
         }
     }
 
+    /**
+     * Backfill-guard flag (Dec 2026, spec-gaps §1 FLAG): when the desktop
+     * re-sends an already-synced active slice flipped to idle under the
+     * explicit `reclassifications` key, the sync service flips the row in
+     * place and persists `reclassified_from_active` + `reclassified_at_utc`
+     * so the summary can tell a backdated idle episode from a
+     * threshold-crossing one. Requires the isolated MySQL test DB (like
+     * the rest of this class); it skips where that DB is unavailable.
+     */
+    public function test_reclassification_sync_persists_reclassified_flag_on_the_interval(): void
+    {
+        $this->withoutMiddleware(\Illuminate\Routing\Middleware\ThrottleRequests::class);
+        $context = $this->createContext();
+        $context['user']->forceFill([
+            'email_verified_at' => CarbonImmutable::now('UTC'),
+            'password_changed_at' => CarbonImmutable::now('UTC'),
+        ])->save();
+        $this->grantWorkspace($context['user'], ['attendance.sessions.manage-own', 'desktop.devices.manage-own']);
+        $day = AttendanceDay::query()->create([
+            'employee_id' => $context['employee']->id,
+            'shift_id' => $context['shift']->id,
+            'office_id' => $context['office']->id,
+            'work_date' => '2026-12-02',
+            'work_timezone' => 'Asia/Kolkata',
+        ]);
+        $session = AttendanceSession::query()->create([
+            'attendance_day_id' => $day->id,
+            'employee_id' => $context['employee']->id,
+            'session_number' => 1,
+            'check_in_at_utc' => '2026-12-02 08:00:00',
+            'check_in_source' => 'manual_entry',
+            'work_mode' => 'office',
+            'office_id' => $context['office']->id,
+        ]);
+        $base = CarbonImmutable::parse('2026-12-02 09:00:00', 'UTC');
+        CarbonImmutable::setTestNow($base);
+
+        try {
+            app(WorkModeService::class)->switch($context['user'], $session->id, ['mode' => 'SYSTEM_WORK'], $this->desktopExemptionRequest($context));
+
+            $deviceUuid = (string) Str::uuid();
+            $this->authenticateForApi($context['user']);
+            $enrollment = $this->postJson('https://localhost/api/v1/desktop/enrollments', [
+                'client_device_uuid' => $deviceUuid,
+                'device_name' => 'Reclassify flag test device',
+                'platform' => 'windows',
+                'app_version' => 'test',
+            ])->assertCreated();
+            $deviceId = (int) $enrollment->json('data.device_id');
+            $pairingCode = (string) $enrollment->json('data.pairing_code');
+            $consumed = $this->postJson('https://localhost/api/v1/desktop/enrollments/consume', [
+                'pairing_code' => $pairingCode,
+                'client_device_uuid' => $deviceUuid,
+            ])->assertCreated();
+            $accessToken = (string) $consumed->json('data.access_token');
+            $tokenParts = explode('|', $accessToken, 2);
+            $systemAccessSessionId = $this->bindDesktopSession($context['user'], $deviceId, (int) ($tokenParts[0] ?? 0));
+            $heartbeat = $this->withToken($accessToken)->postJson('https://localhost/api/v1/desktop/heartbeat', [
+                'activity_state' => 'system_active',
+                'client_time_utc' => CarbonImmutable::now('UTC')->format('Y-m-d\\TH:i:s.u\\Z'),
+                'system_access_session_id' => $systemAccessSessionId,
+            ])->assertOk();
+            $lease = $heartbeat->json('data.offline_authorization');
+            $leaseStart = CarbonImmutable::parse($lease['issued_at_utc'])->utc();
+
+            $eventId = (string) Str::uuid();
+            $start = $leaseStart->addSeconds(10);
+            $active = [
+                'client_event_uuid' => $eventId,
+                'activity_state' => 'system_active',
+                'started_at_utc' => $start->format('Y-m-d\\TH:i:s.u\\Z'),
+                'ended_at_utc' => $start->addSeconds(15)->format('Y-m-d\\TH:i:s.u\\Z'),
+            ];
+            CarbonImmutable::setTestNow($leaseStart->addSeconds(30));
+            $first = app(DesktopActivitySyncService::class)->sync(
+                $context['user'],
+                DesktopDevice::query()->findOrFail($deviceId),
+                [
+                    'attendance_session_id' => (int) $session->id,
+                    'offline_lease' => $lease,
+                    'intervals' => [$active],
+                ],
+                (int) ($tokenParts[0] ?? 0),
+            );
+            $this->assertSame([$eventId], $first['accepted_event_uuids']);
+            $row = $this->testConnection->table('desktop_activity_intervals')->where('client_event_uuid', $eventId)->first();
+            $this->assertSame('system_active', $row->activity_state);
+            $this->assertSame(0, (int) $row->reclassified_from_active);
+            $this->assertNull($row->reclassified_at_utc);
+
+            // The desktop backdates the slice to idle and re-sends it
+            // under the explicit `reclassifications` key.
+            $flipped = $active;
+            $flipped['activity_state'] = 'system_idle';
+            $reclassified = app(DesktopActivitySyncService::class)->sync(
+                $context['user'],
+                DesktopDevice::query()->findOrFail($deviceId),
+                [
+                    'attendance_session_id' => (int) $session->id,
+                    'offline_lease' => $lease,
+                    'reclassifications' => [$flipped],
+                ],
+                (int) ($tokenParts[0] ?? 0),
+            );
+            $this->assertSame([$eventId], $reclassified['reclassified_event_uuids']);
+            $row = $this->testConnection->table('desktop_activity_intervals')->where('client_event_uuid', $eventId)->first();
+            $this->assertSame('system_idle', $row->activity_state);
+            $this->assertSame(1, (int) $row->reclassified_from_active);
+            $this->assertNotNull($row->reclassified_at_utc);
+            // One row, not two: the flip updates in place.
+            $this->assertSame(1, $this->testConnection->table('desktop_activity_intervals')->where('client_event_uuid', $eventId)->count());
+        } finally {
+            Auth::forgetGuards();
+            CarbonImmutable::setTestNow();
+        }
+    }
+
     public function test_desktop_offline_lease_is_bounded_by_wfh_expiry_and_allows_only_covered_history(): void
     {
         $context = $this->createContext();
@@ -3554,16 +3678,23 @@ class AttendanceFoundationTest extends TestCase
         $deviceUuid = (string) Str::uuid();
         $enrollment = $devices->createEnrollment($context['user'], [
             'client_device_uuid' => $deviceUuid,
-            'device_name' => 'EEV Workforce Windows Desktop',
+            'device_name' => 'E2V Workforce Windows Desktop',
             'platform' => 'windows',
             'app_version' => 'test-1',
         ]);
         $credential = $devices->consumeEnrollment($enrollment['pairing_code'], $deviceUuid);
         $deviceId = (int) $credential['device_id'];
 
+        // Fresh heartbeat: the paired desktop is live, so a replacement
+        // pairing must still 409. (A never-heartbeated or stale device is
+        // auto-revoked instead — see DesktopStaleDeviceReplacementTest.)
+        DesktopDevice::query()->whereKey($deviceId)->update([
+            'last_heartbeat_at_utc' => CarbonImmutable::now('UTC')->format('Y-m-d H:i:s.u'),
+        ]);
+
         $this->assertThrowsConflict(fn () => $devices->createEnrollment($context['user'], [
             'client_device_uuid' => (string) Str::uuid(),
-            'device_name' => 'Second EEV desktop',
+            'device_name' => 'Second E2V desktop',
             'platform' => 'windows',
             'app_version' => 'test-2',
         ]));
@@ -3576,7 +3707,7 @@ class AttendanceFoundationTest extends TestCase
         $this->grantWorkspace($otherAccount['user'], ['desktop.devices.manage-own']);
         $this->assertThrowsConflict(fn () => $devices->createEnrollment($otherAccount['user'], [
             'client_device_uuid' => $deviceUuid,
-            'device_name' => 'Shared EEV desktop',
+            'device_name' => 'Shared E2V desktop',
             'platform' => 'windows',
             'app_version' => 'test-3',
         ]));

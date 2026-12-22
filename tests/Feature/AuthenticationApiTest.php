@@ -237,7 +237,10 @@ class AuthenticationApiTest extends TestCase
             'password_confirmation' => 'AnotherSecurePassword!123',
         ])->assertUnprocessable();
 
-        for ($attempt = 0; $attempt < 3; $attempt++) {
+        // Forgot-password has its own per-route rate-limit bucket (5/min):
+        // 1 request above + 4 here + 1 below = 6th request hits the limit.
+        // (Reset-password no longer shares this bucket.)
+        for ($attempt = 0; $attempt < 4; $attempt++) {
             $this->postJson('/forgot-password', ['email' => 'unknown@example.test'])->assertOk();
         }
         $this->postJson('/forgot-password', ['email' => 'unknown@example.test'])->assertStatus(429);
@@ -285,6 +288,34 @@ class AuthenticationApiTest extends TestCase
         Notification::assertNothingSent();
     }
 
+    public function test_recovery_accepts_app_url_derived_fallback_but_still_rejects_non_delivering_mailers(): void
+    {
+        Notification::fake();
+
+        // PASSWORD_RECOVERY_URL unset: config derives APP_URL/reset-password.
+        config([
+            'app.password_recovery_url' => \App\Support\TrustedPortalUrl::derive(null, 'https://hrms-eev.onrender.com', '/reset-password'),
+            'mail.default' => 'smtp',
+        ]);
+        $this->postJson('/forgot-password', ['email' => 'unknown@example.test'])
+            ->assertOk()
+            ->assertJson(['message' => 'If the account is eligible, a recovery email will be sent.']);
+
+        // A derived URL does not rescue a non-delivering mailer.
+        foreach (['log', 'array'] as $mailer) {
+            config(['mail.default' => $mailer]);
+            $this->postJson('/forgot-password', ['email' => 'unknown@example.test'])->assertStatus(503);
+        }
+
+        // An invalid APP_URL derives nothing and fails closed.
+        config([
+            'app.password_recovery_url' => \App\Support\TrustedPortalUrl::derive(null, 'http://portal.example.test', '/reset-password'),
+            'mail.default' => 'smtp',
+        ]);
+        $this->postJson('/forgot-password', ['email' => 'unknown@example.test'])->assertStatus(503);
+        Notification::assertNothingSent();
+    }
+
     public function test_reset_email_uses_trusted_url_and_states_expiry(): void
     {
         Notification::fake();
@@ -303,8 +334,22 @@ class AuthenticationApiTest extends TestCase
             ->contains(fn (string $line): bool => str_contains($line, '60 minutes')));
     }
 
+    /**
+     * Location/WFH login rules only bite inside office hours; after
+     * 18:00 IST (or on Sunday) login is location-free by design, so
+     * tests asserting location enforcement must freeze a weekday
+     * inside 09:00-18:00 IST instead of depending on wall-clock time.
+     * Wed 2026-12-09 14:00 IST. TOTP uses real time() on both sides,
+     * so MFA assertions are unaffected.
+     */
+    private function freezeInsideOfficeHours(): void
+    {
+        CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-09T08:30:00Z'));
+    }
+
     protected function tearDown(): void
     {
+        CarbonImmutable::setTestNow();
         if ($this->mysqlSessionIds !== []) {
             DB::connection('auth_session_test')
                 ->table('sessions')
@@ -382,7 +427,9 @@ class AuthenticationApiTest extends TestCase
                 'Origin' => 'http://localhost:5173',
                 'Referer' => 'http://localhost:5173/',
             ])->assertOk();
-            $this->assertSame($initialWorkspace === 'Team Leader' ? 'Employee' : $initialWorkspace, $profile->json('data.active_workspace.name'));
+            // Dec 2026: config/auth.php initial_role_priority now puts Team Leader
+            // before Employee, so a TL+Employee user lands in Team Leader on login.
+            $this->assertSame($initialWorkspace, $profile->json('data.active_workspace.name'));
             $expectedWorkspaces = $assignedWorkspaces;
             sort($expectedWorkspaces);
             $this->assertSame($expectedWorkspaces, $profile->json('data.roles'));
@@ -396,7 +443,9 @@ class AuthenticationApiTest extends TestCase
         $this->seed(DatabaseSeeder::class);
         [$user, $password] = $this->createActiveEmployee('admin-anywhere@example.test');
         $user->assignRole(Role::findByName('Admin', 'web'));
-        config(['auth.location.non_office_bound_roles' => ['Admin']]);
+        // Regression 2026-12-19: Admin exemption must not depend on the
+        // LOGIN_GEOFENCE_NON_OFFICE_ROLES env setting being filled.
+        config(['auth.location.non_office_bound_roles' => []]);
 
         $this->postJsonWithoutAutoLocation('/login', ['email' => $user->email, 'password' => $password])->assertOk();
 
@@ -460,6 +509,7 @@ class AuthenticationApiTest extends TestCase
 
     public function test_admin_role_revocation_invalidates_location_exempt_mfa_challenge(): void
     {
+        $this->freezeInsideOfficeHours();
         $this->seed(DatabaseSeeder::class);
         [$user, $password] = $this->createActiveEmployee('admin-revoked-during-mfa@example.test');
         $adminRole = Role::findByName('Admin', 'web');
@@ -592,7 +642,9 @@ class AuthenticationApiTest extends TestCase
         $loginResponse = $this->postJson('/login', ['email' => $user->email, 'password' => $password])->assertOk();
         $this->withCookie(config('session.cookie'), $this->sessionIdFromCookie($this->sessionCookie($loginResponse)));
         $this->getJson('/api/v1/me/workspaces')->assertOk()->assertJsonCount(2, 'data.workspaces')
-            ->assertJsonPath('data.active_workspace.name', 'Employee');
+            // Dec 2026: config/auth.php initial_role_priority now puts Team Leader
+            // before Employee, so a TL+Employee user lands in Team Leader on login.
+            ->assertJsonPath('data.active_workspace.name', 'Team Leader');
         $this->putJson('/api/v1/me/workspace', ['workspace_id' => $employeeRole->id])
             ->assertOk()->assertJsonPath('data.active_workspace.name', 'Employee');
         $this->putJson('/api/v1/me/workspace', ['workspace_id' => $managerRole->id])->assertNotFound();
@@ -616,6 +668,70 @@ class AuthenticationApiTest extends TestCase
         $this->putJson('/api/v1/me/workspace', ['workspace_id' => $managerRole->id])->assertForbidden();
         $this->getJson('/api/v1/notifications/counts')->assertForbidden()->assertJsonPath('code', 'onboarding_required');
         $this->getJson('/api/v1/onboarding')->assertOk();
+    }
+
+    public function test_onboarding_snapshot_returns_all_sections_in_one_response(): void
+    {
+        $this->getJson('/api/v1/onboarding/snapshot')->assertUnauthorized();
+        $this->seed(DatabaseSeeder::class);
+        [$user, $password] = $this->createActiveEmployee('workspace-snapshot@example.test');
+        $user->assignRole(Role::findByName('Employee', 'web'));
+        DB::table('employee_onboarding_records')->insert([
+            'employee_id' => $user->employee->id, 'status' => 'draft', 'submission_version' => 1,
+        ]);
+        $this->withHeaders(['Origin' => 'http://localhost:5173', 'Referer' => 'http://localhost:5173/']);
+        $loginResponse = $this->postJson('/login', ['email' => $user->email, 'password' => $password])->assertOk();
+        $this->withCookie(config('session.cookie'), $this->sessionIdFromCookie($this->sessionCookie($loginResponse)));
+
+        // This harness builds a partial SQLite schema, so stub the section
+        // controllers (their own endpoints keep their existing tests) and
+        // verify the combined shape + onboarding gate here.
+        app()->instance(\App\Http\Controllers\Employees\OnboardingPersonalInformationController::class,
+            new class extends \App\Http\Controllers\Employees\OnboardingPersonalInformationController {
+                public function show(\Illuminate\Http\Request $request, \App\Services\Employees\OnboardingPersonalInformation $service) { return response()->json(['data' => ['full_name' => 'Snapshot User']]); }
+            });
+        app()->instance(\App\Http\Controllers\Employees\OnboardingAddressController::class,
+            new class extends \App\Http\Controllers\Employees\OnboardingAddressController {
+                public function show(\Illuminate\Http\Request $request, \App\Services\Employees\OnboardingAddressService $service) { return response()->json(['data' => []]); }
+            });
+        app()->instance(\App\Http\Controllers\Employees\OnboardingEmploymentClassificationController::class,
+            new class extends \App\Http\Controllers\Employees\OnboardingEmploymentClassificationController {
+                public function show(\Illuminate\Http\Request $request, \App\Services\Employees\OnboardingEmploymentClassificationService $service) { return response()->json(['data' => []]); }
+            });
+        app()->instance(\App\Http\Controllers\Employees\OnboardingEmploymentHistoryController::class,
+            new class extends \App\Http\Controllers\Employees\OnboardingEmploymentHistoryController {
+                public function index(\Illuminate\Http\Request $request, \App\Services\Employees\OnboardingEmploymentHistoryService $service) { return response()->json(['data' => []]); }
+            });
+        app()->instance(\App\Http\Controllers\Employees\OnboardingEducationController::class,
+            new class extends \App\Http\Controllers\Employees\OnboardingEducationController {
+                public function index(\Illuminate\Http\Request $request) { return response()->json(['data' => []]); }
+            });
+        app()->instance(\App\Http\Controllers\Employees\EmployeeDocumentController::class,
+            new class extends \App\Http\Controllers\Employees\EmployeeDocumentController {
+                public function onboardingInventory(\Illuminate\Http\Request $request, \App\Services\Employees\EmployeeDocumentService $service) { return response()->json(['data' => []]); }
+            });
+        app()->instance(\App\Http\Controllers\Employees\OnboardingPolicyController::class,
+            new class extends \App\Http\Controllers\Employees\OnboardingPolicyController {
+                public function index(\Illuminate\Http\Request $request, \App\Services\Employees\OnboardingPolicyService $service): \Illuminate\Http\JsonResponse { return response()->json(['data' => []]); }
+            });
+        app()->instance(\App\Http\Controllers\Employees\OnboardingOrientationController::class,
+            new class extends \App\Http\Controllers\Employees\OnboardingOrientationController {
+                public function show(\Illuminate\Http\Request $request, \App\Services\Employees\OnboardingOrientationService $service): \Illuminate\Http\JsonResponse { return response()->json(['data' => ['configured' => false]]); }
+            });
+        app()->instance(\App\Http\Controllers\Employees\EmployeeEmergencyContactController::class,
+            new class extends \App\Http\Controllers\Employees\EmployeeEmergencyContactController {
+                public function index(\App\Models\Employee $employee): \Illuminate\Http\Resources\Json\AnonymousResourceCollection {
+                    return \App\Http\Resources\Employees\EmployeeEmergencyContactResource::collection(collect());
+                }
+            });
+
+        $response = $this->getJson('/api/v1/onboarding/snapshot')->assertOk();
+        foreach (['status', 'personal', 'addresses', 'classification', 'employment',
+            'education', 'documents', 'policies', 'orientation', 'emergency_contacts'] as $key) {
+            $response->assertJsonStructure(['data' => [$key]]);
+        }
+        $response->assertJsonPath('data.status.stage', 'profile_pending');
+        $response->assertJsonPath('data.personal.full_name', 'Snapshot User');
     }
 
     public function test_revoked_active_workspace_is_not_silently_replaced(): void
@@ -1129,6 +1245,7 @@ class AuthenticationApiTest extends TestCase
 
     public function test_valid_location_login_records_audit_without_coordinates(): void
     {
+        $this->freezeInsideOfficeHours();
         [$user, $password] = $this->createActiveEmployee();
 
         $this->postJson('/login', ['email' => $user->email, 'password' => $password])->assertOk();
@@ -1142,6 +1259,7 @@ class AuthenticationApiTest extends TestCase
 
     public function test_login_enforces_assigned_office_boundary_and_rejects_replayed_location(): void
     {
+        $this->freezeInsideOfficeHours();
         [$user, $password] = $this->createActiveEmployee();
         $credentials = ['email' => $user->email, 'password' => $password];
         $reading = ['latitude' => 19.076, 'longitude' => 72.8777, 'accuracy_meters' => 20,
@@ -1168,7 +1286,7 @@ class AuthenticationApiTest extends TestCase
         $this->assertContains('LOCATION_OUTSIDE_BOUNDARY', $reasons);
     }
 
-    public function test_login_location_decision_respects_weekend_holiday_optional_holiday_and_leave(): void
+    public function test_login_location_decision_respects_sunday_holiday_optional_holiday_and_leave(): void
     {
         [$user] = $this->createActiveEmployee('calendar-geofence@example.test');
         $user = User::query()->with('employee')->findOrFail($user->getKey());
@@ -1179,11 +1297,21 @@ class AuthenticationApiTest extends TestCase
         $decisions = app(\App\Services\Employees\LoginLocationDecisionService::class);
 
         try {
+            // C1: Saturday 09:00 IST is a working day — geofence applies.
             $saturday = CarbonImmutable::parse('2026-12-12T03:30:00Z');
             CarbonImmutable::setTestNow($saturday);
-            $this->assertSame('LOCATION_NOT_REQUIRED_OFF_HOURS', $decisions->decide($user, $request, $saturday, [
+            $saturdayDecision = $decisions->decide($user, $request, $saturday);
+            $this->assertSame('LOCATION_REQUIRED', $saturdayDecision['reason_code']);
+            $this->assertFalse($saturdayDecision['is_overtime']);
+
+            // Sunday 09:00 IST is the weekly off — no location, overtime.
+            $sunday = CarbonImmutable::parse('2026-12-13T03:30:00Z');
+            CarbonImmutable::setTestNow($sunday);
+            $sundayDecision = $decisions->decide($user, $request, $sunday, [
                 'latitude' => 0.0, 'longitude' => 0.0, 'accuracy_meters' => 5000.0, 'captured_at' => 'not-a-client-clock',
-            ])['reason_code']);
+            ]);
+            $this->assertSame('LOCATION_NOT_REQUIRED_OFF_HOURS', $sundayDecision['reason_code']);
+            $this->assertTrue($sundayDecision['is_overtime']);
 
             $workday = CarbonImmutable::parse('2026-12-09T03:30:00Z');
             CarbonImmutable::setTestNow($workday);
@@ -1209,88 +1337,81 @@ class AuthenticationApiTest extends TestCase
         }
     }
 
-    public function test_login_location_decision_covers_night_shift_and_approved_duty_and_hr_exemption(): void
+
+    public function test_login_location_decision_covers_common_shift_and_approved_duty_and_hr_exemption(): void
     {
+        // Common-shift rule: there is no per-employee night shift. Inside
+        // office hours (the common shift) the geofence applies unless an
+        // approved duty/HR exemption covers the moment; night work is
+        // after-hours overtime and needs no location.
         config()->set('auth.location.login_geofence_exemptions_enabled', true);
         config()->set('auth.location.login_exemption_sources', ['wfh', 'official_duty', 'hr']);
         [$user] = $this->createActiveEmployee('exceptions-geofence@example.test');
         $user = User::query()->with('employee')->findOrFail($user->getKey());
         DB::table('employees')->where('id', $user->employee->id)->update(['employment_started_at' => '2026-12-01']);
-        DB::table('employee_shift_assignments')->where('employee_id', $user->employee->id)
-            ->update(['effective_from' => '2026-12-01']);
         $request = HttpRequest::create('/login', 'POST', [], [], [], ['REMOTE_ADDR' => '127.0.0.1']);
         $decisions = app(\App\Services\Employees\LoginLocationDecisionService::class);
 
         try {
-            DB::table('shifts')->where('id', $this->defaultLoginShiftId)
-                ->update(['start_time' => '22:00:00', 'end_time' => '06:00:00']);
-            $overnight = CarbonImmutable::parse('2026-12-09T20:30:00Z');
-            CarbonImmutable::setTestNow($overnight);
-            $this->assertSame('LOCATION_REQUIRED', $decisions->decide($user, $request, $overnight)['reason_code']);
+            $insideHours = CarbonImmutable::parse('2026-12-09T03:30:00Z'); // Wed 09:00 IST
+            CarbonImmutable::setTestNow($insideHours);
+            $this->assertSame('LOCATION_REQUIRED', $decisions->decide($user, $request, $insideHours)['reason_code']);
 
+            $night = CarbonImmutable::parse('2026-12-09T20:30:00Z'); // Thu 02:00 IST
+            CarbonImmutable::setTestNow($night);
+            $nightDecision = $decisions->decide($user, $request, $night);
+            $this->assertSame('LOCATION_NOT_REQUIRED_OFF_HOURS', $nightDecision['reason_code']);
+            $this->assertTrue($nightDecision['is_overtime']);
+
+            CarbonImmutable::setTestNow($insideHours);
             DB::table('official_duty_requests')->insertGetId([
                 'employee_id' => $user->employee->id, 'status' => 'approved', 'field_access_approved' => true,
             ]);
             $dutyId = (int) DB::table('official_duty_requests')->value('id');
             DB::table('official_duty_intervals')->insert([
                 'official_duty_request_id' => $dutyId,
-                'starts_at_utc' => $overnight->subMinute(), 'ends_at_utc' => $overnight->addHour(),
+                'starts_at_utc' => $insideHours->subMinute(), 'ends_at_utc' => $insideHours->addHour(),
             ]);
-            $this->assertSame('LOCATION_NOT_REQUIRED_EXEMPT', $decisions->decide($user, $request, $overnight)['reason_code']);
+            $this->assertSame('LOCATION_NOT_REQUIRED_EXEMPT', $decisions->decide($user, $request, $insideHours)['reason_code']);
 
             DB::table('official_duty_intervals')->delete();
             DB::table('official_duty_requests')->delete();
             DB::table('login_geofence_exemptions')->insert([
                 'employee_id' => $user->employee->id, 'reason' => 'Approved temporary exception',
-                'valid_from_utc' => $overnight->subMinute(), 'valid_to_utc' => $overnight->addHour(),
+                'valid_from_utc' => $insideHours->subMinute(), 'valid_to_utc' => $insideHours->addHour(),
                 'status' => 'approved', 'revoked_at_utc' => null,
             ]);
-            $this->assertSame('LOCATION_NOT_REQUIRED_EXEMPT', $decisions->decide($user, $request, $overnight)['reason_code']);
+            $this->assertSame('LOCATION_NOT_REQUIRED_EXEMPT', $decisions->decide($user, $request, $insideHours)['reason_code']);
         } finally {
             CarbonImmutable::setTestNow();
         }
     }
 
-    public function test_login_location_decision_checks_every_shift_in_a_split_workday(): void
+
+    public function test_login_location_decision_uses_single_common_shift_interval(): void
     {
+        // Common-shift rule: even a legacy split-shift schedule resolves to
+        // the one office-hours interval for login.
         [$user] = $this->createActiveEmployee('split-shift-geofence@example.test');
         $user = User::query()->with('employee')->findOrFail($user->getKey());
         DB::table('employees')->where('id', $user->employee->id)->update(['employment_started_at' => '2026-12-01']);
-        DB::table('employee_shift_assignments')->where('employee_id', $user->employee->id)
-            ->update(['effective_from' => '2026-12-01']);
-        DB::table('shifts')->where('id', $this->defaultLoginShiftId)->update([
-            'start_time' => '09:00:00', 'end_time' => '12:00:00',
-        ]);
-        $secondShiftId = DB::table('shifts')->insertGetId([
-            'code' => 'TEST-PM', 'version' => 1, 'name' => 'Test Afternoon',
-            'start_time' => '13:00:00', 'end_time' => '17:00:00',
-            'break_duration_minutes' => 0, 'arrival_grace_minutes' => 0, 'departure_grace_minutes' => 0,
-            'status' => 'published', 'published_at' => CarbonImmutable::now('UTC'),
-            'created_at' => CarbonImmutable::now('UTC'), 'updated_at' => CarbonImmutable::now('UTC'),
-        ]);
-        $scheduleDayId = DB::table('weekly_work_schedule_days')->where('weekly_work_schedule_id', $this->defaultLoginScheduleId)
-            ->where('day_of_week', 3)->value('id');
-        DB::table('weekly_work_schedule_day_shifts')->insert([
-            'weekly_work_schedule_day_id' => $scheduleDayId,
-            'shift_id' => $secondShiftId,
-            'created_at' => CarbonImmutable::now('UTC'),
-            'updated_at' => CarbonImmutable::now('UTC'),
-        ]);
-
         $decisions = app(\App\Services\Employees\LoginLocationDecisionService::class);
         $request = HttpRequest::create('/login', 'POST', [], [], [], ['REMOTE_ADDR' => '127.0.0.1']);
         try {
-            $duringSecondShift = CarbonImmutable::parse('2026-12-09T08:30:00Z');
-            CarbonImmutable::setTestNow($duringSecondShift);
+            $insideHours = CarbonImmutable::parse('2026-12-09T08:30:00Z'); // Wed 14:00 IST
+            CarbonImmutable::setTestNow($insideHours);
             $resolvedDay = app(\App\Services\Shifts\WorkScheduleResolver::class)
                 ->resolve($user->employee, '2026-12-09');
 
-            $this->assertCount(2, $resolvedDay['shift_intervals']);
-            $this->assertSame('LOCATION_REQUIRED', $decisions->decide($user, $request, $duringSecondShift)['reason_code']);
+            $this->assertTrue($resolvedDay['is_common_shift']);
+            $this->assertCount(1, $resolvedDay['shift_intervals']);
+            $this->assertSame('09:00', $resolvedDay['shift']['start_time']);
+            $this->assertSame('18:00', $resolvedDay['shift']['end_time']);
+            $this->assertSame('LOCATION_REQUIRED', $decisions->decide($user, $request, $insideHours)['reason_code']);
 
-            $afterBothShifts = CarbonImmutable::parse('2026-12-09T12:01:00Z');
-            CarbonImmutable::setTestNow($afterBothShifts);
-            $this->assertSame('LOCATION_NOT_REQUIRED_OFF_HOURS', $decisions->decide($user, $request, $afterBothShifts)['reason_code']);
+            $afterHours = CarbonImmutable::parse('2026-12-09T12:31:00Z'); // Wed 18:01 IST
+            CarbonImmutable::setTestNow($afterHours);
+            $this->assertSame('LOCATION_NOT_REQUIRED_OFF_HOURS', $decisions->decide($user, $request, $afterHours)['reason_code']);
         } finally {
             CarbonImmutable::setTestNow();
         }
@@ -1325,43 +1446,36 @@ class AuthenticationApiTest extends TestCase
         }
     }
 
-    public function test_login_requirements_use_ist_shift_boundaries_and_recheck_before_gps_capture(): void
+
+    public function test_login_requirements_use_ist_office_hours_boundaries_and_recheck_before_gps_capture(): void
     {
+        // The common shift equals office hours (default 09:00-18:00 IST):
+        // boundaries are exact, with no per-employee grace window.
         [$user, $password] = $this->createActiveEmployee('time-window@example.test');
         DB::table('employees')->where('id', $user->employee->id)->update(['employment_started_at' => '2026-12-01']);
-        DB::table('shifts')->where('id', $this->defaultLoginShiftId)->update([
-            'start_time' => '09:00:00', 'end_time' => '17:00:00',
-            'arrival_grace_minutes' => 15, 'departure_grace_minutes' => 10,
-        ]);
         $request = HttpRequest::create('/login', 'POST', [], [], [], ['REMOTE_ADDR' => '127.0.0.1']);
         $decisionService = app(\App\Services\Employees\LoginLocationDecisionService::class);
 
         try {
-            DB::table('employee_shift_assignments')->where('employee_id', $user->employee->id)
-                ->update(['effective_from' => '2026-12-01']);
-            $beforeGrace = CarbonImmutable::parse('2026-12-09T03:14:59Z');
-            CarbonImmutable::setTestNow($beforeGrace);
-            $this->assertSame('LOCATION_NOT_REQUIRED_OFF_HOURS', $decisionService->decide($user, $request, $beforeGrace)['reason_code']);
+            $beforeStart = CarbonImmutable::parse('2026-12-09T03:29:59Z'); // 08:59:59 IST
+            CarbonImmutable::setTestNow($beforeStart);
+            $this->assertSame('LOCATION_NOT_REQUIRED_OFF_HOURS', $decisionService->decide($user, $request, $beforeStart)['reason_code']);
 
-            $atStart = CarbonImmutable::parse('2026-12-09T03:15:00Z');
+            $atStart = CarbonImmutable::parse('2026-12-09T03:30:00Z'); // 09:00 IST
             CarbonImmutable::setTestNow($atStart);
             $this->assertSame('LOCATION_REQUIRED', $decisionService->decide($user, $request, $atStart)['reason_code']);
 
-            $atEnd = CarbonImmutable::parse('2026-12-09T11:40:00Z');
-            CarbonImmutable::setTestNow($atEnd);
-            $this->assertSame('LOCATION_REQUIRED', $decisionService->decide($user, $request, $atEnd)['reason_code']);
+            $beforeEnd = CarbonImmutable::parse('2026-12-09T12:29:00Z'); // 17:59 IST
+            CarbonImmutable::setTestNow($beforeEnd);
+            $this->assertSame('LOCATION_REQUIRED', $decisionService->decide($user, $request, $beforeEnd)['reason_code']);
 
-            $challengeStart = CarbonImmutable::parse('2026-12-09T03:30:00Z');
-            DB::table('shifts')->where('id', $this->defaultLoginShiftId)->update([
-                'start_time' => '09:00:00', 'end_time' => '09:01:00', 'arrival_grace_minutes' => 0,
-                'departure_grace_minutes' => 0,
-            ]);
+            $challengeStart = CarbonImmutable::parse('2026-12-09T12:29:30Z'); // 17:59:30 IST
             CarbonImmutable::setTestNow($challengeStart);
             $response = parent::postJson('/login', ['email' => $user->email, 'password' => $password])
                 ->assertStatus(428)->assertJsonPath('code', 'location_required');
 
-            $afterGrace = CarbonImmutable::parse('2026-12-09T03:31:01Z');
-            CarbonImmutable::setTestNow($afterGrace);
+            $afterEnd = CarbonImmutable::parse('2026-12-09T12:30:30Z'); // 18:00:30 IST
+            CarbonImmutable::setTestNow($afterEnd);
             parent::postJson('/auth/login-requirements', [
                 'requirements_token' => $response->json('data.requirements_token'),
             ])->assertOk()->assertJsonPath('data.location_required', false)
@@ -1379,6 +1493,7 @@ class AuthenticationApiTest extends TestCase
 
     public function test_missing_or_invalid_location_never_creates_a_session(): void
     {
+        $this->freezeInsideOfficeHours();
         config(['auth.location.max_accuracy_meters' => 100]);
         [$user, $password] = $this->createActiveEmployee();
         $credentials = ['email' => $user->email, 'password' => $password];
@@ -1427,6 +1542,7 @@ class AuthenticationApiTest extends TestCase
     #[DataProvider('nonExemptWfhCases')]
     public function test_non_effective_wfh_cannot_bypass_location(string $status, int $startMinutes, int $endMinutes, bool $revoked): void
     {
+        $this->freezeInsideOfficeHours();
         [$user, $password] = $this->createActiveEmployee();
         $now = CarbonImmutable::now('UTC');
         DB::table('employee_wfh_requests')->insert([
@@ -1533,6 +1649,7 @@ class AuthenticationApiTest extends TestCase
 
     public function test_location_and_wfh_checks_happen_before_mfa_and_are_revalidated_at_completion(): void
     {
+        $this->freezeInsideOfficeHours();
         [$user, $password] = $this->createActiveEmployee();
         $secret = $this->configureConfirmedMfa($user);
         $credentials = ['email' => $user->email, 'password' => $password];
@@ -1722,18 +1839,15 @@ class AuthenticationApiTest extends TestCase
         }
     }
 
-    public function test_mfa_rechecks_server_shift_and_drops_location_if_shift_ends_during_challenge(): void
+
+    public function test_mfa_rechecks_office_hours_and_drops_location_if_common_shift_ends_during_challenge(): void
     {
         [$user, $password] = $this->createActiveEmployee('mfa-window-change@example.test');
         $user = User::query()->with('employee')->findOrFail($user->getKey());
         $secret = $this->configureConfirmedMfa($user);
-        DB::table('employee_shift_assignments')->where('employee_id', $user->employee->id)
-            ->update(['effective_from' => '2026-12-01']);
-        DB::table('shifts')->where('id', $this->defaultLoginShiftId)->update([
-            'start_time' => '09:00:00', 'end_time' => '09:02:00',
-            'arrival_grace_minutes' => 0, 'departure_grace_minutes' => 0,
-        ]);
-        CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-09T03:30:00Z'));
+        DB::table('employees')->where('id', $user->employee->id)
+            ->update(['employment_started_at' => '2026-12-01']);
+        CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-09T12:29:00Z')); // 17:59 IST
 
         try {
             $challenge = $this->postJson('/login', [
@@ -1744,7 +1858,7 @@ class AuthenticationApiTest extends TestCase
                 ],
             ])->assertAccepted();
 
-            CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-09T03:33:00Z'));
+            CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-09T12:32:00Z')); // 18:02 IST
             $this->postJson('/two-factor-challenge', [
                 'challenge_id' => $challenge->json('challenge_id'),
                 'code' => app(Google2FA::class)->getCurrentOtp($secret),
@@ -2022,6 +2136,15 @@ class AuthenticationApiTest extends TestCase
             $table->id();
             $table->foreignId('employee_id')->constrained()->restrictOnDelete();
             $table->char('session_fingerprint', 64)->unique();
+            // Group 5 (Dec 2026): raw web session id, mirrors migration
+            // 2026_12_12_200002 — recordLogin stores it so a session can
+            // be revoked exactly.
+            $table->string('web_session_id', 64)->nullable();
+            // Real migration columns (2026_11_30_150708): the MySessions
+            // list maps these — omitting them 500s on a populated list.
+            $table->string('device_information', 255)->nullable();
+            $table->string('browser_information', 512)->nullable();
+            $table->string('ip_address', 45)->nullable();
             $table->dateTime('logged_in_at_utc', 6);
             $table->dateTime('logged_out_at_utc', 6)->nullable();
             $table->string('status')->default('active');
