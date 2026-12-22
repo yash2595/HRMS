@@ -16,6 +16,7 @@ use App\Models\Office;
 use App\Models\ReportingRelationship;
 use App\Models\Team;
 use App\Models\User;
+use App\Services\Auth\FirstLoginOtpService;
 use App\Services\Employees\EmployeeArchiveService;
 use App\Services\Employees\EmployeeInvitationDelivery;
 use App\Services\Employees\EmployeeInvitationService;
@@ -251,7 +252,7 @@ class EmployeeFoundationTest extends TestCase
         $this->created['employees'][] = (int) $employee->getKey();
         $this->created['users'][] = (int) $employee->user_id;
 
-        $this->assertMatchesRegularExpression('/^EEV-[A-F0-9]{24}$/', $employee->employee_number);
+        $this->assertSame($payload['easy_timepro_id'], $employee->employee_number);
         $this->assertSame('pending', $employee->user->account_status);
         $this->assertNull($employee->user->email_verified_at);
         $this->assertTrue($employee->user->must_change_password);
@@ -363,10 +364,13 @@ class EmployeeFoundationTest extends TestCase
                 'district' => 'Pune', 'state' => 'Maharashtra', 'postal_code' => '411001', 'country_code' => 'IN',
             ],
         ])->assertOk();
+        // Regression (live 2026-12-21): the first saved contact must become
+        // primary even when the form sends is_primary=false, otherwise the
+        // candidate is stuck and Next section never unlocks.
         $this->postJson('/api/v1/employees/'.$employee->id.'/emergency-contacts', [
             'contact_name' => 'Synthetic Emergency Contact', 'relationship' => 'Parent',
-            'phone_number' => '9876543211', 'is_primary' => true,
-        ])->assertCreated();
+            'phone_number' => '9876543211', 'alternate_phone_number' => '9876543212', 'is_primary' => false,
+        ])->assertCreated()->assertJsonPath('data.is_primary', true);
         $this->postJson('/api/v1/onboarding/submit')->assertUnprocessable();
         $policyId = DB::table('policy_documents')->insertGetId([
             'policy_type' => $this->code('POL'), 'version' => '1', 'title' => 'Onboarding policy',
@@ -461,6 +465,55 @@ class EmployeeFoundationTest extends TestCase
         Mail::assertSent(EmployeeInvitationMail::class, fn (EmployeeInvitationMail $mail): bool => $mail->hasTo($payload['official_email']));
     }
 
+    public function test_admin_can_provision_a_manager_account_with_switchable_workspaces(): void
+    {
+        // Go-live onboarding order is Manager/TL/HR first: Admin must be
+        // able to provision a Manager through the API (previously role
+        // validation only allowed Employee/HR, so Manager needed a
+        // manual DB grant). Manager auto-gets Team Leader + Employee
+        // workspaces for role switching.
+        Mail::fake();
+        config(['app.invitation_url' => 'https://portal.example.test/activate', 'mail.default' => 'array']);
+        $this->seed(DatabaseSeeder::class);
+        $organization = $this->createOrganization();
+        $manager = $this->createEmployee($organization['designation'], $organization['office']);
+        $manager->user()->firstOrFail()->forceFill([
+            'account_status' => 'active', 'email_verified_at' => CarbonImmutable::now('UTC'), 'must_change_password' => false,
+        ])->save();
+        $admin = $this->createEmployee($organization['designation'], $organization['office']);
+        $adminUser = $admin->user()->firstOrFail();
+        $adminUser->forceFill([
+            'account_status' => 'active', 'email_verified_at' => CarbonImmutable::now('UTC'), 'must_change_password' => false,
+        ])->save();
+        $adminUser->assignRole(Role::findByName('Admin', 'web'));
+        $this->selectWorkspaceForTest($adminUser->fresh(), 'Admin');
+        Sanctum::actingAs($adminUser->fresh(), [], 'web');
+
+        $payload = [...$this->employeeProvisioningPayload($organization, $manager), 'role' => 'Manager'];
+        $response = $this->postJson('/api/v1/employees', $payload)
+            ->assertCreated()
+            ->assertJsonPath('data.role', 'Manager');
+        $employee = Employee::query()->with('user.roles')->whereKey($response->json('data.employee_id'))->firstOrFail();
+        $this->created['employees'][] = (int) $employee->getKey();
+        $this->created['users'][] = (int) $employee->user_id;
+        $this->assertSame(
+            ['Employee', 'Manager', 'Team Leader'],
+            $employee->user->roles->pluck('name')->sort()->values()->all()
+        );
+
+        // HR may not provision a Manager (privileged workspace).
+        $hr = $this->createEmployee($organization['designation'], $organization['office']);
+        $hrUser = $hr->user()->firstOrFail();
+        $hrUser->forceFill([
+            'account_status' => 'active', 'email_verified_at' => CarbonImmutable::now('UTC'), 'must_change_password' => false,
+        ])->save();
+        $hrUser->assignRole(Role::findByName('HR', 'web'));
+        $this->selectWorkspaceForTest($hrUser->fresh(), 'HR');
+        Sanctum::actingAs($hrUser->fresh(), [], 'web');
+        $hrPayload = [...$this->employeeProvisioningPayload($organization, $manager), 'role' => 'Manager'];
+        $this->postJson('/api/v1/employees', $hrPayload)->assertForbidden();
+    }
+
     public function test_employee_import_previews_duplicates_then_creates_only_pending_onboarding_accounts_once(): void
     {
         Storage::fake('private');
@@ -512,15 +565,15 @@ class EmployeeFoundationTest extends TestCase
         Event::listen(EmployeeInvitationIssued::class, static function () use (&$events): void {
             $events++;
         });
-        $headers = ['full_name', 'official_email', 'mobile_number', 'department_id', 'designation_id', 'office_id',
+        $headers = ['full_name', 'easy_timepro_id', 'official_email', 'mobile_number', 'department_id', 'designation_id', 'office_id',
             'reporting_manager_employee_id', 'team_id', 'joining_date', 'pre_onboarding_date', 'employment_type'];
         $email = 'import-'.strtolower(bin2hex(random_bytes(5))).'@example.test';
         $joining = CarbonImmutable::now('UTC')->toDateString();
         $prior = CarbonImmutable::now('UTC')->subDay()->toDateString();
-        $validRow = ['Imported Synthetic Employee', $email, '+91 12345 67890', (string) $organization['department']->id,
+        $validRow = ['Imported Synthetic Employee', 'TP-IMPORT-'.strtoupper(bin2hex(random_bytes(3))), $email, '+91 12345 67890', (string) $organization['department']->id,
             (string) $organization['designation']->id, (string) $organization['office']->id, (string) $manager->id,
             (string) $organization['team']->id, $joining, $prior, 'Full-time'];
-        $duplicateRow = ['Duplicate Synthetic Employee', $existingUser->email, '+91 12345 67891',
+        $duplicateRow = ['Duplicate Synthetic Employee', 'TP-IMPORT-DUP-'.strtoupper(bin2hex(random_bytes(3))), $existingUser->email, '+91 12345 67891',
             (string) $organization['department']->id, (string) $organization['designation']->id,
             (string) $organization['office']->id, (string) $manager->id, '', $joining, $prior, 'Full-time'];
         $encodeRow = static fn (array $cells): string => implode(',', array_map(
@@ -975,13 +1028,19 @@ class EmployeeFoundationTest extends TestCase
             $this->assertSame('pending', $secondEmployee->user->fresh()->account_status);
             $this->assertSame('cancelled', $service->cancel($issuer->fresh(), $expiring['invitation']->id)->status);
 
+            // First-login OTP (Group 5): activation posts below carry the
+            // emailed code; the code is not consumed by failed attempts.
+            $otpCode = app(FirstLoginOtpService::class)->request($second['invitation'])['code'];
+
             $this->postJson('/api/v1/invitations/activate', [
                 'token' => $second['token'],
+                'otp' => $otpCode,
                 'password' => 'weak',
                 'password_confirmation' => 'weak',
             ])->assertUnprocessable()->assertJsonValidationErrors('password');
             $this->postJson('/api/v1/invitations/activate', [
                 'token' => $second['token'],
+                'otp' => $otpCode,
                 'password' => 'Valid!Password123456',
                 'password_confirmation' => 'Different!Password123456',
             ])->assertUnprocessable()->assertJsonValidationErrors('password');
@@ -990,6 +1049,7 @@ class EmployeeFoundationTest extends TestCase
             $this->postJson('/api/v1/invitations/activate', [
                 'email' => 'other@example.test',
                 'token' => $second['token'],
+                'otp' => $otpCode,
                 'password' => 'Valid!Password123456',
                 'password_confirmation' => 'Valid!Password123456',
             ])->assertUnprocessable()->assertJsonValidationErrors('invitation');
@@ -1452,6 +1512,7 @@ class EmployeeFoundationTest extends TestCase
                 fgets(STDIN);
                 $request = Illuminate\Http\Request::create('/api/v1/invitations/activate', 'POST', [
                     'token' => getenv('TEST_INVITATION_TOKEN'),
+                    'otp' => getenv('TEST_ACTIVATION_OTP'),
                     'password' => getenv('TEST_ACTIVATION_PASSWORD'),
                     'password_confirmation' => getenv('TEST_ACTIVATION_PASSWORD'),
                 ], [], [], ['HTTP_ACCEPT' => 'application/json']);
@@ -1463,6 +1524,9 @@ class EmployeeFoundationTest extends TestCase
             $environment = getenv();
             $this->assertIsArray($environment);
             $environment['TEST_INVITATION_TOKEN'] = $issued['token'];
+            // First-login OTP (Group 5): both racing workers carry the
+            // same emailed code; the winner consumes it, the loser 422s.
+            $environment['TEST_ACTIVATION_OTP'] = app(FirstLoginOtpService::class)->request($issued['invitation'])['code'];
             $workers = [];
             foreach (['FirstActivationPassword!123', 'SecondActivationPassword!123'] as $password) {
                 $environment['TEST_ACTIVATION_PASSWORD'] = $password;
@@ -1797,6 +1861,7 @@ class EmployeeFoundationTest extends TestCase
 
         return [
             'full_name' => 'New Hire '.$this->suffix(),
+            'easy_timepro_id' => 'TP-'.strtoupper($this->suffix()),
             'official_email' => 'new-hire-'.$this->suffix().'@example.test',
             'mobile_number' => '+91 98765 43210',
             'department_id' => (int) $organization['department']->getKey(),
