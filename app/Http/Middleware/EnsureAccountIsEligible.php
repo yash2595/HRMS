@@ -65,6 +65,23 @@ class EnsureAccountIsEligible
             return response()->json(['message' => 'Unauthenticated.'], 401);
         }
 
+        // H5 — hard MFA enforcement for privileged roles (defence in
+        // depth alongside the login-time check). Only active when
+        // AUTH_MFA_ENFORCE / policy auth.mfa_enforce is on; in grace mode
+        // this never blocks. MFA enrolment routes stay reachable so a
+        // non-enrolled user can still enrol.
+        $currentRoute = (string) $request->route()?->getName();
+        if (app(\App\Services\Auth\MfaRequirementService::class)->enforcementEnabled()
+            && app(\App\Services\Auth\MfaRequirementService::class)->isMissingMfa($user)
+            && ! str_starts_with($currentRoute, 'api.v1.me.mfa.')
+            && $currentRoute !== 'api.v1.me') {
+            return response()->json([
+                'code' => 'mfa_required',
+                'message' => 'Multi-factor authentication is required for your role. Enrol MFA from the Security page.',
+                'mfa_enrol_url' => '/security',
+            ], 403);
+        }
+
         $employee = $user->employee;
         if ($employee !== null && $employee->status === 'active'
             && $employee->archived_at === null && $employee->employment_ended_at === null
@@ -75,6 +92,7 @@ class EnsureAccountIsEligible
             $session->regenerateToken();
 
             return response()->json([
+                'code' => 'session_replaced',
                 'message' => 'This account was signed in on another device. Sign in again to use the current session.',
             ], 401);
         }
@@ -136,8 +154,9 @@ class EnsureAccountIsEligible
             'api.v1.onboarding.policies.index', 'api.v1.onboarding.policies.content', 'api.v1.onboarding.policies.read', 'api.v1.onboarding.policies.accept',
             'api.v1.onboarding.orientation.show', 'api.v1.onboarding.orientation.content', 'api.v1.onboarding.orientation.progress',
             'api.v1.onboarding.orientation.sessions', 'api.v1.onboarding.orientation.heartbeat', 'api.v1.onboarding.orientation.captions',
+            'api.v1.onboarding.orientation.greeting-audio', 'api.v1.onboarding.orientation.acknowledge',
             'api.v1.onboarding.payroll-bank-details.show', 'api.v1.onboarding.payroll-bank-details.save',
-            'api.v1.me', 'api.v1.onboarding.show', 'api.v1.onboarding.password.update', 'api.v1.onboarding.profile', 'api.v1.onboarding.submit',
+            'api.v1.me', 'api.v1.onboarding.show', 'api.v1.onboarding.snapshot', 'api.v1.onboarding.password.update', 'api.v1.onboarding.profile', 'api.v1.onboarding.submit',
             'api.v1.me.workspaces', 'api.v1.me.workspace.active', 'api.v1.me.workspace.switch',
         ], true) || str_starts_with($route, 'api.v1.me.mfa.') || $profileRoute || (
             $request->routeIs('api.v1.employee-documents.*')

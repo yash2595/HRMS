@@ -104,6 +104,13 @@ class AuthenticationLoginResponse implements LoginResponse
         if ($desktopCompanion !== null) {
             $response['desktop_companion'] = $desktopCompanion;
         }
+        // H5 grace mode: the user's role requires MFA but none is
+        // enrolled. Login succeeded; the frontend must direct the user to
+        // enrol from the Security page.
+        if ($request->session()->pull('auth.mfa_required_missing', false)) {
+            $response['mfa_required'] = true;
+            $response['mfa_enrol_url'] = '/security';
+        }
 
         return response()->json($response)->header('Cache-Control', 'no-store, private');
     }

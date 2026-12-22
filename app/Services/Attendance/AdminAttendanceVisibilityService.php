@@ -2,10 +2,14 @@
 
 namespace App\Services\Attendance;
 
+use App\Support\RequestMemo;
+use App\Support\HolidayCalendar;
+
 use App\Models\AttendanceDay;
 use App\Models\Employee;
 use App\Models\User;
 use App\Services\Employees\OrganizationAudit;
+use App\Services\Employees\PolicySettings;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
@@ -95,6 +99,13 @@ class AdminAttendanceVisibilityService
                 'half_day' => $rows->where('status', 'Half-day')->count(),
                 'holiday' => $rows->where('status', 'Holiday')->count(),
                 'weekend' => $rows->where('status', 'Weekend')->count(),
+                // Flag-only attendance policy warnings (Admin-configured
+                // in PolicySettings; all zero until Admin sets a value).
+                'policy_flagged' => $rows->filter(fn (array $row): bool => ($row['policy_flags'] ?? []) !== [])->count(),
+                'below_min_working' => $rows->filter(fn (array $row): bool => in_array('below_min_working_minutes', $row['policy_flags'] ?? [], true))->count(),
+                'excess_idle' => $rows->filter(fn (array $row): bool => in_array('excess_idle', $row['policy_flags'] ?? [], true))->count(),
+                'excess_break_minutes' => $rows->filter(fn (array $row): bool => in_array('excess_break_minutes', $row['policy_flags'] ?? [], true))->count(),
+                'excess_break_count' => $rows->filter(fn (array $row): bool => in_array('excess_break_count', $row['policy_flags'] ?? [], true))->count(),
             ],
         ];
     }
@@ -223,7 +234,7 @@ class AdminAttendanceVisibilityService
             ->get(['attendance_session_id', 'started_at_utc', 'ended_at_utc'])
             ->groupBy('attendance_session_id');
 
-        $modesBySession = ($sessionIds === [] || ! Schema::hasTable('attendance_work_mode_intervals'))
+        $modesBySession = ($sessionIds === [] || ! RequestMemo::hasTable('attendance_work_mode_intervals'))
             ? collect()
             : DB::table('attendance_work_mode_intervals')
                 ->whereIn('attendance_session_id', $sessionIds)
@@ -239,7 +250,7 @@ class AdminAttendanceVisibilityService
             ->groupBy('employee_id');
 
         $nowUtc = CarbonImmutable::now('UTC');
-        $missedGrace = (int) config('attendance.missed_logout_grace_minutes', 60);
+        $missedGrace = app(PolicySettings::class)->attendanceMissedLogoutGraceMinutes();
 
         $items = collect($page->items())->map(function (object $row) use ($breaksBySession, $modesBySession, $systemLoginsByEmp, $nowUtc, $missedGrace, $tz): array {
             $zone = $row->work_timezone ?: $tz;
@@ -334,7 +345,7 @@ class AdminAttendanceVisibilityService
         $from = (string) ($filters['from'] ?? CarbonImmutable::now($tz)->subDays(6)->toDateString());
         $to = (string) ($filters['to'] ?? $today);
 
-        $exceptions = Schema::hasTable('attendance_exceptions')
+        $exceptions = RequestMemo::hasTable('attendance_exceptions')
             ? DB::table('attendance_exceptions as ex')
                 ->join('attendance_days as ad', 'ad.id', '=', 'ex.attendance_day_id')
                 ->join('employees as e', 'e.id', '=', 'ex.employee_id')
@@ -355,7 +366,7 @@ class AdminAttendanceVisibilityService
 
         $missingTcr = [];
         $pendingTcr = [];
-        if (Schema::hasTable('daily_tcr_reports')) {
+        if (RequestMemo::hasTable('daily_tcr_reports')) {
             $pendingTcr = DB::table('daily_tcr_reports as tcr')
                 ->join('employees as e', 'e.id', '=', 'tcr.employee_id')
                 ->join('users as u', 'u.id', '=', 'e.user_id')
@@ -635,10 +646,10 @@ class AdminAttendanceVisibilityService
             ->leftJoin('designations as des', 'des.id', '=', 'e.designation_id')
             ->leftJoin('departments as d', 'd.id', '=', 'des.department_id')
             ->where('e.status', 'active')
-            ->when(Schema::hasColumn('employees', 'archived_at'), fn ($q) => $q->whereNull('e.archived_at'))
+            ->when(RequestMemo::hasColumn('employees', 'archived_at'), fn ($q) => $q->whereNull('e.archived_at'))
             ->when(isset($filters['employee_id']), fn ($q) => $q->where('e.id', (int) $filters['employee_id']))
             ->when(isset($filters['department_id']), fn ($q) => $q->where('d.id', (int) $filters['department_id']))
-            ->when(isset($filters['manager_id']) && Schema::hasTable('employee_reporting_assignments'), function ($q) use ($filters): void {
+            ->when(isset($filters['manager_id']) && RequestMemo::hasTable('employee_reporting_assignments'), function ($q) use ($filters): void {
                 $q->whereExists(function ($sub) use ($filters): void {
                     $sub->selectRaw('1')->from('employee_reporting_assignments as era')
                         ->whereColumn('era.employee_id', 'e.id')
@@ -646,7 +657,7 @@ class AdminAttendanceVisibilityService
                         ->whereNull('era.effective_to');
                 });
             })
-            ->when(isset($filters['project_id']) && Schema::hasTable('project_allocations'), function ($q) use ($filters): void {
+            ->when(isset($filters['project_id']) && RequestMemo::hasTable('project_allocations'), function ($q) use ($filters): void {
                 $q->whereExists(function ($sub) use ($filters): void {
                     $sub->selectRaw('1')->from('project_allocations as pa')
                         ->whereColumn('pa.employee_id', 'e.id')
@@ -676,9 +687,9 @@ class AdminAttendanceVisibilityService
     }
 
     /** @param Collection<int, object> $employees
-     * @param  array<int, int>  $employeeIds
-     * @param  array<int, string>  $dates
-     * @param  array<string, mixed>  $filters
+     * @param array<int, int> $employeeIds
+     * @param array<int, string> $dates
+     * @param array<string, mixed> $filters
      * @return Collection<int, array<string, mixed>>
      */
     private function buildDailyRecords(Collection $employees, array $employeeIds, array $dates, string $from, string $to, array $filters): Collection
@@ -707,21 +718,21 @@ class AdminAttendanceVisibilityService
             ->get(['attendance_session_id', 'started_at_utc', 'ended_at_utc'])
             ->groupBy('attendance_session_id');
 
-        $reconciliationsByDay = ($dayIds === [] || ! Schema::hasTable('attendance_reconciliations'))
+        $reconciliationsByDay = ($dayIds === [] || ! RequestMemo::hasTable('attendance_reconciliations'))
             ? collect()
             : DB::table('attendance_reconciliations')
                 ->whereIn('attendance_day_id', $dayIds)
                 ->get()
                 ->keyBy('attendance_day_id');
 
-        $exceptionsByDay = ($dayIds === [] || ! Schema::hasTable('attendance_exceptions'))
+        $exceptionsByDay = ($dayIds === [] || ! RequestMemo::hasTable('attendance_exceptions'))
             ? collect()
             : DB::table('attendance_exceptions')
                 ->whereIn('attendance_day_id', $dayIds)
                 ->get(['id', 'attendance_day_id', 'exception_code', 'status'])
                 ->groupBy('attendance_day_id');
 
-        $leaves = Schema::hasTable('leave_applications')
+        $leaves = RequestMemo::hasTable('leave_applications')
             ? DB::table('leave_applications')
                 ->whereIn('employee_id', $employeeIds)
                 ->where('status', 'approved')
@@ -734,65 +745,7 @@ class AdminAttendanceVisibilityService
         $fromUtc = CarbonImmutable::parse($from, $tz)->startOfDay()->utc()->format('Y-m-d H:i:s');
         $toUtc = CarbonImmutable::parse($to, $tz)->endOfDay()->utc()->format('Y-m-d H:i:s');
 
-        // Raw device evidence is displayed separately from attendance sessions. It must not
-        // change attendance status or create a work session by itself.
-        $biometricPunchesByEmployeeDate = collect();
-        if (Schema::hasTable('biometric_attendance_punches')) {
-            $acceptedPunches = DB::table('biometric_attendance_punches')
-                ->whereIn('employee_id', $employeeIds)
-                ->where('classification', 'accepted')
-                ->whereBetween('occurred_at_utc', [$fromUtc, $toUtc])
-                ->select(['employee_id', 'occurred_at_utc']);
-
-            $punchesQuery = $acceptedPunches;
-            if (Schema::hasTable('biometric_ingestion_records') && Schema::hasTable('biometric_device_employee_mappings')) {
-                $mappedUnmatchedPunches = DB::table('biometric_attendance_punches as punches')
-                    ->join('biometric_ingestion_records as records', 'records.id', '=', 'punches.ingestion_record_id')
-                    ->join('biometric_device_employee_mappings as mappings', function ($join): void {
-                        $join->on('mappings.device_id', '=', 'punches.device_id')
-                            ->on('mappings.external_employee_identifier', '=', 'records.external_employee_identifier')
-                            ->where('mappings.status', '!=', 'cancelled')
-                            ->whereColumn('mappings.effective_from', '<=', 'punches.occurred_at_utc')
-                            ->where(function ($period): void {
-                                $period->whereNull('mappings.effective_to')
-                                    ->orWhereColumn('mappings.effective_to', '>', 'punches.occurred_at_utc');
-                            });
-                    })
-                    ->whereIn('mappings.employee_id', $employeeIds)
-                    ->where('punches.classification', 'unmapped')
-                    ->where('records.result', 'unmapped')
-                    ->whereBetween('punches.occurred_at_utc', [$fromUtc, $toUtc])
-                    ->groupBy('punches.id', 'punches.occurred_at_utc')
-                    ->havingRaw('COUNT(mappings.id) = 1')
-                    ->selectRaw('MIN(mappings.employee_id) AS employee_id, punches.occurred_at_utc AS occurred_at_utc');
-                $punchesQuery = $acceptedPunches->unionAll($mappedUnmatchedPunches);
-            }
-
-            DB::query()
-                ->fromSub($punchesQuery, 'device_punches')
-                ->orderBy('employee_id')
-                ->orderBy('occurred_at_utc')
-                ->get(['employee_id', 'occurred_at_utc'])
-                ->each(function (object $punch) use ($tz, $biometricPunchesByEmployeeDate): void {
-                    $localDate = CarbonImmutable::parse($punch->occurred_at_utc, 'UTC')
-                        ->setTimezone($tz)
-                        ->toDateString();
-                    $key = $punch->employee_id.'|'.$localDate;
-                    $localTime = CarbonImmutable::parse($punch->occurred_at_utc, 'UTC')
-                        ->setTimezone($tz)
-                        ->format('h:i a');
-                    $summary = $biometricPunchesByEmployeeDate->get($key, [
-                        'count' => 0,
-                        'first' => $localTime,
-                        'last' => $localTime,
-                    ]);
-                    $summary['count']++;
-                    $summary['last'] = $localTime;
-                    $biometricPunchesByEmployeeDate->put($key, $summary);
-                });
-        }
-
-        $wfh = Schema::hasTable('employee_wfh_requests')
+        $wfh = RequestMemo::hasTable('employee_wfh_requests')
             ? DB::table('employee_wfh_requests')
                 ->whereIn('employee_id', $employeeIds)
                 ->where('status', 'approved')
@@ -803,7 +756,7 @@ class AdminAttendanceVisibilityService
                 ->groupBy('employee_id')
             : collect();
 
-        $od = (Schema::hasTable('official_duty_requests') && Schema::hasTable('official_duty_intervals'))
+        $od = (RequestMemo::hasTable('official_duty_requests') && RequestMemo::hasTable('official_duty_intervals'))
             ? DB::table('official_duty_requests as requests')
                 ->join('official_duty_intervals as intervals', 'intervals.official_duty_request_id', '=', 'requests.id')
                 ->whereIn('requests.employee_id', $employeeIds)
@@ -814,15 +767,32 @@ class AdminAttendanceVisibilityService
                 ->groupBy('employee_id')
             : collect();
 
-        $holidays = Schema::hasTable('holidays')
-            ? DB::table('holidays')
-                ->where('status', 'active')
-                ->whereBetween('holiday_date', [$from, $to])
-                ->pluck('holiday_date')
-                ->map(fn ($d) => substr((string) $d, 0, 10))
-                ->flip()
-                ->all()
-            : [];
+        // C3: optional holiday = working day (Absent, not Holiday).
+        $holidays = HolidayCalendar::holidayDateSetBetween($from, $to);
+
+        // Tracked idle per session for the allowed-idle flag. Guarded:
+        // minimal/legacy schemas without desktop telemetry simply have
+        // no idle data and therefore never flag.
+        $idleSecondsBySession = ($sessionIds === [] || ! RequestMemo::hasTable('desktop_activity_intervals'))
+            ? collect()
+            : DB::table('desktop_activity_intervals')
+                ->whereIn('attendance_session_id', $sessionIds)
+                ->where('activity_state', 'system_idle')
+                ->get(['attendance_session_id', 'started_at_utc', 'ended_at_utc'])
+                ->groupBy('attendance_session_id')
+                ->map(fn (Collection $intervals): int => (int) $intervals->sum(
+                    fn (object $interval): int => max(0, CarbonImmutable::parse($interval->started_at_utc, 'UTC')
+                        ->diffInSeconds(CarbonImmutable::parse($interval->ended_at_utc, 'UTC'), false))
+                ));
+
+        // Configurable attendance policies (flag only). Defaults keep
+        // today's behaviour: half-day at 240 net minutes, the rest off.
+        $policies = app(PolicySettings::class);
+        $halfDayThreshold = $policies->attendanceHalfDayThresholdMinutes();
+        $minWorkingMinutes = $policies->attendanceMinWorkingMinutes();
+        $allowedIdleMinutes = $policies->attendanceAllowedIdleMinutes();
+        $maxBreakMinutes = $policies->attendanceMaxBreakMinutesPerDay();
+        $maxBreaks = $policies->attendanceMaxBreaksPerDay();
 
         $nowUtc = CarbonImmutable::now('UTC');
         $result = collect();
@@ -851,6 +821,30 @@ class AdminAttendanceVisibilityService
                 }
                 $netWorkedMinutes = (int) floor(max(0, $workedSeconds - $breakSeconds) / 60);
                 $breakMinutes = (int) floor($breakSeconds / 60);
+                $breakCount = 0;
+                $idleSeconds = 0;
+                foreach ($daySessions as $s) {
+                    $breakCount += $breaksBySession->get($s->id, collect())->count();
+                    $idleSeconds += (int) $idleSecondsBySession->get($s->id, 0);
+                }
+                $idleMinutes = (int) floor($idleSeconds / 60);
+                $dayCompleted = $daySessions->isNotEmpty() && $lastSession->check_out_at_utc !== null;
+                // Flag-only policy warnings — never a pay deduction.
+                // Minimum-working only judges a completed day (an open
+                // session is still accumulating minutes).
+                $policyFlags = [];
+                if ($minWorkingMinutes > 0 && $dayCompleted && $netWorkedMinutes < $minWorkingMinutes) {
+                    $policyFlags[] = 'below_min_working_minutes';
+                }
+                if ($allowedIdleMinutes > 0 && $daySessions->isNotEmpty() && $idleMinutes > $allowedIdleMinutes) {
+                    $policyFlags[] = 'excess_idle';
+                }
+                if ($maxBreakMinutes > 0 && $breakMinutes > $maxBreakMinutes) {
+                    $policyFlags[] = 'excess_break_minutes';
+                }
+                if ($maxBreaks > 0 && $breakCount > $maxBreaks) {
+                    $policyFlags[] = 'excess_break_count';
+                }
 
                 $onLeave = $leaves->get($empId, collect())->contains(fn (object $l) => $l->starts_on <= $date && $l->ends_on >= $date);
                 $dayStartUtc = CarbonImmutable::parse($date, $tz)->startOfDay()->utc();
@@ -858,12 +852,13 @@ class AdminAttendanceVisibilityService
                 $hasWfh = $wfh->get($empId, collect())->contains(fn (object $w) => CarbonImmutable::parse($w->starts_at_utc, 'UTC')->lessThanOrEqualTo($dayEndUtc) && CarbonImmutable::parse($w->ends_at_utc, 'UTC')->greaterThanOrEqualTo($dayStartUtc));
                 $hasOd = $od->get($empId, collect())->contains(fn (object $o) => CarbonImmutable::parse($o->starts_at_utc, 'UTC')->lessThanOrEqualTo($dayEndUtc) && CarbonImmutable::parse($o->ends_at_utc, 'UTC')->greaterThanOrEqualTo($dayStartUtc));
                 $isHoliday = isset($holidays[$date]);
-                $isWeekend = CarbonImmutable::parse($date, $tz)->isWeekend();
+                // C1: Saturday is a working day; only Sunday is 'Weekend'.
+                $isWeekend = CarbonImmutable::parse($date, $tz)->isSunday();
 
                 $status = match (true) {
                     $daySessions->isNotEmpty() && ($firstSession->work_mode === 'remote' || $hasWfh) => 'WFH',
                     $daySessions->isNotEmpty() && ($firstSession->work_mode === 'field' || $hasOd) => 'On Duty',
-                    $daySessions->isNotEmpty() && $lastSession->check_out_at_utc !== null && $netWorkedMinutes > 0 && $netWorkedMinutes < 240 => 'Half-day',
+                    $daySessions->isNotEmpty() && $lastSession->check_out_at_utc !== null && $netWorkedMinutes > 0 && $halfDayThreshold > 0 && $netWorkedMinutes < $halfDayThreshold => 'Half-day',
                     $daySessions->isNotEmpty() => 'Present',
                     $onLeave => 'On Leave',
                     $hasOd => 'On Duty',
@@ -882,11 +877,6 @@ class AdminAttendanceVisibilityService
                     default => 'Not Reconciled',
                 };
                 $dayExceptions = $day ? $exceptionsByDay->get($day->id, collect()) : collect();
-                $biometricPunches = $biometricPunchesByEmployeeDate->get($empId.'|'.$date, [
-                    'count' => 0,
-                    'first' => null,
-                    'last' => null,
-                ]);
 
                 if (! empty($filters['status']) && $status !== $filters['status']) {
                     continue;
@@ -913,9 +903,9 @@ class AdminAttendanceVisibilityService
                     'check_out_ist' => $outUtc?->setTimezone($tz)->format('h:i a'),
                     'worked_minutes' => $netWorkedMinutes,
                     'break_minutes' => $breakMinutes,
-                    'biometric_punch_count' => $biometricPunches['count'],
-                    'biometric_first_punch_ist' => $biometricPunches['first'],
-                    'biometric_last_punch_ist' => $biometricPunches['last'],
+                    'break_count' => $breakCount,
+                    'idle_minutes' => $idleMinutes,
+                    'policy_flags' => $policyFlags,
                     'biometric_status' => $rec?->biometric_status ?? 'unknown',
                     'system_session_status' => $rec?->system_session_status ?? 'unknown',
                     'tcr_status' => $rec?->tcr_status ?? 'unknown',

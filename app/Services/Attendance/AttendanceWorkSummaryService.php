@@ -358,6 +358,7 @@ class AttendanceWorkSummaryService
                 'started_at_utc' => $row->started_at_utc,
                 'ended_at_utc' => $row->ended_at_utc,
                 'client_end_reason' => $row->client_end_reason,
+                'reclassified_from_active' => (bool) ($row->reclassified_from_active ?? false),
             ])->all(),
             is_string($schedule['start_at_utc'] ?? null) ? $schedule['start_at_utc'] : null,
             is_string($schedule['end_at_utc'] ?? null) ? $schedule['end_at_utc'] : null,

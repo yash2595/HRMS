@@ -267,7 +267,22 @@ class DailyTcrEvidenceCalculator
                 'mode' => $state === 'mode' ? $row['mode'] : null,
                 'activity_state' => $state === 'activity_state' ? $row['activity_state'] : null,
                 'connection_state' => $connection === 'connectivity_state' ? $row['connectivity_state'] : null,
-                'policy_countable' => $state === 'activity_state' ? ($row['policy_countable'] ?? false) : null,
+                // Lock stop reason, for the system_lock_seconds estimate in
+                // calculateActivity (audit #8). Readers that do not select
+                // the column simply omit it and lock stays 0.
+                'client_end_reason' => $state === 'activity_state' ? ($row['client_end_reason'] ?? null) : null,
+                // Backdated-shape guard (Dec 2026, spec-gaps §1 FLAG):
+                // reclassified intervals skip the retroactive backfill.
+                'reclassified_from_active' => $state === 'activity_state' ? (bool) ($row['reclassified_from_active'] ?? false) : null,
+                // Policy countability: readers that ran a policy-decision lookup
+                // always set this key (false when no decision exists), so a
+                // MISSING key means the row predates policy decisions entirely
+                // (legacy caller / pre-decision interval) and must still count
+                // instead of silently zeroing system_active_seconds. A present
+                // key keeps its explicit value, including false.
+                'policy_countable' => $state === 'activity_state'
+                    ? (array_key_exists('policy_countable', $row) ? (bool) $row['policy_countable'] : true)
+                    : null,
             ], static fn (mixed $value): bool => $value !== null);
         }
 

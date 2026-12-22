@@ -2,7 +2,10 @@
 
 namespace App\Services\Attendance;
 
+use App\Support\RequestMemo;
+
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 /**
  * Read-only integration seam for Developer 2's TCR module.
@@ -15,12 +18,18 @@ class TcrAttendanceEvidenceReader
     /** @return array{status: 'submitted'|'pending'|'missing', report_id: int|null, approved_minutes: int|null, submitted_at_utc: string|null} */
     public function forEmployeeOnWorkDate(int $employeeId, string $workDate): array
     {
+        // Legacy/minimal schemas may not have submitted_at_utc yet: only
+        // select it when the column exists, and read it null-safely.
+        $columns = ['id', 'status'];
+        if (RequestMemo::hasColumn('daily_tcr_reports', 'submitted_at_utc')) {
+            $columns[] = 'submitted_at_utc';
+        }
         $report = DB::table('daily_tcr_reports')
             ->where('employee_id', $employeeId)
             ->where('work_date', $workDate)
             ->orderByDesc('version')
             ->orderByDesc('id')
-            ->first(['id', 'status', 'submitted_at_utc']);
+            ->first($columns);
 
         if ($report === null) {
             return ['status' => 'missing', 'report_id' => null, 'approved_minutes' => null, 'submitted_at_utc' => null];
@@ -34,7 +43,7 @@ class TcrAttendanceEvidenceReader
             'status' => in_array($report->status, ['submitted', 'approved', 'locked'], true) ? 'submitted' : 'pending',
             'report_id' => (int) $report->id,
             'approved_minutes' => $approvedMinutes,
-            'submitted_at_utc' => $report->submitted_at_utc,
+            'submitted_at_utc' => $report->submitted_at_utc ?? null,
         ];
     }
 }

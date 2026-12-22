@@ -7,7 +7,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
-#[Fillable(['device_id', 'issued_by_user_id', 'historical_import_id', 'source', 'idempotency_key', 'request_fingerprint', 'status', 'records_seen', 'records_accepted', 'records_unmapped', 'records_duplicate', 'records_ambiguous', 'records_rejected', 'checkpoint_before', 'checkpoint_after', 'retry_count', 'retry_after', 'last_error_code', 'started_at', 'completed_at'])]
+#[Fillable(['device_id', 'issued_by_user_id', 'source', 'idempotency_key', 'request_fingerprint', 'status', 'records_seen', 'records_accepted', 'records_unmapped', 'records_duplicate', 'records_ambiguous', 'records_rejected', 'checkpoint_before', 'checkpoint_after', 'retry_count', 'retry_after', 'last_error_code', 'started_at', 'completed_at'])]
 class BiometricIngestionBatch extends Model
 {
     protected $dateFormat = 'Y-m-d H:i:s.u';
@@ -41,10 +41,5 @@ class BiometricIngestionBatch extends Model
     public function records(): HasMany
     {
         return $this->hasMany(BiometricIngestionRecord::class, 'batch_id');
-    }
-
-    public function historicalImport(): BelongsTo
-    {
-        return $this->belongsTo(BiometricHistoricalImport::class, 'historical_import_id');
     }
 }

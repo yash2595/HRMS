@@ -58,7 +58,7 @@ class DailyTcrEvidenceReader
                 'id', 'attendance_session_id', 'mode', 'started_at_utc', 'ended_at_utc',
             ]);
             $desktop = $forSessions('desktop_activity_intervals', [
-                'id', 'attendance_session_id', 'activity_state', 'connectivity_state', 'started_at_utc', 'ended_at_utc',
+                'id', 'attendance_session_id', 'activity_state', 'connectivity_state', 'client_end_reason', 'reclassified_from_active', 'started_at_utc', 'ended_at_utc',
             ]);
             $desktopIds = array_column($desktop, 'id');
             $latestPolicy = $desktopIds === [] ? collect() : DB::table('attendance_policy_decisions')

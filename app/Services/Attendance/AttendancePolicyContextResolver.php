@@ -3,7 +3,9 @@
 namespace App\Services\Attendance;
 
 use App\Models\Employee;
+use App\Support\HolidayCalendar;
 use App\Services\Employees\EmployeeOfficeAssignmentResolver;
+use App\Services\Employees\PolicySettings;
 use App\Services\Employees\WfhEligibilityResolver;
 use App\Services\Shifts\WorkScheduleResolver;
 use Carbon\CarbonImmutable;
@@ -27,9 +29,10 @@ class AttendancePolicyContextResolver
         $context = $this->attendanceSchedules->forInstant($employee, $now);
         $workDate = (string) ($context['work_date'] ?? $now->setTimezone(config('app.business_timezone', 'Asia/Kolkata'))->toDateString());
         $officeId = $this->officeAssignments->officeIdAt($employee, $now);
-        $holiday = DB::table('holidays')->where('holiday_date', $workDate)->where('status', 'active')
-            ->where(fn ($query) => $query->whereNull('scope_office_id')->orWhere('scope_office_id', $officeId))
-            ->exists();
+        // C2: scope_office_id is COALESCE(office_id,0) — global is 0,
+        // never NULL, so the old whereNull() never matched a global
+        // holiday. C3: public/company only (HolidayCalendar).
+        $holiday = HolidayCalendar::isHolidayForOffice($workDate, $officeId);
         $leaveStatus = DB::table('attendance_days')->where('employee_id', $employee->getKey())
             ->where('work_date', $workDate)->value('leave_status');
         $approvedLeave = $leaveStatus === 'on_leave';
@@ -40,7 +43,6 @@ class AttendancePolicyContextResolver
         $start = $context['start_at_utc'] ?? null;
         $end = $context['end_at_utc'] ?? null;
         $timeZone = (string) ($context['work_timezone'] ?? $context['schedule']['timezone'] ?? config('app.business_timezone', 'Asia/Kolkata'));
-
         // The policy engine returns NO_SHIFT_ASSIGNED immediately for a working day
         // without complete shift bounds. Resolving next/previous shifts, WFH and
         // overtime totals in that case only adds many database round trips to every
@@ -79,7 +81,9 @@ class AttendancePolicyContextResolver
             ];
         }
 
-        $minutesBeforeNextShift = (int) config('attendance_policy.ot_autoclose_minutes_before_next_shift', 60);
+        // Local policy-settings build: admin-configurable value (falls back to the
+        // same config key/default 60 the remote side read directly).
+        $minutesBeforeNextShift = app(PolicySettings::class)->attendanceOtAutocloseMinutes();
         $nextShiftStart = $this->nextShiftStart($employee, $workDate, $timeZone);
         $overtimeCutoff = $nextShiftStart?->subMinutes($minutesBeforeNextShift)->toIso8601String();
         $previous = $this->schedules->resolve($employee, CarbonImmutable::parse($workDate, $timeZone)->subDay()->toDateString());
@@ -107,6 +111,8 @@ class AttendancePolicyContextResolver
                 'previous_shift_end_at_utc' => $previousEnd,
                 'previous_overtime_cutoff_at_utc' => $previousCutoff,
                 'overtime_cutoff_at_utc' => $overtimeCutoff,
+                'arrival_grace_minutes' => is_array($shift) ? (int) ($shift['arrival_grace_minutes'] ?? 0) : 0,
+                'departure_grace_minutes' => is_array($shift) ? (int) ($shift['departure_grace_minutes'] ?? 0) : 0,
             ],
             'working_day_info' => [
                 'is_working_day' => $workingDay,

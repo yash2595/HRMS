@@ -2,6 +2,7 @@
 
 namespace App\Services\Attendance;
 
+use App\Services\Employees\PolicySettings;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
@@ -30,7 +31,7 @@ class AttendancePolicyDecisionService
         }
 
         // Configuration is loaded by the server only; no request field can set policy.
-        $input['policy_config'] = config('attendance_policy');
+        $input['policy_config'] = app(PolicySettings::class)->policyConfig();
         $decision = $this->engine->evaluate($input);
         $evaluatedAt = CarbonImmutable::now('UTC')->format('Y-m-d H:i:s.u');
 

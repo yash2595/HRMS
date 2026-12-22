@@ -2,16 +2,22 @@
 
 namespace App\Services\Attendance;
 
+use App\Support\RequestMemo;
+use App\Support\HolidayCalendar;
+
 use App\Models\AttendanceSession;
 use App\Models\Employee;
 use App\Services\Employees\LoginLocationPolicy;
 use App\Services\Employees\OfficeGeofenceService;
+use App\Services\Employees\OfficeHoursSetting;
 use App\Services\Employees\OfficialDutyEligibilityResolver;
+use App\Services\Employees\PolicySettings;
 use App\Services\Employees\SystemAccessSessionService;
 use App\Services\Employees\WfhEligibilityResolver;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
 
 class AttendanceLocationVerifier
@@ -35,6 +41,7 @@ class AttendanceLocationVerifier
         string $workTimezone,
         CarbonImmutable $nowUtc,
         bool $enforceSessionStartPolicy = true,
+        bool $isClockOut = false,
     ): array {
         $nowUtc = $nowUtc->utc();
         $attendanceExemptions = (array) config('auth.location.attendance_exemption_sources', []);
@@ -42,10 +49,80 @@ class AttendanceLocationVerifier
             && in_array('wfh', $attendanceExemptions, true)
             && $this->wfhEligibility->isEligibleForUpdate($employee, $nowUtc);
 
+        // Outside the Admin-specified shift — including weekends and Admin
+        // holidays — NO location is required for ANY work mode, and no
+        // geofence applies. After-hours work is overtime from anywhere.
+        // The Dec 12 fix only exempted the remote branch; office/field
+        // clock-ins after hours were still geofenced, which blocked a
+        // Sunday 21:07 clock-in 546 m from the office. Inside the shift
+        // the per-mode rules below stay in force.
+        // Clock-out NEVER requires a location: the user who clocked in must
+        // always be able to clock out (Yash's rule). Location at clock-out
+        // is evidence, not a gate — a session that started after hours and
+        // crosses midnight into the next day's pre-shift window used to
+        // demand a fresh GPS fix and block the logout for 45s+
+        // (2026-12-14 00:21 IST). Location sent at clock-out is ignored
+        // entirely as a gate: a stale/outside fix must never block the
+        // user from clocking out (final verification 2026-12-16).
+        if ($isClockOut) {
+            $effectiveOfficeId = null;
+            if ($workMode === 'office') {
+                try {
+                    $effectiveOfficeId = (int) $this->officeGeofences->effectiveOffice($employee, $nowUtc)->getKey();
+                } catch (\Throwable) {
+                    $effectiveOfficeId = $employee->office_id === null ? null : (int) $employee->office_id;
+                }
+            }
+
+            return [
+                'latitude' => null,
+                'longitude' => null,
+                'accuracy_meters' => null,
+                'captured_at_utc' => $nowUtc,
+                'verification_status' => 'not_provided',
+                'approved_work_location_id' => null,
+                'policy_location_status' => 'OUTSIDE',
+                'official_duty_id' => null,
+                'office_id' => $effectiveOfficeId,
+            ];
+        }
+
+        if ($workMode !== 'remote' && $this->isOutsideShift($employee, $nowUtc)) {
+            // After hours no location is needed, but an office-mode session
+            // still belongs to the employee's effective office: the
+            // attendance_sessions check constraint requires office_id for
+            // office work_mode, and the session insert reads it from this
+            // payload. A Sunday 22:12 clock-in 500'd on exactly this
+            // (office_id null) after the location gate was fixed. Resolve
+            // it server-side, the same source the in-shift geofence path
+            // uses, instead of trusting the request.
+            $effectiveOfficeId = null;
+            try {
+                $effectiveOfficeId = (int) $this->officeGeofences->effectiveOffice($employee, $nowUtc)->getKey();
+            } catch (\Throwable) {
+                // Same legacy fallback the office resolver itself uses:
+                // an employee with a stored office but no resolvable
+                // assignment still belongs to that office.
+                $effectiveOfficeId = $employee->office_id === null ? null : (int) $employee->office_id;
+            }
+
+            return [
+                'latitude' => null,
+                'longitude' => null,
+                'accuracy_meters' => null,
+                'captured_at_utc' => $nowUtc,
+                'verification_status' => 'not_provided',
+                'approved_work_location_id' => null,
+                'policy_location_status' => 'OUTSIDE',
+                'official_duty_id' => null,
+                'office_id' => $effectiveOfficeId,
+            ];
+        }
+
         if ($workMode === 'remote') {
             if ($enforceSessionStartPolicy) {
                 $policyInput = $this->policyContext->forLogin($employee, $nowUtc, 'OUTSIDE');
-                $policyInput['policy_config'] = config('attendance_policy');
+                $policyInput['policy_config'] = app(PolicySettings::class)->policyConfig();
                 $policy = $this->policyEngine->evaluate($policyInput);
                 if (! $policy['allowed']) {
                     throw ValidationException::withMessages([
@@ -56,14 +133,21 @@ class AttendanceLocationVerifier
                 }
             }
 
-            if ($location === null && ! $wfhExempt) {
+            // After office hours there is no geofence and no location fetch:
+            // the admin-specified office-hours window (same source of truth as
+            // the login gate) decides. Outside it, remote/overtime work from
+            // anywhere needs no location, approved WFH or not. Inside office
+            // hours the location requirement below stays in force.
+            $offHours = $this->isOutsideShift($employee, $nowUtc);
+
+            if ($location === null && ! $wfhExempt && ! $offHours) {
                 throw ValidationException::withMessages(['location' => 'A fresh location is required for this work session.']);
             }
 
             if ($location !== null) {
                 $error = $this->locationPolicy->error($location, $nowUtc);
                 if ($error !== null) {
-                    throw ValidationException::withMessages(['location' => 'The submitted location is invalid or stale.']);
+                    throw ValidationException::withMessages(['location' => $this->locationErrorMessage($error, $location)]);
                 }
                 $this->officeGeofences->assertNotReplayed($employee, $location);
             }
@@ -86,7 +170,7 @@ class AttendanceLocationVerifier
 
         $error = $this->locationPolicy->error($location, $nowUtc);
         if ($error !== null) {
-            throw ValidationException::withMessages(['location' => 'The submitted location is invalid or stale.']);
+            throw ValidationException::withMessages(['location' => $this->locationErrorMessage($error, $location)]);
         }
         $this->officeGeofences->assertNotReplayed($employee, $location);
 
@@ -144,8 +228,9 @@ class AttendanceLocationVerifier
         $status = 'unavailable';
         $matchedLocationId = null;
         $uncertainMatch = false;
+        $nearest = null;
 
-        $maximumAccuracy = (float) config('auth.location.max_accuracy_meters', 500);
+        $maximumAccuracy = app(PolicySettings::class)->loginLocationMaxAccuracyMeters();
         foreach ($locations as $approvedLocation) {
             $distance = $this->distanceMeters(
                 (float) $location['latitude'],
@@ -156,7 +241,11 @@ class AttendanceLocationVerifier
             $radius = (float) $approvedLocation->geofence_radius_meters;
             $accuracy = (float) $location['accuracy_meters'];
 
-            if ($accuracy <= $maximumAccuracy && $distance <= $radius) {
+            // Same uncertainty-aware boundary as login/office clock-in:
+            // inside when distance - accuracy <= radius (accuracy capped).
+            $overlap = (bool) config('auth.location.allow_accuracy_overlap', true);
+            $boundaryDistance = $overlap ? max(0.0, $distance - $accuracy) : $distance;
+            if ($accuracy <= $maximumAccuracy && $boundaryDistance <= $radius) {
                 $status = 'verified';
                 $matchedLocationId = (int) $approvedLocation->id;
                 break;
@@ -165,12 +254,16 @@ class AttendanceLocationVerifier
             if ($distance <= $radius || $distance - $accuracy <= $radius) {
                 $uncertainMatch = true;
             }
+            if ($nearest === null || $distance < $nearest['distance']) {
+                $nearest = ['distance' => $distance, 'radius' => $radius];
+            }
         }
 
         if ($status !== 'verified') {
+            $accuracy = (float) $location['accuracy_meters'];
             throw ValidationException::withMessages(['location' => $uncertainMatch
-                ? 'The reported accuracy cannot verify this work area.'
-                : 'No approved work area contains the submitted location.']);
+                ? sprintf('Location accuracy is too low to verify this work area: browser reported ±%d m, maximum accepted is %d m. Turn on Windows Location services, allow location for this site, keep Wi-Fi on, and retry.', (int) round($accuracy), (int) round($maximumAccuracy))
+                : sprintf('You appear to be outside the approved work area: measured %d m away (browser accuracy ±%d m), allowed radius %d m. Move inside the approved area and retry.', (int) round($nearest['distance'] ?? 0), (int) round($accuracy), (int) round($nearest['radius'] ?? 0))]);
         }
 
         return [
@@ -181,6 +274,19 @@ class AttendanceLocationVerifier
             'verification_status' => $status,
             'approved_work_location_id' => $matchedLocationId,
         ];
+    }
+
+    private function locationErrorMessage(string $error, mixed $location): string
+    {
+        if ($error === 'inaccurate') {
+            return sprintf(
+                'Location accuracy is too low: your browser reported ±%d m and the maximum accepted is %d m. Turn on Windows Location services, allow location for this site, keep Wi-Fi on, and retry.',
+                is_array($location) && is_numeric($location['accuracy_meters'] ?? null) ? (int) round((float) $location['accuracy_meters']) : 0,
+                (int) round(app(PolicySettings::class)->loginLocationMaxAccuracyMeters()),
+            );
+        }
+
+        return 'The submitted location is invalid or stale. Allow location for this site and retry.';
     }
 
     /** @param array<string, mixed> $location */
@@ -201,6 +307,76 @@ class AttendanceLocationVerifier
             'created_at' => $nowUtc,
             'updated_at' => $nowUtc,
         ]);
+    }
+
+    /**
+     * True when the server time is outside the common shift — the
+     * condition under which NO location is required for any work mode.
+     *
+     * This mirrors the login gate (LoginLocationDecisionService) exactly,
+     * because the two gates must never disagree: if login does not need a
+     * location, clock-in must not either. The common shift equals the
+     * effective office hours (Admin setting, or 09:00-18:00 Asia/Kolkata
+     * by default); weekends, Admin holidays and weekly-off days are
+     * outside it all day. Outside the common shift there is NO location
+     * at all — a Monday 01:24 IST clock-in must not be location-blocked
+     * while the same moment's login is exempt.
+     */
+    /**
+     * Public entry for callers that must apply the same after-hours rule
+     * outside login/clock-in — e.g. the desktop heartbeat must not demand
+     * office location samples for collection authorization when the
+     * employee is outside the shift (2026-12-13: after-hours clock-in
+     * worked, but tracking never started because the lease was withheld
+     * pending location verification).
+     */
+    public function isOutsideShiftNow(Employee $employee, CarbonImmutable $nowUtc): bool
+    {
+        return $this->isOutsideShift($employee, $nowUtc);
+    }
+
+    private function isOutsideShift(Employee $employee, CarbonImmutable $nowUtc): bool
+    {
+        // Common shift = effective office hours (Admin setting, or the
+        // 09:00-18:00 Asia/Kolkata default), exactly as the login gate
+        // evaluates it, so login and clock-in never disagree. Admin
+        // holidays and weekly-off days are outside the shift all day.
+        $officeHours = app(OfficeHoursSetting::class)->effective();
+
+        if ($this->isAdminHoliday($nowUtc, $officeHours['timezone'], $employee)) {
+            return true;
+        }
+        if (! app(OfficeHoursSetting::class)->isInsideOfficeHours($nowUtc, $officeHours)) {
+            return true;
+        }
+
+        try {
+            $workDate = $nowUtc->setTimezone($officeHours['timezone'])->toDateString();
+            $resolved = app(\App\Services\Shifts\WorkScheduleResolver::class)->resolve($employee, $workDate);
+
+            return ($resolved['is_weekly_off'] ?? false) === true;
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    private function isAdminHoliday(CarbonImmutable $nowUtc, string $timezone, Employee $employee): bool
+    {
+        if (! RequestMemo::hasTable('holidays')) {
+            return false;
+        }
+
+        $date = $nowUtc->setTimezone($timezone)->toDateString();
+        $officeId = null;
+        try {
+            $officeId = (int) $this->officeGeofences->effectiveOffice($employee, $nowUtc)->getKey();
+        } catch (\Throwable) {
+            $officeId = null;
+        }
+
+        // C2/C3: global = office_id null (scope_office_id 0, never
+        // NULL); optional holidays never exempt (HolidayCalendar).
+        return HolidayCalendar::isHolidayForOffice($date, $officeId);
     }
 
     private function distanceMeters(float $latitude, float $longitude, float $siteLatitude, float $siteLongitude): float
