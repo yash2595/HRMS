@@ -38,19 +38,13 @@ return [
             'report' => false,
         ],
 
-        'biometric_private' => [
-            'driver' => 'local',
-            'root' => storage_path('app/biometric-private'),
-            'visibility' => 'private',
-            'serve' => false,
-            'throw' => true,
-            'report' => false,
-        ],
-
         'local' => [
             'driver' => 'local',
             'root' => storage_path('app/private'),
-            'serve' => true,
+            // A-5: no app code generates signed storage URLs and the
+            // web-server configs do not forward /storage/* to Laravel,
+            // so do not register the framework storage routes at all.
+            'serve' => false,
             'throw' => false,
             'report' => false,
         ],

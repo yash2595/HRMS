@@ -2,6 +2,26 @@
 
 use Illuminate\Support\Str;
 
+// Yash production decision (2026-12-14): the portal login session must
+// survive a full workday and a browser close — employees were being
+// logged out mid-shift. Defaults are therefore a 480-minute (8-hour)
+// idle lifetime and expire_on_close=false in EVERY environment,
+// including production. An explicit env value always wins (opt-out:
+// SESSION_EXPIRE_ON_CLOSE=true restores expire-on-browser-close, and
+// SESSION_LIFETIME=<minutes> changes the idle lifetime); an
+// empty-string env value is treated as unset so a blank dashboard /
+// .env entry cannot silently zero the lifetime or flip the cookie.
+// This is the portal login session only — the attendance clock-in
+// session is separate and is never auto-closed by this setting.
+$sessionLifetimeEnv = env('SESSION_LIFETIME');
+$sessionLifetime = ($sessionLifetimeEnv === null || trim((string) $sessionLifetimeEnv) === '')
+    ? 480
+    : (int) $sessionLifetimeEnv;
+$sessionExpireOnCloseEnv = env('SESSION_EXPIRE_ON_CLOSE');
+$sessionExpireOnClose = ($sessionExpireOnCloseEnv === null || trim((string) $sessionExpireOnCloseEnv) === '')
+    ? false
+    : filter_var($sessionExpireOnCloseEnv, FILTER_VALIDATE_BOOLEAN);
+
 return [
 
     /*
@@ -32,9 +52,13 @@ return [
     |
     */
 
-    'lifetime' => (int) env('SESSION_LIFETIME', 120),
+    'lifetime' => $sessionLifetime,
 
-    'expire_on_close' => env('SESSION_EXPIRE_ON_CLOSE', false),
+    // See the Yash production decision at the top of this file:
+    // default false everywhere (survives browser close); explicit
+    // SESSION_EXPIRE_ON_CLOSE=true is the opt-out. `secure` stays
+    // production-only (below); SESSION_SECURE_COOKIE=true forces it.
+    'expire_on_close' => $sessionExpireOnClose,
 
     /*
     |--------------------------------------------------------------------------

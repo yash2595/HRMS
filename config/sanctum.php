@@ -12,7 +12,11 @@ $statefulDomains = (string) env(
 return [
     'stateful' => array_values(array_filter(array_map('trim', explode(',', $statefulDomains)))),
     'guard' => ['web'],
-    'expiration' => null,
+    // L6: backstop so a future createToken() without an explicit expiry
+    // cannot create an immortal token. Every token issued today already
+    // carries its own expiry (desktop 30d, biometric 90d); this only caps
+    // a future omission. 43200 minutes = 30 days.
+    'expiration' => 43200,
     'token_prefix' => env('SANCTUM_TOKEN_PREFIX', ''),
     'middleware' => [
         'authenticate_session' => AuthenticateSession::class,

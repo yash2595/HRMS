@@ -5,23 +5,36 @@ use App\Models\User;
 return [
 
     'workspace' => [
-        'initial_role_priority' => ['Admin', 'HR', 'Manager', 'Employee', 'Team Leader'],
+        // Team Leader before Employee (Dec 2026): a TL+Employee user lands in the
+        // Team Leader portal. Admin/HR/Manager order is unchanged, and this list
+        // is only consumed by WorkspaceContext::initialRole().
+        'initial_role_priority' => ['Admin', 'HR', 'Manager', 'Team Leader', 'Employee'],
     ],
 
     'location' => [
-        'max_accuracy_meters' => (float) env('LOGIN_LOCATION_MAX_ACCURACY_METERS', 500),
+        // Desktop browsers have no GPS; Wi-Fi/IP accuracy is routinely
+        // 100 m-several km. 1000 m cap + uncertainty-aware boundary math
+        // (distance - accuracy <= radius) keeps in-office sign-in working
+        // without opening the geofence to definitely-outside locations.
+        'max_accuracy_meters' => (float) env('LOGIN_LOCATION_MAX_ACCURACY_METERS', 1000),
         'max_age_seconds' => (int) env('LOGIN_LOCATION_MAX_AGE_SECONDS', 120),
         'future_skew_seconds' => (int) env('LOGIN_LOCATION_FUTURE_SKEW_SECONDS', 10),
         'max_office_radius_meters' => (int) env('OFFICE_GEOFENCE_MAX_RADIUS_METERS', 5000),
         'timezone' => env('LOGIN_LOCATION_TIMEZONE', 'Asia/Kolkata'),
         'non_office_bound_roles' => array_values(array_filter(array_map('trim', explode(',', (string) env('LOGIN_GEOFENCE_NON_OFFICE_ROLES', ''))))),
-        'allow_accuracy_overlap' => (bool) env('LOGIN_LOCATION_ALLOW_ACCURACY_OVERLAP', false),
+        'allow_accuracy_overlap' => filter_var(env('LOGIN_LOCATION_ALLOW_ACCURACY_OVERLAP', true), FILTER_VALIDATE_BOOLEAN),
         'hr_exemption_min_reason_length' => (int) env('LOGIN_GEOFENCE_EXEMPTION_MIN_REASON_LENGTH', 10),
         'login_geofence_exemptions_enabled' => (bool) env('LOGIN_GEOFENCE_EXEMPTIONS_ENABLED', true),
         'login_exemption_sources' => array_values(array_filter(array_map('trim', explode(',', (string) env('LOGIN_GEOFENCE_EXEMPTION_SOURCES', 'wfh,official_duty,hr'))))),
         'attendance_exemption_sources' => array_values(array_filter(array_map('trim', explode(',', (string) env('ATTENDANCE_LOCATION_EXEMPTION_SOURCES', 'wfh,official_duty'))))),
         'hr_exemption_max_days' => (int) env('LOGIN_GEOFENCE_EXEMPTION_MAX_DAYS', 90),
         'attendance_test_geofence_bypass_until' => env('ATTENDANCE_GEOFENCE_TEST_BYPASS_UNTIL'),
+        // H4 escape hatch (security fix, Dec 2026): when a policy table is
+        // missing the login FAILS CLOSED (503 + audit). Only an explicit
+        // LOGIN_GEOFENCE_FAIL_OPEN=true restores the old fail-open
+        // behaviour — never enable it outside a conscious, temporary
+        // degraded-mode decision; it is audited when used.
+        'geofence_fail_open' => filter_var(env('LOGIN_GEOFENCE_FAIL_OPEN', false), FILTER_VALIDATE_BOOLEAN),
     ],
 
     'mfa' => [
